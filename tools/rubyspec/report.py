@@ -32,19 +32,19 @@ def total(rows):
     return dict(tally)
 
 
-def matched(reference, candidate):
+def passing(result):
     # Repeat descriptions are possible. Preserve their order within a file.
-    def passing(result):
-        seen = Counter()
-        answer = set()
-        if result["status"] != "complete":
-            return answer
+    seen = Counter()
+    answer = set()
+    if result["status"] == "complete":
         for name, verdict, expectations, _ in result["examples"]:
             seen[name] += 1
             if verdict == "pass" and expectations > 0:
                 answer.add((name, seen[name], expectations))
-        return answer
+    return answer
 
+
+def matched(reference, candidate):
     return len(passing(reference) & passing(candidate))
 
 
@@ -57,6 +57,10 @@ def summarize(meta, results):
     versions = {}
     for engine, outcomes in results.items():
         version = {(r["version"], r["runtime"], r["mspec"]) for r in outcomes.values() if "version" in r}
+        if not version:
+            path, failure = next(iter(outcomes.items()))
+            detail = failure.get("detail") or f"exit code {failure.get('code', 'unknown')}"
+            raise ValueError(f"No MSpec report for {engine}. {path} ({failure['status']}): {detail[:300]}")
         if len(version) != 1:
             raise ValueError(f"Missing or mixed versions for {engine}")
         versions[engine] = dict(zip(("ruby", "runtime", "mspec"), version.pop()))

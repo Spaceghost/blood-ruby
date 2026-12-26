@@ -97,3 +97,21 @@ digests, the container image, versions and run settings. Keep the verbose
 per-example logs local. To update the pins, change the revisions and
 independently verified checksums in `run` together and review any changes to
 the inventory and smoke expectations.
+## Compare local builds
+
+Keep a baseline directory and use a separate directory for each build.
+A full baseline also works for a focused follow-up.
+
+```sh
+tools/rubyspec/run --offline --blood-only --out /tmp/spec-before
+tools/rubyspec/run --offline --blood-only --binary bin/dev --out /tmp/spec-after core/array library/pathname
+tools/rubyspec/compare /tmp/spec-before /tmp/spec-after --strict
+```
+
+The comparison checks the pinned sources, image, harness and timeout. It
+counts passes from completed files by path, example description, occurrence
+and expectation count. A file that starts completing can contribute every
+passing example in that file. An expectation count change appears as a lost
+pass and a gained pass. `--strict` exits nonzero on any lost pass or newly
+incomplete file, even when the pass total grows. `--json` lists every change.
+Use `--engine ruby` to check for drift in the reference run.

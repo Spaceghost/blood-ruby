@@ -165,7 +165,10 @@ def main():
         print(f"Running {len(paths):,} files on {', '.join(engines)}", flush=True)
         raw = opts.out / "examples.jsonl"
         results = collect(opts, trees, paths, engines, binary_copy, harness, raw)
-    data = summarize(meta, results)
+    try:
+        data = summarize(meta, results)
+    except ValueError as error:
+        raise SystemExit(f"{error}\nPer-example results in {raw}") from None
     (opts.out / "summary.json").write_text(json.dumps(data, indent=2) + "\n")
     print_results(data, results)
     print(f"Per-example results in {raw}")

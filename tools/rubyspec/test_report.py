@@ -4,10 +4,12 @@ from pathlib import Path
 import runpy
 from tempfile import TemporaryDirectory
 import unittest
+import json
 
 from report import counts, matched, summarize, total
 
 files_under = runpy.run_path(str(Path(__file__).with_name("run")))["files_under"]
+comparison = runpy.run_path(str(Path(__file__).with_name("compare")))
 
 
 def result(*examples, status="complete", mspec="1.8.0"):
@@ -57,6 +59,38 @@ class AccountingTest(unittest.TestCase):
         report = summarize({}, {"blood-ruby": {"core/hash/a_spec.rb": result(("x", "pass", 1))}})
         self.assertEqual(report["groups"]["core/hash"]["blood-ruby"]["pass"], 1)
         self.assertNotIn("shared", report["summary"])
+
+    def test_reports_runner_failure_when_no_version_is_available(self):
+        with self.assertRaisesRegex(ValueError, "spec.rb .*runner.*LocalJumpError"):
+            summarize({}, {"blood-ruby": {"spec.rb": {"status": "runner", "detail": "LocalJumpError"}}})
+
+    def test_compare_preserves_repeated_descriptions_and_checks_file_completion(self):
+        meta = dict(image="ruby", sources={}, harness={}, timeout=1)
+        a = {"x": result(("one", "pass", 2), ("one", "pass", 1)),
+             "y": result(("lost", "pass", 1)), "unselected": result()}
+        b = {"x": result(("one", "pass", 1), ("one", "pass", 1)), "y": {"status": "timeout"}}
+        stats = comparison["compare"]((meta, a), (meta, b))
+        self.assertEqual(stats["gained"], [("x", "one", 1, 1)])
+        self.assertEqual(stats["lost"], [("x", "one", 1, 2), ("y", "lost", 1, 1)])
+        self.assertEqual(stats["interrupted"], [("y", "timeout")])
+        for other in ((dict(meta, image="different"), b), (meta, {"unknown": result()})):
+            with self.assertRaises(ValueError):
+                comparison["compare"]((meta, a), other)
+
+    def test_compare_rejects_truncated_or_inconsistent_streams(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            row = result(("one", "pass", 1))
+            summary = summarize({}, {"blood-ruby": {"a": row}})
+            (root / "summary.json").write_text(json.dumps(summary))
+            line = json.dumps(["blood-ruby", "a", row]) + "\n"
+            stream = root / "examples.jsonl"
+            stream.write_text(line)
+            self.assertIn("a", comparison["read_run"](root, "blood-ruby")[1])
+            for content in ("", line * 2, line.replace('"pass"', '"fail"')):
+                stream.write_text(content)
+                with self.assertRaises(ValueError):
+                    comparison["read_run"](root, "blood-ruby")
 
     def test_only_real_spec_files_in_supported_trees(self):
         with TemporaryDirectory() as d:

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Find gains and regressions between two saved RubySpec runs without rerunning Ruby."""
+
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+
+from report import counts, passing
+
+
+def read_run(directory, engine):
+    meta = json.loads((directory / "summary.json").read_text())
+    files = meta["files"]
+    outcomes = {}
+    with (directory / "examples.jsonl").open() as stream:
+        for line in stream:
+            runtime, path, result = json.loads(line)
+            if engine != runtime:
+                continue
+            if path in outcomes or counts(result) != files.get(path, {}).get(engine):
+                raise ValueError(f"{directory}: duplicate or inconsistent result for {engine} {path}")
+            outcomes[path] = result
+    if not outcomes or set(outcomes) != set(files):
+        raise ValueError(f"{directory}: missing {engine} results")
+    return meta, outcomes
+
+
+def compare(before, after):
+    old, a = before
+    new, b = after
+    for name in ("sources", "image", "harness", "timeout"):
+        if old[name] != new[name]:
+            raise ValueError(f"Cannot compare runs with different {name}")
+    if not b.keys() <= a.keys():
+        raise ValueError("Candidate contains files absent from baseline")
+    gained, lost, completed, interrupted = [], [], [], []
+    for path in sorted(b):
+        x, y = passing(a[path]), passing(b[path])
+        gained.extend((path, *key) for key in sorted(y - x))
+        lost.extend((path, *key) for key in sorted(x - y))
+        if a[path]["status"] != "complete" and b[path]["status"] == "complete":
+            completed.append(path)
+        if a[path]["status"] == "complete" and b[path]["status"] != "complete":
+            interrupted.append((path, b[path]["status"]))
+    return dict(files=len(b), baseline_files=len(a), gained=gained, lost=lost,
+                completed=completed, interrupted=interrupted)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--engine", choices=("blood-ruby", "ruby"), default="blood-ruby")
+    parser.add_argument("--strict", action="store_true", help="Fail on lost passes or newly incomplete files")
+    parser.add_argument("--json", action="store_true", help="Print every changed example and file as JSON")
+    opts = parser.parse_args()
+    try:
+        stats = compare(read_run(opts.baseline, opts.engine), read_run(opts.candidate, opts.engine))
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(str(exc))
+    if opts.json:
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
+    else:
+        print(f"{opts.engine}  {stats['files']:,} of {stats['baseline_files']:,} baseline files  "
+              f"{len(stats['completed']):,} newly completed  {len(stats['interrupted']):,} newly incomplete")
+        print(f"Complete-file passes  +{len(stats['gained']):,}  -{len(stats['lost']):,}")
+        for path, status in stats["interrupted"][:15]:
+            print(f"  {status}  {path}")
+        for path, name, ordinal, checks in stats["lost"][:15]:
+            print(f"  -  {path}  {name} (#{ordinal}, {checks} expectations)")
+        for path, count in Counter(item[0] for item in stats["gained"]).most_common(10):
+            print(f"  +{count}  {path}")
+    return int(opts.strict and bool(stats["lost"] or stats["interrupted"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
