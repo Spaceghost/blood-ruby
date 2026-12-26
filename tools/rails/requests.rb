@@ -19,15 +19,17 @@ when "trace"
   require "active_support/inflector"
   require "active_support/core_ext/object/blank"
   require "active_support/core_ext/erb/util"
+  require "active_support/core_ext/string/output_safety"
 
   module Calls
-    LOG = %w[underscore camelize humanize pluralize singularize blank? xml_name_escape].to_h { |name| [name, []] }
+    LOG = %w[underscore camelize humanize pluralize singularize blank? present? presence xml_name_escape html_escape unwrapped_html_escape].to_h { |name| [name, []] }
 
     # Preserve bytes, encoding, subclass and mutability. Keep the raw trace
     # local to this isolated run. Only digests and counts enter the report.
     def self.capture(value)
       word = value.to_s
-      [value.class.name, word.encoding.name, value.frozen?, word.unpack1("H*")]
+      [value.class.name, word.encoding.name, value.frozen?, word.unpack1("H*"),
+       value.is_a?(ActiveSupport::SafeBuffer) && value.html_safe?]
     end
 
     def underscore(value)
@@ -60,6 +62,16 @@ when "trace"
     end
 
     module Strings
+      def present?
+        LOG["present?"] << Calls.capture(self)
+        super
+      end
+
+      def presence
+        LOG["presence"] << Calls.capture(self)
+        super
+      end
+
       def blank?
         LOG["blank?"] << Calls.capture(self)
         super
@@ -67,6 +79,16 @@ when "trace"
     end
 
     module Names
+      def html_escape(value)
+        LOG["html_escape"] << Calls.capture(value) if value.is_a?(String)
+        super
+      end
+
+      def unwrapped_html_escape(value)
+        LOG["unwrapped_html_escape"] << Calls.capture(value) if value.is_a?(String)
+        super
+      end
+
       def xml_name_escape(value)
         LOG["xml_name_escape"] << Calls.capture(value)
         super

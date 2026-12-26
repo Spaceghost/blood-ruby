@@ -198,9 +198,32 @@ priv fn json_escape_text(input: [u8], mut out: [u8]) -> i64 {
     at.to_i64()
 }
 
+// Unicode versions differ across hosts (notably for Indic conjuncts).
+// Admit stable, common ranges near a non-ASCII cut. The host segments
+// other scripts, new emoji and unknown code points with its own tables.
+priv fn shared_grapheme_window(input: [u8], first: u64, cut: u64) -> bool {
+    let end = cut + 1
+    while end < input.len() && (input[end] & 192) == 128 { end += 1 }
+    let window = (try std.text.from_utf8_slice(input[first..end]))
+    let .Ok(text) = window else { return false }
+    let i: u64 = 0
+    while i < text.len() {
+        let scalar = std.text.decode_char(text, i)
+        let c = scalar.c.to_u64()
+        if !(c <= 0x052f || c == 0x200d || c == 0x2764 || c == 0xfe0f ||
+             (c >= 0x3000 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x9fff) ||
+             (c >= 0xac00 && c <= 0xd7a3) || (c >= 0x1f1e6 && c <= 0x1f1ff) ||
+             (c >= 0x1f300 && c <= 0x1f64f) || (c >= 0x1f680 && c <= 0x1f6ff) ||
+             (c >= 0x1f900 && c <= 0x1f9ff)) { return false }
+        i += scalar.len
+    }
+    true
+}
+
 // Rails cuts at a grapheme boundary, not just a code point boundary.
-// Both bytes next to the cut must be ASCII. A combining mark,
-// joiner or any other non-ASCII boundary goes to Ruby's grapheme engine.
+// Two neighboring ASCII bytes are always a boundary except for CRLF.
+// Otherwise walk whole clusters from a known boundary. The active
+// cluster may include many codepoints before the byte at the cut.
 priv fn truncate_bytes_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
     if limit < 0 { return -1 }
     let n = limit.to_u64()
@@ -212,8 +235,22 @@ priv fn truncate_bytes_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
     if n < 3 || out.len() < n { return -1 }
     let cut = n-3
     if cut > 0 {
-        if input[cut] >= 128 || input[cut-1] >= 128 { return -1 }
-        if input[cut-1] == '\r' && input[cut] == '\n' { cut -= 1 }
+        if input[cut] >= 128 || input[cut-1] >= 128 {
+            let at = cut
+            while at > 0 {
+                let left = input[at-1]
+                let right = input[at]
+                if left < 128 && right < 128 && !(left == '\r' && right == '\n') { break }
+                at -= 1
+            }
+            if !shared_grapheme_window(input, at, cut) { return -1 }
+            while at < cut {
+                let next = std.text.next_grapheme_bytes(input, at)
+                if next > cut { break }
+                at = next
+            }
+            cut = at
+        } else if input[cut-1] == '\r' && input[cut] == '\n' { cut -= 1 }
     }
     for i in 0..cut { out[i] = input[i] }
     out[cut] = 226
@@ -232,7 +269,15 @@ test "unicode spaces, JSON script delimiters and byte truncation" {
     assert json_escape_text("<<", mut out[..1]) == 12
     assert truncate_bytes_text("one\r\ntwo", mut out, 7) == 6
     assert std.bytes.to_str(out[..6])? == "one…"
-    assert truncate_bytes_text("ñandú", mut out, 4) == -1
+    assert truncate_bytes_text("ñandú", mut out, 4) == 3
+    assert std.bytes.to_str(out[..3])? == "…"
+    assert truncate_bytes_text("préfixe", mut out, 7) == 7
+    assert std.bytes.to_str(out[..7])? == "pré…"
+    assert truncate_bytes_text("ok👩🏽‍💻hello", mut out, 12) == 5
+    assert std.bytes.to_str(out[..5])? == "ok…"
+    assert truncate_bytes_text("Aélong", mut out, 5) == 4
+    assert std.bytes.to_str(out[..4])? == "A…"
+    assert truncate_bytes_text("क्कlong", mut out, 9) == -1
     assert truncate_bytes_text("x", mut out, 1) == 1
 }
 // The adapter handles plain literal patterns. Bound the work at each
@@ -323,6 +368,24 @@ priv fn entity_after_ampersand(input: [u8], start: u64) -> bool {
     false
 }
 
+// A valid ASCII string with no HTML metacharacters needs neither
+// transcoding nor escaping. All other text goes through Rails itself.
+priv fn html_unchanged(input: [u8]) -> bool {
+    for c in input {
+        if c >= 128 || c == '<' || c == '>' || c == '&' || c == 34 || c == 39 { return false }
+    }
+    true
+}
+
+test "HTML short path excludes every escape byte and all non-ASCII text" {
+    for i in 0..256 {
+        let bytes: Vec<u8> = [65, i.to_u8(), 66]
+        let unchanged = i < 128 && i != 34 && i != 38 && i != 39 && i != 60 && i != 62
+        assert html_unchanged(bytes) == unchanged
+    }
+    assert html_unchanged("")
+}
+
 priv fn html_escape_once_text(input: [u8], mut out: [u8]) -> i64 {
     let at: u64 = 0
     for i in 0..input.len() {
@@ -351,4 +414,54 @@ test "escape once leaves complete named and numeric entities intact" {
     let n = html_escape_once_text("<a>\"'&amp; &a1; &#22; &#XA; &#x; &#z;", mut out)
     assert std.bytes.to_str(out[..n.to_u64()])? == "&lt;a&gt;&quot;&#39;&amp; &amp;a1; &#22; &#XA; &amp;#x; &amp;#z;"
     assert html_escape_once_text("&&<<", mut out[..3]) == 18
+}
+
+// A zero marker selects the first space or tab at the start of any line.
+// Only literal one-byte prefixes enter this path. Ruby handles backreference
+// strings, invalid encodings and inputs on which gsub! would return nil.
+priv fn indent_text(input: [u8], mut out: [u8], amount: i64, marker: u8, empty_lines: bool) -> i64 {
+    if amount <= 0 || amount > 1024 || input.is_empty() || input.len() > 0x7fffffff ||
+       marker >= 128 || marker == 92 { return -1 }
+    let width = amount.to_u64()
+    let fill = marker
+    let lines: u64 = 0
+    let start = true
+    for c in input {
+        if start {
+            if fill == 0 && (c == ' ' || c == '\t') { fill = c }
+            if empty_lines || c != '\n' { lines += 1 }
+        }
+        start = c == '\n'
+    }
+    if lines == 0 { return -1 }
+    if fill == 0 { fill = ' ' }
+    let size = input.len() + lines*width
+    if size > 0x7fffffff { return -1 }
+    if out.len() < size { return size.to_i64() }
+    let pos: u64 = 0
+    start = true
+    for c in input {
+        if start && (empty_lines || c != '\n') {
+            for _ in 0..width { out[pos] = fill; pos += 1 }
+        }
+        out[pos] = c
+        pos += 1
+        start = c == '\n'
+    }
+    pos.to_i64()
+}
+
+test "indent chooses the first indented line, recognizes LF and reports exact space" {
+    let out: Vec<u8> = []
+    let sample = "x\n\n\té\n z\n"
+    let n = indent_text(sample, mut out, 2, 0, false)
+    assert n == sample.len().to_i64() + 6
+    out.resize_u8(n.to_u64(), 0)
+    assert indent_text(sample, mut out, 2, 0, false) == n
+    assert std.bytes.to_str(out)? == "\t\tx\n\n\t\t\té\n\t\t z\n"
+    assert indent_text("\n\r\n", mut out, 1, '>', true) == 5
+    assert std.bytes.to_str(out[..5])? == ">\n>\r\n"
+    assert indent_text("\n\n", mut out, 2, 0, false) < 0
+    assert indent_text("a", mut out, -1, 0, false) < 0
+    assert indent_text("a", mut out, 1, 92, false) < 0
 }

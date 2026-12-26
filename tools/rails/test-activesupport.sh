@@ -2,6 +2,11 @@
 # Run the same four upstream test files with Rails alone and with the
 # locally installed adapter. No Rails sources are patched or vendored.
 set -euo pipefail
+case ${1:-} in
+    "") compare=false ;;
+    --compare) compare=true ;;
+    *) echo "usage: $0 [--compare]" >&2; exit 2 ;;
+esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cache=${BR_RAILS_HOME:-"$HOME/.cache/blood-ruby"}/rails-upstream
 mkdir -p "$cache"
@@ -42,6 +47,7 @@ EOF
         extra=()
         if [[ "$mode" == adapter ]]; then extra=(-rblood-ruby-activesupport); fi
         log="$destination/$mode.log"
+        rc=0
         ruby -Itest -rabstract_unit "${extra[@]}" -e '
           if defined?(BloodRuby::ActiveSupport)
             BloodRuby::ActiveSupport.install!(*BloodRuby::ActiveSupport::METHODS)
@@ -50,13 +56,23 @@ EOF
           require "core_ext/string_ext_test"
           require "core_ext/object/blank_test"
           require "core_ext/erb_util_test"
-        ' -- --seed 42 >"$log" 2>&1 || { cat "$log"; exit 1; }
-        grep -E '^[1-9][0-9]* runs, [1-9][0-9]* assertions, 0 failures, 0 errors, 0 skips' "$log" >"$destination/$mode.result" ||
+        ' -- --seed 42 >"$log" 2>&1 || rc=$?
+        summary=$(grep -E '^[1-9][0-9]* runs, [1-9][0-9]* assertions, [0-9]+ failures, [0-9]+ errors, [0-9]+ skips$' "$log") ||
             { tail -16 "$log"; exit 1; }
-        printf '%s %s  ' "$rails" "$mode"
-        cat "$destination/$mode.result"
+        printf '%s %s  %s\n' "$rails" "$mode" "$summary"
+        if [[ $rc != 0 || "$summary" != *" 0 failures, 0 errors, 0 skips" ]]; then
+            if [[ "$compare" != true || $rc -gt 1 ]]; then cat "$log"; exit 1; fi
+            # Keep every failure message and backtrace. Only the prologue,
+            # progress dots and elapsed time may differ between the runs.
+            grep -Eq '^ +[0-9]+\) (Failure|Error|Skipped):' "$log" || { cat "$log"; exit 1; }
+            grep -E '^[[:alnum:]_:]+Test#' "$log" || true
+        fi
+        {
+            echo "$rc $summary"
+            sed -nE '/^ +[0-9]+\) (Failure|Error|Skipped):/,$p' "$log"
+        } >"$destination/$mode.result"
     done
-    cmp "$destination/stock.result" "$destination/adapter.result"
+    diff -u "$destination/stock.result" "$destination/adapter.result"
 )
 
 check_version 7.2.4 48e05e6355f9c617758df1ee4f8c3f555d0f3d74 47bd784c97da2f2f4f42b422d9ec89e73cd36497a5c22cead87d7d446c6c803e

@@ -125,7 +125,7 @@ def collect(directory, cpu):
     probe = read(directory / "probe.json")
     verify(probe["decimal"]["rows"] == 11 and len(probe["decimal"]["output_sha256"]) == 64,
            "Incomplete BigDecimal comparison")
-    verify(probe["installed"]["methods"] == 20 and probe["installed"]["observations"] == 65 and
+    verify(probe["installed"]["methods"] == 22 and probe["installed"]["observations"] == 86 and
            len(probe["installed"]["sha256"]) == 64, "Incomplete installed adapter comparison")
     verify(probe["inflections"]["modes"] == list(MODES) and
            probe["inflections"]["comparisons"] == probe["inflections"]["inputs"] * 13 > 0,
@@ -219,7 +219,7 @@ gems enabled. The inflector timing below combines four naming calls per iteratio
 A [separate install test](../tools/rails/vm-adapter.rb) matched all **{data['installed']['observations']} observations**
 on stock CRuby. It checks exact output bytes and result classes before enabling all
 {data['installed']['methods']} methods, with the adapter enabled, and again after disabling it.
-The test also checks custom inflections, CGI form encoding and an ERB template.
+The test also checks Unicode truncation, indentation, custom inflections, CGI form encoding and an ERB template.
 
 {locale_report(data)}{decimal_report(data)}A syntax check compiles the file without loading its dependencies. Each denominator counts
 files accepted by CRuby `-c`. The Redmine generator template containing ERB tags fails
@@ -263,7 +263,7 @@ also passed {data['comparisons']:,} comparisons against the original methods.
 A separate boot and one request per route recorded real ActiveSupport inputs. We replayed
 them in order, including duplicates, and verified matching input and output hashes.
 For the naming methods we captured plain string arguments, including the options for
-`camelize` and `humanize`. [Separate fixtures](components.md) exercise the full adapter.
+`camelize` and `humanize`. The string and ERB cases check subclasses, safe buffers,\nencodings, frozen state and receiver identity. [Separate fixtures](components.md) exercise the full adapter.
 The table shows medians of seven samples with at least 20,000 operations per sample.
 
 | Method | Calls in trace | Stock ns/call | Adapter ns/call | Speedup | Objects/call |

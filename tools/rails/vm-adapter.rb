@@ -9,6 +9,7 @@ require "active_support/inflector"
 require "active_support/core_ext/string/inflections"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/strip"
+require "active_support/core_ext/string/indent"
 require "active_support/core_ext/object/blank"
 require "active_support/core_ext/erb/util"
 require "active_support/core_ext/string/output_safety"
@@ -32,10 +33,19 @@ def observe
   text = "  alpha   beta ".dup
   raise "squish! changed receiver" unless text.squish!.equal?(text)
   record :squish!, text
+  record :present?, "　\t".present?
+  record :presence, "Issue 42".presence
+  record :indent, "x\n\n\té\n z\n".indent(2)
+  text = "ok\n\n\r\n".dup
+  raise "indent! changed receiver" unless text.indent!(1, ">", true).equal?(text)
+  record :indent!, text
+  record :empty_lines, "\n\n".dup.indent!(1)
   record :strip_heredoc, "\t\talpha\r\n\t beta\n".strip_heredoc
   record :truncate, "Übermensch".truncate(6)
   record :truncate_words, "fix the new issue list".truncate_words(3)
   record :truncate_bytes, "café 🐈".truncate_bytes(8)
+  record :emoji, "ok👩🏽‍💻hello".truncate_bytes(12)
+  record :han, "日x語言".truncate_bytes(5)
   record :remove, "new_issue.rb".remove("_")
   text = "redmine.redmine".dup
   raise "remove! changed receiver" unless text.remove!("red").equal?(text)
@@ -53,7 +63,7 @@ if ARGV[0] == "adapter"
   adapter = BloodRuby::ActiveSupport
   raise "missing adapter" unless adapter.enabled?(:pluralize) && adapter.enabled?(:squish)
   adapter.install!(*adapter::METHODS)
-  raise "incomplete installation" unless adapter::METHODS.size == 20 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "incomplete installation" unless adapter::METHODS.size == (adapter::METHODS.include?(:unwrapped_html_escape) ? 23 : 22) && adapter::METHODS.all? { |m| adapter.enabled?(m) }
   raise "missing string override" unless "".method(:squish).owner == adapter::FastStrings
   raise "missing naming override" unless ActiveSupport::Inflector.method(:pluralize).owner == adapter::FastMethods
   raise "missing escaping override" unless ERB::Util.method(:html_escape_once).owner == adapter::FastXML

@@ -23,6 +23,17 @@ module BloodRuby
         replace(answer)
       end
 
+      def indent(amount, indent_string = nil, indent_empty_lines = false)
+        BloodRuby::Inflector.indent(self, amount, indent_string, indent_empty_lines) || super
+      end
+
+      def indent!(amount, indent_string = nil, indent_empty_lines = false)
+        return super if frozen?
+        answer = BloodRuby::Inflector.indent(self, amount, indent_string, indent_empty_lines)
+        return super unless answer
+        replace(answer)
+      end
+
       def strip_heredoc
         BloodRuby::Inflector.strip_heredoc(self) || super
       end

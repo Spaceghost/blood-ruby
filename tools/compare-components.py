@@ -17,9 +17,11 @@ METHODS = ("pluralize", "singularize", "tableize", "classify", "dasherize",
            "underscore", "camelize", "humanize", "titleize", "parameterize",
            "truncate", "remove", "remove!", "html_escape_once", "truncate_words",
            "truncate_bytes", "squish", "squish!", "strip_heredoc", "blank?", "xml_name_escape",
-           "json_escape", "issue_card")
+           "json_escape", "unwrapped_html_escape", "html_escape", "present?", "presence",
+           "indent", "indent!", "truncate_bytes_unicode", "issue_card")
 COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize", "camelize"),
-              "issue_card": ("parameterize", "truncate_words", "humanize", "camelize", "titleize")}
+              "truncate_bytes_unicode": ("truncate_bytes",), "present?": ("blank?",), "presence": ("blank?",),
+              "html_escape": ("unwrapped_html_escape",), "issue_card": ("parameterize", "truncate_words", "humanize", "camelize", "titleize")}
 LABELS = {"ruby": "CRuby", "jruby": "JRuby", "truffleruby": "TruffleRuby"}
 
 
@@ -160,15 +162,16 @@ def report(args):
         values = [data["summary"][name] for data in measurements.values()]
         ratios = [f"{row['speedup']:.2f}×" if row["enabled"] else "—" for row in values]
         lines.append(f"| `{name}` | " + " | ".join(ratios) + " |")
-    lines.extend(["", "Rails still implements `tableize` and `classify`. They can benefit indirectly when "
-                  "the adapter accelerates the inflection methods they call. The `issue_card` row combines "
+    lines.extend(["", "Rails still implements `tableize`, `classify`, `present?`, `presence` and `html_escape`. "
+                  "They benefit indirectly when the adapter accelerates methods they call. The `issue_card` row combines "
                   "five calls to make a slug, a three-word summary, a field label and a model title. "
                   "That synthetic workload excludes HTML rendering and database queries.",
                   "", "## Inputs and timing", "",
                   "Model paths, class names, issue subjects, attribute names and multiline fixture records "
                   "come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. "
                   "The JSON test encodes the records before timing. The byte test allows 96 bytes per record. "
-                  "The destructive `squish!` test includes a fresh copy on both sides.", "",
+                  "Each bang method starts with a fresh copy on both sides. The Unicode truncation case adds "
+                  "`更新 👩🏽‍💻 · ` to each subject and asks for 18 bytes, cutting through the emoji.", "",
                   f"Host CPU was {first['cpu']}. We ran {first['pairs']} pairs of fresh processes in alternating order "
                   f"with {first['rounds']} samples of at least {first['calls']:,} operations per method per process. "
                   "Each pair used the same shuffled order. We divide the medians of the per-process medians. "

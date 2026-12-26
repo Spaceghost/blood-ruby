@@ -5,6 +5,16 @@
 require "blood_ruby/inflector"
 f = BloodRuby::Inflector
 checks = [
+  [f.indent("x\n\n\té\n z\n", 2, nil, false), "\t\tx\n\n\t\t\té\n\t\t z\n"],
+  [f.indent("ok\n\n\r\n", 1, ">", true), ">ok\n>\n>\r\n"],
+  [f.indent("a", 300, " ", true), " " * 300 + "a"],
+  [f.indent("a", 2, "\\", true), nil],
+  [f.indent("a", 2, "  ", false), nil],
+  [f.indent("a", 1025, " ", false), nil],
+  [f.indent("a", 2, "\0", true), nil],
+  [f.indent("", 2, nil, true), nil],
+  [f.indent("\n\n", 2, nil, false), nil],
+  [f.indent("abc".b, 2, nil, false), nil],
   [f.dasherize("a_b_c"), "a-b-c"],
   [f.remove("aaa:1.1.1", ".1"), "aaa:1"],
   [f.remove("test", ""), nil],
@@ -40,7 +50,9 @@ checks = [
   [f.truncate_words("  skip", 2), nil],
   [f.truncate_bytes("hello world", 6), "hel…"],
   [f.truncate_bytes("a\r\nline", 5), "a…"],
-  [f.truncate_bytes("éclair", 5), nil]
+  [f.truncate_bytes("éclair", 5), "é…"],
+  [f.truncate_bytes("日x語言", 5), "…"],
+  [f.truncate_bytes("ok👩🏽‍💻hello", 12), "ok…"]
 ]
 checks.each do |pair|
   raise "component mismatch #{pair.inspect}" unless pair[0] == pair[1]

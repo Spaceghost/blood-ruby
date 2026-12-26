@@ -7,7 +7,7 @@
 #include "bru.h"
 
 enum operation {
-    REMOVE, TRUNCATE_TEXT, DASHERIZE, HTML_ESCAPE_ONCE,
+    INDENT, REMOVE, TRUNCATE_TEXT, DASHERIZE, HTML_ESCAPE_ONCE,
     INFLECT_NUMBER, UNDERSCORE, CAMELIZE, SQUISH, STRIP_HEREDOC,
     PARAMETERIZE, HUMANIZE, TITLEIZE, TRUNCATE_WORDS, TRUNCATE_BYTES, JSON_ESCAPE
 };
@@ -38,7 +38,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
     int encoding = rb_enc_get_index(word);
     if (!supported(encoding) || (op == PARAMETERIZE && encoding == rb_ascii8bit_encindex()))
         return Qnil;
-    if ((op == TRUNCATE_BYTES || op == TRUNCATE_TEXT || op == REMOVE || op == HTML_ESCAPE_ONCE) &&
+    if ((op == INDENT || op == TRUNCATE_BYTES || op == TRUNCATE_TEXT || op == REMOVE || op == HTML_ESCAPE_ONCE) &&
         encoding != rb_utf8_encindex())
         return Qnil;
     if (op == REMOVE && (!plain_string(pattern) || rb_enc_get_index(pattern) != rb_utf8_encindex() ||
@@ -46,13 +46,13 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
         return Qnil;
     if ((op == TRUNCATE_BYTES || op == TRUNCATE_TEXT) && option < 0)
         return Qnil;
-    int expanding = op == JSON_ESCAPE || op == HTML_ESCAPE_ONCE;
+    int expanding = op == INDENT || op == JSON_ESCAPE || op == HTML_ESCAPE_ONCE;
     if ((op == TRUNCATE_BYTES || op == TRUNCATE_WORDS || op == TRUNCATE_TEXT || op == REMOVE ||
          op == DASHERIZE || expanding || op == SQUISH || op == STRIP_HEREDOC) &&
         !valid_text(word, encoding))
         return Qnil;
     /* Rails duplicates these inputs with their instance variables. */
-    if ((op == REMOVE || op == TRUNCATE_TEXT || op == INFLECT_NUMBER || op == UNDERSCORE || op == HUMANIZE || op == PARAMETERIZE || op == TRUNCATE_WORDS ||
+    if ((op == INDENT || op == REMOVE || op == TRUNCATE_TEXT || op == INFLECT_NUMBER || op == UNDERSCORE || op == HUMANIZE || op == PARAMETERIZE || op == TRUNCATE_WORDS ||
          op == TRUNCATE_BYTES || op == JSON_ESCAPE) && rb_ivar_count(word))
         return Qnil;
 
@@ -71,7 +71,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
     else if (expanding)
         capacity += 32;
     uint8_t scratch[256];
-    if (expanding && capacity < (long)sizeof(scratch))
+    if (op == INDENT || (expanding && capacity < (long)sizeof(scratch)))
         capacity = sizeof(scratch);
     VALUE result = capacity > (long)sizeof(scratch) ? rb_str_new(NULL, capacity) : Qnil;
 
@@ -82,6 +82,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
     uint8_t *output = NIL_P(result) ? scratch : (uint8_t *)RSTRING_PTR(result);
     int64_t count;
     switch (op) {
+      case INDENT: count = bru_indent(input, length, output, capacity, option, extra); break;
       case DASHERIZE: count = bru_dasherize(input, length, output, capacity); break;
       case HTML_ESCAPE_ONCE: count = bru_html_escape_once(input, length, output, capacity); break;
       case REMOVE: count = bru_remove(input, length, output, capacity,
@@ -101,17 +102,22 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
       default: return Qnil;
     }
     int trapped = bru_last_trap_code();
-    /* Dense JSON or HTML can expand by up to 6x. Retry at the exact required
-     * size rather than reserving that much space for every string. */
-    if (expanding && !trapped && count > capacity && count <= 6 * length) {
+    /* Retry with the exact size for dense escapes and indented lines.
+     * The indentation kernel caps its expanded byte count at INT32_MAX. */
+    if (expanding && !trapped && count > capacity &&
+        (op == INDENT ? count <= INT32_MAX : count <= 6 * length)) {
         capacity = (long)count;
         result = rb_str_new(NULL, capacity);
         if (RSTRING_LEN(word) != length)
             return Qnil;
         input = (const uint8_t *)RSTRING_PTR(word);
         output = (uint8_t *)RSTRING_PTR(result);
-        count = op == JSON_ESCAPE ? bru_json_escape(input, length, output, capacity)
-                                  : bru_html_escape_once(input, length, output, capacity);
+        if (op == INDENT)
+            count = bru_indent(input, length, output, capacity, option, extra);
+        else if (op == JSON_ESCAPE)
+            count = bru_json_escape(input, length, output, capacity);
+        else
+            count = bru_html_escape_once(input, length, output, capacity);
         trapped = bru_last_trap_code();
     }
     RB_GC_GUARD(word);
@@ -131,6 +137,21 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
 static VALUE transform(VALUE word, enum operation op, int64_t option, int extra)
 {
     return transform_bytes(word, op, option, extra, Qnil);
+}
+
+static VALUE indent(VALUE self, VALUE word, VALUE amount, VALUE prefix, VALUE empty_lines)
+{
+    if (!FIXNUM_P(amount) || FIX2LONG(amount) < 1 || FIX2LONG(amount) > 1024)
+        return Qnil;
+    int marker = 0;
+    if (!NIL_P(prefix)) {
+        if (!plain_string(prefix) || !supported(rb_enc_get_index(prefix)) || RSTRING_LEN(prefix) != 1)
+            return Qnil;
+        marker = (unsigned char)RSTRING_PTR(prefix)[0];
+        if (marker == 0 || marker >= 128)
+            return Qnil;
+    }
+    return transform(word, INDENT, FIX2LONG(amount), marker | (RTEST(empty_lines) ? 128 : 0));
 }
 
 static VALUE remove_pattern(VALUE self, VALUE word, VALUE pattern)
@@ -292,6 +313,26 @@ static VALUE string_squish_bang(VALUE self)
     return rb_str_replace(self, answer);
 }
 
+static VALUE string_indent_common(int argc, VALUE *argv, VALUE self, int bang)
+{
+    if (argc >= 1 && argc <= 3 && !rb_keyword_given_p() && !(bang && OBJ_FROZEN(self))) {
+        VALUE answer = indent(Qnil, self, argv[0], argc > 1 ? argv[1] : Qnil, argc > 2 ? argv[2] : Qfalse);
+        if (!NIL_P(answer))
+            return bang ? rb_str_replace(self, answer) : answer;
+    }
+    return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
+}
+
+static VALUE string_indent(int argc, VALUE *argv, VALUE self)
+{
+    return string_indent_common(argc, argv, self, 0);
+}
+
+static VALUE string_indent_bang(int argc, VALUE *argv, VALUE self)
+{
+    return string_indent_common(argc, argv, self, 1);
+}
+
 static VALUE string_remove(int argc, VALUE *argv, VALUE self)
 {
     if (argc == 1 && !rb_keyword_given_p()) {
@@ -348,6 +389,19 @@ static VALUE string_strip_heredoc(VALUE self)
     return NIL_P(answer) ? rb_call_super(0, NULL) : answer;
 }
 
+/* No character substitutions here. Preserve the original Rails method
+ * for subclasses, encodings needing conversion and every escaped byte. */
+static VALUE unwrapped_html_escape(VALUE self, VALUE word)
+{
+    if (plain_string(word) && supported(rb_enc_get_index(word))) {
+        int64_t plain = bru_html_unchanged((const uint8_t *)RSTRING_PTR(word), RSTRING_LEN(word));
+        RB_GC_GUARD(word);
+        if (!bru_last_trap_code() && plain == 1)
+            return word;
+    }
+    return rb_call_super(1, &word);
+}
+
 static VALUE xml_name_escape(VALUE self, VALUE name)
 {
     VALUE answer = xml_name(Qnil, SYMBOL_P(name) ? rb_sym_to_s(name) : name);
@@ -358,6 +412,7 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
 {
     VALUE base = rb_define_module("BloodRuby");
     VALUE mod = rb_define_module_under(base, "Inflector");
+    rb_define_singleton_method(mod, "indent", indent, 4);
     rb_define_singleton_method(mod, "remove", remove_pattern, 2);
     rb_define_singleton_method(mod, "truncate", truncate_text, 2);
     rb_define_singleton_method(mod, "html_escape_once", html_escape_once, 1);
@@ -378,6 +433,8 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "xml_name", xml_name, 1);
 
     VALUE strings = rb_define_module_under(mod, "StringMethods");
+    rb_define_method(strings, "indent", string_indent, -1);
+    rb_define_method(strings, "indent!", string_indent_bang, -1);
     rb_define_method(strings, "remove", string_remove, -1);
     rb_define_method(strings, "remove!", string_remove_bang, -1);
     rb_define_method(strings, "truncate", string_truncate, -1);
@@ -388,5 +445,6 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_method(strings, "truncate_bytes", string_truncate_bytes, -1);
     rb_define_method(strings, "strip_heredoc", string_strip_heredoc, 0);
     VALUE names = rb_define_module_under(mod, "XMLMethods");
+    rb_define_method(names, "unwrapped_html_escape", unwrapped_html_escape, 1);
     rb_define_method(names, "xml_name_escape", xml_name_escape, 1);
 }

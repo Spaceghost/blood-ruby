@@ -10,6 +10,7 @@ require "active_support/inflector"
 require "active_support/core_ext/object/blank"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/inflections"
+require "active_support/core_ext/string/indent"
 require "active_support/core_ext/string/strip"
 require "active_support/core_ext/erb/util"
 require "active_support/core_ext/string/output_safety"
@@ -52,14 +53,21 @@ jobs = {
   "truncate" => [subjects, ->(s) { s.truncate(20) }],
   "remove" => [subjects, ->(s) { s.remove(" ") }],
   "remove!" => [subjects, ->(s) { s.dup.remove!(" ") }],
+  "unwrapped_html_escape" => [subjects, ->(s) { ERB::Util.unwrapped_html_escape(s) }],
+  "html_escape" => [subjects, ->(s) { ERB::Util.html_escape(s) }],
   "html_escape_once" => [records, ->(s) { ERB::Util.html_escape_once(s) }],
   "truncate_words" => [subjects, ->(s) { s.truncate_words(3) }],
   "truncate_bytes" => [records, ->(s) { s.truncate_bytes(96) }],
+  "truncate_bytes_unicode" => [subjects.map { |s| "更新 👩🏽‍💻 · #{s}" }, ->(s) { s.truncate_bytes(18) }],
   "json_escape" => [records.map { |s| JSON.generate({ issue: s }) }, ->(s) { ERB::Util.json_escape(s) }],
   "blank?" => [values, ->(s) { s.blank? }],
+  "present?" => [values, ->(s) { s.present? }],
+  "presence" => [values, ->(s) { s.presence }],
   "xml_name_escape" => [fields, ->(s) { ERB::Util.xml_name_escape(s) }],
   "squish" => [records, ->(s) { s.squish }],
   "squish!" => [records, ->(s) { s.dup.squish! }],
+  "indent" => [records, ->(s) { s.indent(2) }],
+  "indent!" => [records, ->(s) { s.dup.indent!(2) }],
   "strip_heredoc" => [records, ->(s) { s.strip_heredoc }],
   "issue_card" => [issues, ->(row) {
     title, field, model = row

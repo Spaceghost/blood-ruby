@@ -58,7 +58,7 @@ tools/rails/test-activesupport.sh
 ```
 
 Each row below ran twice on CRuby 4.1.0 with seed 42, first on stock
-ActiveSupport and then with all 20 methods enabled. Both configurations
+ActiveSupport and then with all 23 methods enabled. Both configurations
 passed with no skips.
 
 | ActiveSupport | Tests per run | Assertions per run |
@@ -66,6 +66,14 @@ passed with no skips.
 | [7.2.4](https://github.com/rails/rails/tree/48e05e6355f9c617758df1ee4f8c3f555d0f3d74/activesupport/test) | 633 | 2,496 |
 | [8.0.5.2](https://github.com/rails/rails/tree/235c597b100321b6bd2d62f8df63707f42b25b2d/activesupport/test) | 635 | 2,501 |
 | [8.1.4.1](https://github.com/rails/rails/tree/3f290b759c8e2ffe7c257951b1255740751355e4/activesupport/test) | 641 | 2,525 |
+
+On JRuby 10.1 and TruffleRuby Community 40.1, run
+`tools/rails/test-activesupport.sh --compare` to compare both configurations
+even when stock Rails fails. In the 0.5.0 checks for each Rails version,
+JRuby had three failures and two errors and TruffleRuby had four failures.
+They covered constant lookup on both engines and timestamps on JRuby.
+Both modes produced the same assertions, failures, errors and backtraces.
+The default command still requires a clean run.
 
 ## What the three experiments establish
 
@@ -86,8 +94,8 @@ passed with no skips.
   It checks the version, result types and exact bytes, including
   the integer quotient that BigDecimal 4 returns from `divmod`. The [installed adapter
   test](vm-adapter.rb) runs with just the two local source gems and seven
-  archives from the locked bundle. It checks 65 observations before, during
-  and after enabling all 20 methods. The script compares stock CRuby with
+  archives from the locked bundle. It checks 86 observations before, during
+  and after enabling all 22 methods. The script compares stock CRuby with
   Blood Ruby byte for byte. Full boot uses the installed bundle.
 - **Partial adoption.** The stock and component runs use CRuby and Redmine's
   actual issue, project, pagination, account and controller tests, seed 42.
@@ -98,10 +106,11 @@ passed with no skips.
 - **Method and request timings.** [requests.rb](requests.rb) calls Rails through
   Rack, drains and closes the response, and checks six pages. A separate
   untimed pass captures calls to `underscore`, `camelize`, `humanize`,
-  `pluralize`, `singularize`, `String#blank?`
-  and `ERB::Util.xml_name_escape` during boot and first requests. We record
+  `pluralize`, `singularize`, `String#blank?`, `present?`, `presence` and
+  the ERB helpers `xml_name_escape`, `html_escape` and `unwrapped_html_escape` during boot and first requests. We record
   plain String inputs to the inflector and preserve subclasses for blank
-  checks, symbols for XML names, encodings, and frozen state. The trace
+  and presence checks, symbols for XML names, HTML safety, encodings and
+  frozen state. The trace
   stays in the local fixture environment and is deleted at the end.
   [replay.rb](replay.rb) replays that distribution in each
   configuration, preserving order and duplicate calls. Input and output

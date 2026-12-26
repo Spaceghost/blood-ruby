@@ -22,8 +22,11 @@ module BloodRuby
   # prepended module restores the original owner without a forwarding call.
   module ActiveSupport
     METHODS = %i[pluralize singularize dasherize underscore camelize humanize titleize parameterize
-                 blank? squish squish! strip_heredoc truncate truncate_words truncate_bytes remove remove!
-                 xml_name_escape json_escape html_escape_once].freeze
+                 blank? squish squish! indent indent! strip_heredoc truncate truncate_words truncate_bytes remove remove!
+                 xml_name_escape json_escape html_escape_once]
+    # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
+    METHODS << :unwrapped_html_escape if RUBY_ENGINE == "ruby" && !RUBY_VERSION.start_with?("3.1.")
+    METHODS.freeze
     # Very short calls can cost more over FFI than Ruby's own matchers.
     # Keep them available for explicit selection and backend comparisons.
     DEFAULTS = case RUBY_ENGINE
@@ -31,11 +34,11 @@ module BloodRuby
                when "blood-ruby"
                  (METHODS - %i[xml_name_escape json_escape html_escape_once]).freeze
                when "truffleruby"
-                 %i[pluralize singularize underscore camelize titleize
-                    squish squish! strip_heredoc truncate_bytes].freeze
+                 %i[pluralize singularize underscore camelize humanize titleize
+                    squish squish! indent indent! strip_heredoc truncate_words truncate_bytes].freeze
                else
                  %i[pluralize singularize underscore camelize humanize titleize parameterize
-                    squish squish! strip_heredoc truncate_words truncate_bytes].freeze
+                    squish squish! indent indent! strip_heredoc truncate_words truncate_bytes].freeze
                end
     module FastMethods; end
     module FastStrings; end
@@ -154,9 +157,13 @@ module BloodRuby
         require "active_support/core_ext/string/filters" if methods.intersect?(
           [:squish, :squish!, :truncate, :truncate_words, :truncate_bytes, :remove, :remove!]
         )
+        require "active_support/core_ext/string/indent" if methods.intersect?([:indent, :indent!])
         require "active_support/core_ext/string/strip" if methods.include?(:strip_heredoc)
-        require "active_support/core_ext/erb/util" if methods.include?(:xml_name_escape)
-        require "active_support/core_ext/string/output_safety" if methods.intersect?([:json_escape, :html_escape_once])
+        require "active_support/core_ext/erb/util" if methods.intersect?([:xml_name_escape, :unwrapped_html_escape])
+        require "active_support/core_ext/string/output_safety" if methods.intersect?([:json_escape, :html_escape_once, :unwrapped_html_escape])
+        if methods.include?(:unwrapped_html_escape) && !identity_escape?
+          methods = methods - [:unwrapped_html_escape]
+        end
         select_methods(::ActiveSupport::Inflector.singleton_class, FastMethods, Naming, methods)
         select_methods(String, FastStrings, Inflector::StringMethods, methods)
         select_methods(defined?(::ERB::Util) && ::ERB::Util.singleton_class, FastXML, Inflector::XMLMethods, methods)
@@ -194,6 +201,18 @@ module BloodRuby
       end
 
       private
+
+      # Some ERB implementations copy unchanged strings. Only skip the
+      # original call when Rails itself returns the same plain ASCII object.
+      def identity_escape?
+        escape = ::ERB::Util.method(:unwrapped_html_escape)
+        escape = escape.super_method if escape.owner == FastXML
+        return false unless escape && escape.owner == ::ActiveSupport::CoreExt::ERBUtil
+        [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].all? do |enc|
+          input = String.new("issue_42", encoding: enc)
+          escape.call(input).equal?(input) && escape.call(input.freeze).equal?(input)
+        end
+      end
 
       def select_methods(target, mod, source, methods)
         selected = methods & source.instance_methods(false)

@@ -140,7 +140,10 @@ try {
   for (const [host, run] of Object.entries(components)) {
     await page.click('[data-host="'+host+'"]')
     const methods = ['issue_card',...Object.keys(run.summary).filter(n=>n!=='issue_card' && run.summary[n].enabled)]
-    assert.deepEqual(new Set(methods),new Set(['issue_card','classify','tableize',...run.enabled]))
+    const indirect = ['classify','tableize','truncate_bytes_unicode']
+    if (run.enabled.includes('blank?')) indirect.push('present?','presence')
+    if (run.enabled.includes('unwrapped_html_escape')) indirect.push('html_escape')
+    assert.deepEqual(new Set(methods),new Set(['issue_card',...indirect,...run.enabled]))
     assert.deepEqual(await page.locator('#assay-op option').evaluateAll(opts=>opts.map(o=>o.value)),methods)
     for (const name of methods) {
       await page.selectOption('#assay-op',name)

@@ -5,6 +5,18 @@ pub fn bru_dasherize(input: [u8], mut out: [u8]) -> i64 {
     dasherize_text(input, mut out)
 }
 
+// The low seven bits hold an ASCII prefix byte, or zero to auto-detect.
+// Bit 7 enables indenting empty lines.
+@export("bru_indent")
+pub fn bru_indent(input: [u8], mut out: [u8], amount: i64, style: u8) -> i64 {
+    indent_text(input, mut out, amount, style & 127, style >= 128)
+}
+
+@export("bru_html_unchanged")
+pub fn bru_html_unchanged(input: [u8]) -> i64 {
+    if html_unchanged(input) { 1 } else { 0 }
+}
+
 @export("bru_html_escape_once")
 pub fn bru_html_escape_once(input: [u8], mut out: [u8]) -> i64 {
     html_escape_once_text(input, mut out)

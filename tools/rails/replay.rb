@@ -15,7 +15,7 @@ require_relative "activate" if mode == "adapter"
 abort "unknown mode" unless %w[stock adapter].include?(mode)
 
 def restore(record)
-  klass, encoding, frozen, hex = record
+  klass, encoding, frozen, hex, safe = record
   word = [hex].pack("H*").force_encoding(encoding)
   value = case klass
           when "String" then word
@@ -24,6 +24,7 @@ def restore(record)
           when "Arel::Nodes::SqlLiteral" then Arel::Nodes::SqlLiteral.new(word)
           else raise "unhandled input type #{klass}"
           end
+  value.gsub!(/\A/, "") if value.is_a?(ActiveSupport::SafeBuffer) && !safe
   frozen ? value.freeze : value
 end
 
@@ -43,6 +44,14 @@ def replay(name, calls)
     end
   when "blank?"
     calls.each { |word| word.blank? }
+  when "present?"
+    calls.each { |word| word.present? }
+  when "presence"
+    calls.each { |word| word.presence }
+  when "html_escape"
+    calls.each { |word| ERB::Util.html_escape(word) }
+  when "unwrapped_html_escape"
+    calls.each { |word| ERB::Util.unwrapped_html_escape(word) }
   when "xml_name_escape"
     calls.each { |word| ERB::Util.xml_name_escape(word) }
   else raise "unknown method #{name}"
@@ -60,11 +69,15 @@ JSON.parse(File.read(source)).each do |name, records|
              when "humanize"
                ActiveSupport::Inflector.humanize(input[0], capitalize: input[1], keep_id_suffix: input[2])
              when "blank?" then input.blank?
+             when "present?" then input.present?
+             when "presence" then input.presence
+             when "html_escape" then ERB::Util.html_escape(input)
+             when "unwrapped_html_escape" then ERB::Util.unwrapped_html_escape(input)
              when "xml_name_escape" then ERB::Util.xml_name_escape(input)
              else ActiveSupport::Inflector.public_send(name, *input)
              end
     if result.is_a?(String)
-      [result.class.name, result.encoding.name, result.frozen?, result.equal?(Array === input ? input.first : input), result.unpack1("H*")]
+      [result.class.name, result.encoding.name, result.frozen?, result.equal?(Array === input ? input.first : input), result.unpack1("H*"), result.html_safe?]
     else
       result
     end

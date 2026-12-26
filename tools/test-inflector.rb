@@ -5,10 +5,11 @@ require "active_support/inflector"
 require "active_support/core_ext/object/blank"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/strip"
+require "active_support/core_ext/string/indent"
 require "active_support/core_ext/string/output_safety"
 require "active_support/core_ext/erb/util"
 original = ActiveSupport::Inflector
-filters = [:blank?, :squish, :strip_heredoc].to_h { |name| [name, String.instance_method(name)] }
+filters = [:blank?, :squish, :strip_heredoc, :indent, :indent!].to_h { |name| [name, String.instance_method(name)] }
 escape = ERB::Util.method(:xml_name_escape)
 underscore = original.method(:underscore)
 camelize = original.method(:camelize)
@@ -157,7 +158,7 @@ adapter.disable!
 def snapshot(result, input)
   return result unless result.is_a?(String)
   ivars = result.instance_variables.sort.map { |name| [name, result.instance_variable_get(name)] }
-  [result.b, result.encoding, result.class, result.frozen?, result.equal?(input), ivars]
+  [result.b, result.encoding, result.class, result.frozen?, result.equal?(input), result.html_safe?, ivars]
 end
 
 def observe(receiver, callback)
@@ -320,12 +321,52 @@ comparisons += compare_group(adapter, inputs, {
   multiple: ->(s) { s.remove("x", ".", /bc/) },
   aliasing: ->(s) { s.remove!(s) }
 })
+indent_inputs = [
+  "", "\n", "\n\n", "a", "\r\n", "\r", " \n", "\t", "x\n\t \n  z\n\n", "\n\nx\n", "a\r\nb\nc\r",
+  "hello\0world", "日\n本\n語", "x\n\n\té\n z\n", ("x\n" * 180), "\n" * 512, ("\t \n" * 80).freeze,
+  "bad\xFF".b.force_encoding("UTF-8"), "ASCII\n".encode("US-ASCII"), "\xFF".b, "hi\n".encode("UTF-16BE"),
+  Class.new(String).new("sub\nclass"), "field\n".html_safe,
+  "abc".dup.tap { |s| s.instance_variable_set(:@label, 5) },
+  "special".dup.tap { |s| def s.gsub!(*args) = "overridden" }
+]
+indent_tokens = ["a", "\r", "\n", "\t", "\0", "日", " ", "é", "💎"]
+300.times { indent_inputs << Array.new(rng.rand(1..64)) { indent_tokens.sample(random: rng) }.join }
+indent_ops = {}
+[[2], [1, nil, true], [2, "\t"], [3, ">"], [4, ".", 1], [2, "# "], [2, "\0"], [2, "\\"],
+ [2, "\\&"], [1, "日"], [2, "\n"], [1, "x".b], [1, false], [0], [-1], [nil], [1.5]].each_with_index do |args, i|
+  indent_ops["indent_#{i}"] = ->(s) { s.indent(*args) }
+  indent_ops["bang_#{i}"] = ->(s) { s.indent!(*args) }
+end
+comparisons += compare_group(adapter, indent_inputs, indent_ops)
+comparisons += compare_group(adapter, ["x\ny", "\r\n", "x".dup], {
+  wide: ->(s) { s.indent!(1024, "\t", true) },
+  wider: ->(s) { s.indent(1025) },
+  custom_prefix: ->(s) { s.indent(1, "x".dup.tap { |p| def p.*(n) = "#{n}!" }) }
+})
+
+# A limit can land inside a combining sequence, an emoji family, a flag,
+# Hangul, or a script using different Unicode rules on different engines.
+clusters = ["👩🏽‍💻", "🇨🇦", "🇯🇵", "👩‍👩‍👧‍👦", "𝄞", "e\u0301", "א", "हिन्दी", "क्ष", "\r\n",
+            "⛵", "血", "♡", "\u200D", "👨‍🦳", "한국", "İ", "\uFE0F", "a", "x", "ä", "Σ", "\0"]
+boundaries = clusters.map { |s| "ok#{s}xyz" }
+500.times { boundaries << Array.new(rng.rand(2..12)) { clusters.sample(random: rng) }.join }
+cuts = (3..28).to_h { |limit| [limit, ->(s) { s.truncate_bytes(limit) }] }
+comparisons += compare_group(adapter, boundaries, cuts)
+
 entities = %w[& &foo; &a1; &1; &; &amp &amp; &#; &#10; &#0; &#x; &#x01; &#XbC; &#Xf0g; &#x12 &é;]
 html = [("<&\"'" * 2000), ("&" * 8192), "&" + "z" * 8192 + ";", "&&&&&x;", "<script>\u0000</script>"]
 html.concat(labels.first(40)).concat(entities)
+html.concat(["".dup, "issue_42".encode("US-ASCII"), "issue_42".b, "é", "SafeBuffer".html_safe,
+             "label<em>".html_safe, "tag".html_safe.tap { |s| s.gsub!(/tag/, "<tag>") },
+             "issue".dup.tap { |s| def s.to_s = "<override>" },
+             Class.new(String).new("user"), "bad\xFF".b.force_encoding("UTF-8")])
+["&", "'", '"', "<", ">"].each { |c| html << ("x" * 8192 + c) }
 tokens = entities + ["&", ">", "<", "'", '"', ";", "\0", "a", "é", "®", "\n", "a;b&", "#", "0", "x", "X", "🎆"]
 2_500.times { html << Array.new(rng.rand(0..45)) { tokens.sample(random: rng) }.join }
 comparisons += compare_group(adapter, html, {
+  html_escape: ->(s) { ERB::Util.html_escape(s) },
+  html_alias: ->(s) { ERB::Util.h(s) },
+  unwrapped: ->(s) { ERB::Util.unwrapped_html_escape(s) },
   escape_once: ->(s) { ERB::Util.html_escape_once(s) },
   repeated_escape: ->(s) { ERB::Util.html_escape_once(ERB::Util.html_escape_once(s)) }
 })
@@ -352,6 +393,8 @@ comparisons += compare_group(adapter, utf8, {
   remove: ->(s) { s.remove("é") },
   html: ->(s) { ERB::Util.html_escape_once(s) },
   spaces: ->(s) { s.blank? },
+  present: ->(s) { s.present? },
+  presence: ->(s) { s.presence },
   squish: ->(s) { s.squish },
   squish!: ->(s) { s.squish! },
   escape: ->(s) { ERB::Util.json_escape(s) },
@@ -375,4 +418,15 @@ abort "unexpected selection" unless adapter.enabled?(:squish!) && !adapter.enabl
   adapter.enabled?(:titleize) && !adapter.enabled?(:humanize)
 abort "fused label" unless original.titleize("order_id") == "Order"
 adapter.disable!
+if adapter::METHODS.include?(:unwrapped_html_escape)
+  custom = Module.new do
+    def unwrapped_html_escape(s)
+      super.dup
+    end
+  end
+  ERB::Util.singleton_class.prepend(custom)
+  adapter.install!(:unwrapped_html_escape)
+  abort "overrode a custom escape handler" if adapter.enabled?(:unwrapped_html_escape)
+  adapter.disable!
+end
 puts "#{comparisons} ActiveSupport comparisons passed, plus opt-in, custom rules, GC and thread checks"

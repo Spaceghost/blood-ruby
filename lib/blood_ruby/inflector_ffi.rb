@@ -27,6 +27,7 @@ module BloodRuby
       pointer = RUBY_ENGINE == "truffleruby"
       input = [pointer ? :pointer : :buffer_in, :size_t]
       transform = input + [pointer ? :pointer : :buffer_out, :size_t]
+      attach_function :bru_indent, transform + [:int64, :uint8], :int64
       attach_function :bru_remove, transform + input, :int64
       attach_function :bru_html_escape_once, transform, :int64
       attach_function :bru_dasherize, transform, :int64
@@ -51,6 +52,18 @@ module BloodRuby
     ENCODINGS = [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].freeze
 
     class << self
+      def indent(word, amount, prefix, empty_lines)
+        return unless Integer === amount && amount.between?(1, 1024)
+        marker = 0
+        unless prefix.nil?
+          s = snapshot(prefix)
+          return unless s && s.bytesize == 1
+          marker = s.getbyte(0)
+          return unless marker.between?(1, 127)
+        end
+        transform(word, :bru_indent, amount, empty_lines ? marker + 128 : marker)
+      end
+
       def remove(word, pattern)
         s = snapshot(pattern)
         return unless s && s.encoding == Encoding::UTF_8 && s.valid_encoding? && s.bytesize.between?(1, 32)
@@ -183,7 +196,7 @@ module BloodRuby
         return unless s
         return if operation == :bru_parameterize && s.encoding == Encoding::BINARY
         case operation
-        when :bru_truncate_bytes, :bru_truncate, :bru_html_escape_once, :bru_remove
+        when :bru_indent, :bru_truncate_bytes, :bru_truncate, :bru_html_escape_once, :bru_remove
           return unless s.encoding == Encoding::UTF_8 && s.valid_encoding?
         when :bru_squish, :bru_strip_heredoc, :bru_truncate_words, :bru_json_escape, :bru_dasherize
           return unless valid_text?(s)
@@ -194,7 +207,7 @@ module BloodRuby
                    when :bru_truncate_words, :bru_inflect_number then n + 3
                    when :bru_truncate_bytes then n < a ? n : a
                    when :bru_truncate then n < a * 4 ? n : a * 4
-                   when :bru_json_escape, :bru_html_escape_once then n + 128
+                   when :bru_indent, :bru_json_escape, :bru_html_escape_once then n + 128
                    else n
                    end
         return if capacity > 0x7fff_ffff
@@ -221,6 +234,7 @@ module BloodRuby
 
       def convert(operation, s, n, capacity, a, b, buffer)
         size = case operation
+               when :bru_indent then Native.bru_indent(s, n, buffer, capacity, a, b)
                when :bru_truncate then Native.bru_truncate(s, n, buffer, capacity, a)
                when :bru_html_escape_once then Native.bru_html_escape_once(s, n, buffer, capacity)
                when :bru_dasherize then Native.bru_dasherize(s, n, buffer, capacity)
@@ -239,11 +253,14 @@ module BloodRuby
                end
         return unless Native.bru_last_trap_code.zero? && size >= 0
         if size > capacity
-          # HTML and JSON expansion can outgrow the initial buffer. The immutable
-          # snapshot makes the reported length exact on the second pass.
-          return unless (operation == :bru_json_escape || operation == :bru_html_escape_once) &&
-                        capacity == n + 128 &&
-                        size <= 0x7fff_ffff && size <= n * 6
+          # The private snapshot makes the reported length exact on retry.
+          return unless capacity == n + 128 && size <= 0x7fff_ffff
+          bound = case operation
+                  when :bru_indent then n * (a + 1)
+                  when :bru_json_escape, :bru_html_escape_once then n * 6
+                  else return
+                  end
+          return if size > bound
           return with_buffer(operation, s, n, size, a, b)
         end
         buffer.get_bytes(0, size).force_encoding(s.encoding)

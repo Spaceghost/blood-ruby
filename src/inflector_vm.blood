@@ -8,7 +8,7 @@ priv fn require_inflector(mut vm: Vm) -> Value {
     // cannot shadow the component's one-argument blank? function.
     let owner = singleton_owner(mut vm, .Class(mod))
     let methods: Vec<str> = [
-        "same_rules?", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
+        "same_rules?", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
         "humanize", "titleize", "parameterize", "dasherize", "inflect_number", "truncate",
         "truncate_words", "truncate_bytes", "remove", "xml_name", "json_escape", "html_escape_once",
     ]
@@ -56,11 +56,12 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
         "html_escape_once" | "dasherize" | "json_escape" | "underscore" | "blank?" | "squish" | "strip_heredoc" | "xml_name" => 1,
         "truncate" | "remove" | "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
         "parameterize" | "humanize" | "inflect_number" => 3,
+        "indent" => 4,
         _ => { return no_method(mut vm, .Class(k), name) },
     }
     if args.len() != n { return wrong_count(mut vm, args.len(), n) }
     let .String(id) = args[0] else { return .Nil }
-    let copies_ivars = name is "remove" | "truncate" | "inflect_number" | "underscore" | "json_escape" | "truncate_bytes" | "squish" | "humanize" | "parameterize" | "truncate_words"
+    let copies_ivars = name is "indent" | "remove" | "truncate" | "inflect_number" | "underscore" | "json_escape" | "truncate_bytes" | "squish" | "humanize" | "parameterize" | "truncate_words"
     if vm.heap.cells[id].klass != 0 || vm.heap.cells[id].singleton != NO_SLOT ||
        vm.heap.cells[id].octets || (copies_ivars && vm.heap.cells[id].fields.len() != 0) {
         return .Nil
@@ -73,9 +74,28 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
     if name == "xml_name" { return if xml_name_ascii(input) == 1 { args[0] } else { .Nil } }
     if (name is "strip_heredoc" | "squish" | "truncate_words" | "json_escape" | "dasherize") && vm.heap.cells[id].encoding != .Utf8 &&
        !input.is_ascii() { return .Nil }
-    if (name is "truncate_bytes" | "truncate" | "remove" | "html_escape_once") && vm.heap.cells[id].encoding != .Utf8 { return .Nil }
+    if (name is "indent" | "truncate_bytes" | "truncate" | "remove" | "html_escape_once") && vm.heap.cells[id].encoding != .Utf8 { return .Nil }
     let out: Vec<u8> = []
+    let indent: i64 = 0
+    let marker: u8 = 0
+    if name == "indent" {
+        let .Int(width) = args[1] else { return .Nil }
+        indent = width
+        if args[2] != .Nil {
+            let .String(pat) = args[2] else { return .Nil }
+            if vm.heap.cells[pat].klass != 0 || vm.heap.cells[pat].singleton != NO_SLOT ||
+               !(vm.heap.cells[pat].encoding is .Ascii | .Binary | .Utf8) || vm.heap.cells[pat].octets ||
+               vm.heap.cells[pat].text.len() != 1 { return .Nil }
+            marker = vm.heap.cells[pat].text.byte(0)
+            if marker == 0 { return .Nil }
+        }
+    }
     let capacity = match name {
+        "indent" => {
+            let needed = indent_text(input, mut out, indent, marker, truth(args[3]))
+            if needed < 0 { return .Nil }
+            needed.to_u64()
+        },
         "underscore" | "camelize" | "titleize" => input.len()*2,
         "truncate_words" | "inflect_number" => input.len()+3,
         "json_escape" => json_escape_text(input, mut out).to_u64(),
@@ -84,6 +104,7 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
     }
     out.resize_u8(capacity, 0)
     let size = match name {
+        "indent" => indent_text(input, mut out, indent, marker, truth(args[3])),
         "dasherize" => dasherize_text(input, mut out),
         "html_escape_once" => html_escape_once_text(input, mut out),
         "truncate" => {
