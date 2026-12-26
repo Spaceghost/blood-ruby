@@ -1,0 +1,412 @@
+namespace blood_ruby
+
+// The interpreter owns a flat register stack. Ordinary Ruby method calls
+// only push a Frame; they never recurse through the native dispatch loop.
+priv fn push_frame(mut vm: Vm, frame: Frame, args: u64, arity: u64) -> bool {
+    let argc = arity
+    let fun = vm.code.functions[frame.fun]
+    if vm.frames.len() >= 8192 || vm.regs.len() + fun.slots > 4194304 || vm.nested >= 128 {
+        let _ = problem(mut vm, "SystemStackError", "stack level too deep")
+        return false
+    }
+    let keywords = Value.Nil
+    if argc != 0 && vm.regs[args + argc - 1] is .Hash(id) && vm.heap.cells[id].keywords &&
+       (!fun.keywords.is_empty() || fun.keyword_rest != NO_SLOT || vm.heap.cells[id].items.is_empty()) {
+        keywords = .Hash(id)
+        argc -= 1
+    }
+    if !fun.is_block || frame.lambda {
+        if argc < fun.required + fun.post || (fun.rest == NO_SLOT && argc > fun.positional + fun.post) {
+            let _ = wrong_count(mut vm, argc, fun.required + fun.post)
+            return false
+        }
+    }
+    let base = vm.regs.len()
+    vm.regs.reserve(fun.slots)
+    let unpack = fun.is_block && !frame.lambda && argc == 1 && fun.unpack && (vm.regs[args] is .Array(_))
+    let len = if unpack { vm.heap.cells[cell_id(vm.regs[args])].items.len() } else { argc }
+    let post = std.num.min(fun.post, len - std.num.min(len, fun.required))
+    let front = len - post
+    let count = std.num.min(front, fun.positional)
+    for i in 0..count {
+        let val = if unpack { vm.heap.cells[cell_id(vm.regs[args])].items[i] } else { vm.regs[args + i] }
+        vm.regs.push(val)
+    }
+    for _ in count..fun.slots { vm.regs.push(.Nil) }
+    if fun.rest != NO_SLOT {
+        let rest: Vec<Value> = []
+        for i in count..front {
+            let item = if unpack { vm.heap.cells[cell_id(vm.regs[args])].items[i] } else { vm.regs[args + i] }
+            rest.push(item)
+        }
+        vm.regs[base + fun.rest] = array_value(mut vm.heap, rest)
+    }
+    let post_start = if fun.rest == NO_SLOT { fun.positional } else { fun.rest + 1 }
+    for i in 0..post {
+        let val = if unpack { vm.heap.cells[cell_id(vm.regs[args])].items[front + i] } else { vm.regs[args + front + i] }
+        vm.regs[base + post_start + i] = val
+    }
+    if !fun.keywords.is_empty() || fun.keyword_rest != NO_SLOT {
+        if !bind_keywords(mut vm, fun, base, keywords) {
+            vm.regs.truncate(base)
+            return false
+        }
+    }
+    if fun.block != NO_SLOT { vm.regs[base + fun.block] = frame.given }
+    if frame.env is .Env(id) { vm.heap.cells[id].meta = base + 1 }
+    vm.serial += 1
+    let home = if fun.is_class { vm.frames[vm.frames.len() - 1].home }
+               else if fun.is_block && !frame.lambda { frame.home } else { vm.serial }
+    let called = if frame.called != 0 { frame.called } else { fun.name }
+    let saved_match = vm.last_match
+    if !fun.is_block || frame.lambda { vm.last_match = .Nil }
+    let block_given = if fun.is_block && frame.lambda && frame.block == .Nil { frame.block_given } else { frame.given != .Nil }
+    vm.frames.push(Frame { serial: vm.serial, home, base, argc: front, called, saved_match, block_given, keywords, ..frame })
+    true
+}
+
+// A new closure captures an open environment by its register offset. All
+// sibling closures share the same handle. On return it closes over a copy
+// of just the locals, so an escaped proc can outlive its defining frame.
+priv fn capture_frame(mut vm: Vm, fi: u64) -> Value {
+    let frame = vm.frames[fi]
+    let env = frame.env
+    if env == .Nil {
+        env = .Env(alloc(mut vm.heap, Cell { meta: frame.base + 1, home: frame.fun, extra: frame.outer }))
+        vm.frames[fi].env = env
+    }
+    env
+}
+
+priv fn make_proc(mut vm: Vm, fi: u64, fun: u64) -> Value {
+    let frame = vm.frames[fi]
+    let env = capture_frame(mut vm, fi)
+    let cell = Cell {
+        klass: frame.owner, meta: fun, home: frame.home,
+        items: [env, frame.receiver, frame.given, .Symbol(frame.called)],
+    }
+    .Proc(alloc(mut vm.heap, cell))
+}
+
+priv fn env_at(vm: Vm, outer: Value, depth: u64) -> u64 {
+    let id = cell_id(outer)
+    for _ in 1..depth { id = cell_id(vm.heap.cells[id].extra) }
+    id
+}
+
+priv fn read_outer(vm: Vm, frame: Frame, slot: u64, depth: u64) -> Value {
+    let id = env_at(vm, frame.outer, depth)
+    let start = vm.heap.cells[id].meta
+    if start == 0 { vm.heap.cells[id].items[slot] } else { vm.regs[start - 1 + slot] }
+}
+
+priv fn write_outer(mut vm: Vm, frame: Frame, slot: u64, depth: u64, val: Value) {
+    let id = env_at(vm, frame.outer, depth)
+    let start = vm.heap.cells[id].meta
+    if start == 0 {
+        vm.heap.cells[id].items[slot] = val
+    } else {
+        vm.regs[start - 1 + slot] = val
+    }
+}
+
+priv fn close_frame(mut vm: Vm, frame: Frame) {
+    if frame.env is .Env(id) {
+        let n = vm.code.functions[frame.fun].nlocals
+        vm.heap.cells[id].items = vm.regs.slice(frame.base, frame.base + n)
+        vm.heap.cells[id].meta = 0
+    }
+    if !vm.code.functions[frame.fun].is_block || frame.lambda { vm.last_match = frame.saved_match }
+    vm.regs.truncate(frame.base)
+    vm.frames.truncate(vm.frames.len() - 1)
+}
+
+priv fn leave_handler(mut vm: Vm) {
+    let idx = vm.handlers.len() - 1
+    vm.exception = vm.handlers[idx].previous
+    vm.handlers.truncate(idx)
+}
+
+priv fn unwind(mut vm: Vm, f: Frame) -> u64 {
+    while !vm.handlers.is_empty() {
+        let i = vm.handlers.len() - 1
+        let h = vm.handlers[i]
+        if h.frame != f.serial { break }
+        if vm.signal.kind == .Jump && vm.signal.target >= h.start_pc && vm.signal.target < h.end_pc { break }
+        if h.ensuring {
+            leave_handler(mut vm)
+            continue
+        }
+        vm.handlers[i].saved = vm.signal
+        vm.handlers[i].rescuable = false
+        if vm.signal.kind == .Raise { vm.exception = vm.signal.value }
+        let rescue = h.rescuable && vm.signal.kind == .Raise
+        vm.signal = Signal {}
+        return if rescue { h.rescue_pc } else { h.ensure_pc }
+    }
+    NO_SLOT
+}
+
+priv fn finish_signal(mut vm: Vm, frame: Frame, value: Value) -> Value {
+    let sig = vm.signal
+    if sig.kind == .Normal { return value }
+    if (sig.kind == .Return && sig.target == frame.serial) ||
+       (sig.kind == .Next && sig.target == frame.serial) ||
+       (sig.kind == .Break && frame.block == .Nil && sig.target == cell_id(frame.given)) {
+        vm.signal = Signal {}
+        return sig.value
+    }
+    .Nil
+}
+
+@derive(Copy)
+priv enum Step { Enter, Leave(Value) }
+
+priv fn run_frames(mut vm: Vm, depth: u64) -> Value {
+    vm.nested += 1
+    let result = Value.Nil
+    while vm.frames.len() > depth {
+        let fi = vm.frames.len() - 1
+        let state = dispatch(mut vm, fi)
+        if state is .Leave(value) {
+            let frame = vm.frames[fi]
+            result = finish_signal(mut vm, frame, value)
+            close_frame(mut vm, frame)
+            if fi > depth { vm.regs[frame.dest] = result }
+        }
+    }
+    vm.nested -= 1
+    result
+}
+
+priv fn call_frame(mut vm: Vm, f: Frame, args: [Value]) -> Value {
+    let depth = vm.frames.len()
+    let start = vm.regs.len()
+    for arg in args { vm.regs.push(arg) }
+    if !push_frame(mut vm, f, start, args.len()) {
+        vm.regs.truncate(start)
+        return .Nil
+    }
+    let result = run_frames(mut vm, depth)
+    vm.regs.truncate(start)
+    result
+}
+
+priv fn call_block(mut vm: Vm, block: Value, args: [Value]) -> Value {
+    invoke_proc(mut vm, block, args, .Nil)
+}
+
+priv fn invoke_proc(mut vm: Vm, block: Value, args: [Value], given: Value) -> Value {
+    if block is .Symbol(sym) && args.len() > 0 {
+        return send(mut vm, args[0], sym, args[1..], .Nil)
+    }
+    let .Proc(id) = block else { return problem(mut vm, "LocalJumpError", "no block given") }
+    if vm.heap.cells[id].callback != .Ruby { return callback(mut vm, id, args, given) }
+    let fun = vm.heap.cells[id].meta
+    let passed = if vm.code.functions[fun].block != NO_SLOT { given } else { vm.heap.cells[id].items[2] }
+    let f = Frame {
+        fun: vm.heap.cells[id].meta, outer: vm.heap.cells[id].items[0],
+        receiver: vm.heap.cells[id].items[1], given: passed,
+        owner: vm.heap.cells[id].klass, home: vm.heap.cells[id].home,
+        lambda: vm.heap.cells[id].flag, block,
+        called: if vm.heap.cells[id].items[3] is .Symbol(sym) { sym } else { 0 },
+    }
+    call_frame(mut vm, f, args)
+}
+
+priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: Value) -> Value {
+    if m.kind == .Reader {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        return get_field(vm, recv, m.id)
+    }
+    if m.kind == .Writer {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        return set_field(mut vm, recv, m.id, args[0])
+    }
+    if m.kind == .Closure {
+        let outer = vm.heap.cells[cell_id(m.closure)].items[0]
+        let block_given = vm.heap.cells[cell_id(m.closure)].items[2] != .Nil
+        let f = Frame { fun: m.id, receiver: recv, owner: m.owner, given: block, outer, lambda: true, called: m.called, block_given }
+        return call_frame(mut vm, f, args)
+    }
+    let f = Frame { fun: m.id, receiver: recv, owner: m.owner, given: block }
+    call_frame(mut vm, f, args)
+}
+
+priv fn send(mut vm: Vm, recv: Value, sym: u64, args: [Value], block: Value) -> Value {
+    if find_method(vm, recv, sym) is .Some(m) {
+        return invoke_method(mut vm, m, recv, args, block)
+    }
+    // Native methods can reenter Ruby code. Keep their arguments and any
+    // partially built objects reachable until the native method returns.
+    let top = vm.roots.len()
+    vm.roots.push(recv)
+    vm.roots.push(block)
+    for arg in args { vm.roots.push(arg) }
+    let name = vm.code.names[sym].clone()
+    let out = builtin(mut vm, recv, name, args, block)
+    if vm.signal.kind == .Raise && name != "method_missing" && vm.code.symbols.lookup("method_missing") is .Some(missing) &&
+       find_method(vm, recv, missing) is .Some(m) && class_name(vm, vm.signal.value) == "NoMethodError" {
+        vm.signal = Signal {}
+        let forwarded: Vec<Value> = [.Symbol(sym)]
+        for arg in args { forwarded.push(arg) }
+        out = invoke_method(mut vm, m, recv, forwarded, block)
+    }
+    vm.roots.truncate(top)
+    if vm.signal.kind == .Break && vm.signal.target == cell_id(block) && block != .Nil {
+        let value = vm.signal.value
+        vm.signal = Signal {}
+        return value
+    }
+    out
+}
+
+priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value {
+    let recv = vm.regs[x]
+    let block = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + ins.z + 1] } else { Value.Nil }
+    if !(block is .Nil | .Proc(_) | .Symbol(_)) {
+        let key = symbol_id(mut vm, "to_proc")
+        block = send(mut vm, block, key, [], .Nil)
+        if vm.signal.kind != .Normal { return .Nil }
+        if !(block is .Proc(_)) { return problem(mut vm, "TypeError", "to_proc must return a Proc") }
+    }
+    let args: Vec<Value> = []
+    if (ins.w & SPLAT_ARGS) != 0 {
+        let .Array(id) = vm.regs[x + 1] else { return problem(mut vm, "TypeError", "expected splat array") }
+        args = vm.heap.cells[id].items.clone()
+    } else if (ins.w & IMPLICIT_ARGS) != 0 {
+        let count = vm.code.functions[f.fun].positional
+        args = vm.regs.slice(f.base, f.base + count)
+        if vm.code.functions[f.fun].rest != NO_SLOT {
+            let rest = vm.regs[f.base + vm.code.functions[f.fun].rest]
+            if rest is .Array(id) {
+                for v in vm.heap.cells[id].items { args.push(v) }
+            }
+        }
+        let tail = if vm.code.functions[f.fun].rest == NO_SLOT { count } else { count + 1 }
+        for i in 0..vm.code.functions[f.fun].post { args.push(vm.regs[f.base + tail + i]) }
+    } else if ins.z > 0 {
+        args = vm.regs.slice(x + 1, x + ins.z + 1)
+    }
+    if (ins.w & YIELD_CALL) != 0 { return call_block(mut vm, f.given, args) }
+    if (ins.w & SUPER_CALL) != 0 {
+        let name = f.called
+        if block == .Nil { block = f.given }
+        if f.owner != 0 {
+            let parent = vm.classes[f.owner].parent
+            if lookup_method(vm, parent, name, false) is .Some(m) {
+                return invoke_method(mut vm, m, recv, args, block)
+            }
+        }
+        if vm.code.names[name] == "initialize" && args.is_empty() { return .Nil }
+        return no_method(mut vm, recv, "super")
+    }
+    if (ins.w & EXPLICIT_CALL) != 0 && find_method(vm, recv, ins.y) is .Some(m) && !visible(vm, m, f.receiver) {
+        return no_method(mut vm, recv, vm.code.names[ins.y])
+    }
+    send(mut vm, recv, ins.y, args, block)
+}
+test "class bodies carry control transfers through ensure to enclosing loops" {
+    let output = eval("""
+        events = []
+        $$events = events
+        i = 0
+        result = while true
+          i += 1
+          $$i = i
+          class Outer
+            class Inner
+              begin
+                next if $$i < 2
+                break 10
+              ensure
+                $$events << $$i
+              end
+            end
+          end
+        end
+        p [result, events]
+        p 3.times { class C; break :ok; end }
+        """)?
+    assert output.err == ""
+    assert output.out == "[10, [1, 2]]\n:ok\n"
+}
+priv fn bind_keywords(mut vm: Vm, fun: Function, base: u64, keywords: Value) -> bool {
+    let rest = fun.keyword_rest
+    let extra = if rest != NO_SLOT { alloc(mut vm.heap, Cell {}) } else { NO_SLOT }
+    if rest != NO_SLOT { vm.regs[base + rest] = .Hash(extra) }
+    for param in fun.keywords {
+        let pos = if keywords is .Hash(id) { dict_find(vm.heap, id, .Symbol(param.symbol)) } else { NO_SLOT }
+        if pos != NO_SLOT {
+            vm.regs[base + param.slot] = vm.heap.cells[cell_id(keywords)].items[pos + 1]
+        } else if param.required {
+            let msg = "missing keyword: :${vm.code.names[param.symbol]}"
+            let _ = problem(mut vm, "ArgumentError", msg)
+            return false
+        }
+    }
+    if keywords is .Hash(id) {
+        let i: u64 = 0
+        while i < vm.heap.cells[id].items.len() {
+            let key = vm.heap.cells[id].items[i]
+            let matched = for param in fun.keywords {
+                if key == .Symbol(param.symbol) { break true }
+            } else { false }
+            if !matched {
+                if rest == NO_SLOT {
+                    let msg = "unknown keyword: ${show_value(vm, key, true)}"
+                    let _ = problem(mut vm, "ArgumentError", msg)
+                    return false
+                }
+                let value = vm.heap.cells[id].items[i + 1]
+                dict_put(mut vm.heap, extra, key, value)
+            }
+            i += 2
+        }
+    }
+    true
+}
+
+test "keyword defaults, missing arguments, rest and forwarding" {
+    let output = eval("""
+        def line(x, y=1, a:, b: x, **options)
+          [x, y, a, b, options[:last]]
+        end
+        def wrapper(...) = line(...)
+        a = 3
+        more = {last: 9, b: 2}
+        p wrapper(4, a:, **more, b: 7)
+        p line(8, a: nil)
+        begin
+          line(7, {a: 1})
+        rescue ArgumentError => ex
+          puts ex.message
+        end
+        """)?
+    assert output.err == ""
+    assert output.out == "[4, 1, 3, 7, 9]\n[8, 1, nil, 8, nil]\nmissing keyword: :a\n"
+}
+priv fn return_address(vm: Vm, home: u64) -> bool {
+    let i = vm.frames.len()
+    let crossed_lambda = false
+    while i > 0 {
+        i -= 1
+        if vm.frames[i].serial == home { return i > 0 || !crossed_lambda }
+        if vm.frames[i].lambda { crossed_lambda = true }
+    }
+    false
+}
+
+test "an escaped proc cannot return to a method that has already left" {
+    let output = eval("""
+        def escape
+          proc { return 3 }
+        end
+        begin
+          escape.call
+        rescue LocalJumpError
+          puts "gone"
+        end
+        """)?
+    assert output.out == "gone\n"
+}

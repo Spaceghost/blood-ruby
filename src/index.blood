@@ -1,0 +1,131 @@
+namespace blood_ruby
+
+priv fn char_pos(s: str, index: u64) -> u64 {
+    let pos: u64 = 0
+    for _ in 0..index {
+        if pos >= s.len() { break }
+        pos += std.text.decode_char(s, pos).len
+    }
+    pos
+}
+
+// Returns a half-open interval even for an inclusive Ruby range. A start
+// exactly at len means an empty slice, whereas a start past len means nil.
+priv fn interval(h: Heap, key: Value, length: Value, len: u64) -> Option<(u64, u64)> {
+    if key is .Range(id) {
+        let a = h.cells[id].items[0]
+        let b = h.cells[id].items[1]
+        if a is .Int(lo) && b is .Int(hi) {
+            let start = offset(len, lo)
+            if start > len { return .None }
+            let stop = offset(len, hi)
+            if stop == NO_SLOT { stop = 0 }
+            else if stop < len && !h.cells[id].flag { stop += 1 }
+            return .Some((start, std.num.max(start, std.num.min(stop, len))))
+        }
+    }
+    if key is .Int(idx) && length is .Int(count) && count >= 0 {
+        let start = offset(len, idx)
+        if start <= len { return .Some((start, start + std.num.min(len - start, count.to_u64()))) }
+    }
+    .None
+}
+
+priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value {
+    if recv is .String(i) && is_regexp(vm, key) {
+        let found = regexp_find(mut vm, key, recv, 0, false)
+        let group = if length == .Nil { Value.Int(0) } else { length }
+        return match_group(vm, found, group)
+    }
+    if recv is .Array(id) {
+        let len = vm.heap.cells[id].items.len()
+        if key is .Int(x) && length == .Nil {
+            return item_at(vm.heap.cells[id].items, offset(len, x))
+        }
+        if key is .Range(_) || length != .Nil {
+            let .Some(bounds) = interval(vm.heap, key, length, len) else { return .Nil }
+            let slice = vm.heap.cells[id].items.slice(bounds.0, bounds.1)
+            return array_value(mut vm.heap, slice)
+        }
+        return problem(mut vm, "TypeError", "array index must be an Integer")
+    }
+    if recv is .Hash(id) {
+        let pos = dict_find(vm.heap, id, key)
+        if pos == NO_SLOT { return vm.heap.cells[id].extra }
+        return vm.heap.cells[id].items[pos + 1]
+    }
+    if recv is .String(id) {
+        if key is .String(k) {
+            if vm.heap.cells[id].text.contains(vm.heap.cells[k].text) {
+                let needle = vm.heap.cells[k].text.clone()
+                return string_value(mut vm.heap, needle)
+            }
+            return .Nil
+        }
+        let len = vm.heap.cells[id].text.char_count()
+        let lo: u64 = 0
+        let hi: u64 = 0
+        if key is .Int(x) && length == .Nil {
+            lo = offset(len, x)
+            if lo >= len { return .Nil }
+            hi = lo + 1
+        } else {
+            let .Some(bounds) = interval(vm.heap, key, length, len) else { return .Nil }
+            lo = bounds.0
+            hi = bounds.1
+        }
+        let start = char_pos(vm.heap.cells[id].text, lo)
+        let stop = char_pos(vm.heap.cells[id].text, hi)
+        let value = vm.heap.cells[id].text[start..stop].clone()
+        return string_value(mut vm.heap, value)
+    }
+    if recv is .Int(i) && key is .Int(bit) {
+        if bit < 0 { return .Int(0) }
+        if bit >= 64 { return .Int(if i < 0 { 1 } else { 0 }) }
+        return .Int((i >> bit) & 1)
+    }
+    no_method(mut vm, recv, "[]")
+}
+
+priv fn index_write(mut vm: Vm, recv: Value, key: Value, value: Value) -> Value {
+    let idx = cell_id(recv)
+    if idx != NO_SLOT && vm.heap.cells[idx].frozen { return problem(mut vm, "FrozenError", "can't modify frozen value") }
+    if recv is .Array(id) {
+        let .Int(x) = key else { return problem(mut vm, "TypeError", "array index must be an Integer") }
+        let i = offset(vm.heap.cells[id].items.len(), x)
+        if i == NO_SLOT { return problem(mut vm, "IndexError", "index $x too small for array") }
+        if i > 16777216 { return problem(mut vm, "IndexError", "array index too large") }
+        while i >= vm.heap.cells[id].items.len() { vm.heap.cells[id].items.push(.Nil) }
+        vm.heap.cells[id].items[i] = value
+        return value
+    }
+    if recv is .Hash(id) {
+        dict_put(mut vm.heap, id, key, value)
+        return value
+    }
+    if recv is .String(id) && key is .Int(x) && value is .String(other) {
+        let len = vm.heap.cells[id].text.char_count()
+        let pos = offset(len, x)
+        if pos >= len { return problem(mut vm, "IndexError", "index $x out of string") }
+        let lo = char_pos(vm.heap.cells[id].text, pos)
+        let hi = char_pos(vm.heap.cells[id].text, pos + 1)
+        let text = vm.heap.cells[id].text[..lo].clone()
+        text.push(vm.heap.cells[other].text)
+        text.push(vm.heap.cells[id].text[hi..])
+        vm.heap.cells[id].text = text
+        return value
+    }
+    no_method(mut vm, recv, "[]=")
+}
+
+test "indexing respects UTF-8, negative offsets, nil padding and slices" {
+    let vm = new_vm(compile("", "-e")?, [])
+    let s = string_value(mut vm.heap, "a🐈z")
+    let ch = index_read(mut vm, s, .Int(-2), .Nil)
+    assert show_value(vm, ch, false) == "🐈"
+    let a = array_value(mut vm.heap, [.Int(1)])
+    let _ = index_write(mut vm, a, .Int(3), .Int(4))
+    assert index_read(mut vm, a, .Int(2), .Nil) == .Nil
+    let right = index_read(mut vm, a, .Int(2), .Int(3))
+    assert show_value(vm, right, true) == "[nil, 4]"
+}

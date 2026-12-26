@@ -1,0 +1,101 @@
+namespace blood_ruby
+
+priv fn local_operand(b: Builder, n: Node) -> u64 {
+    if n.k != .Name || n.text == "__FILE__" || n.text == "__LINE__" { return NO_SLOT }
+    register_for(b.locals, n.text)
+}
+
+priv fn short_circuit(op: str) -> bool {
+    op == "&&" || op == "||" || op == "and" || op == "or"
+}
+
+// Read stable operands in place. A call or assignment on the right can
+// change the left local, so snapshot it in a scratch register in that case.
+priv fn gen_arithmetic(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node,
+                       text: str, dst: u64, scratch: u64) fails { Syntax } {
+    let op = binary_op(text, n)?
+    let name = intern(mut prog, text)
+    let right = nodes[n.b]
+    let z = local_operand(b, right)
+    let stable = z != NO_SLOT || (right.k is .Nil | .True | .False | .Int | .Float | .String | .Symbol | .Receiver)
+    let y = if stable { local_operand(b, nodes[n.a]) } else { NO_SLOT }
+    if y == NO_SLOT {
+        generate(mut b, mut prog, nodes, n.a, scratch)?
+        y = scratch
+    }
+    let immediate = false
+    if z == NO_SLOT {
+        z = if y == scratch { scratch + 1 } else { scratch }
+        generate(mut b, mut prog, nodes, n.b, z)?
+        if right.k == .Int {
+            let i = b.fun.code.len() - 1
+            if b.fun.code[i].op == .Int {
+                z = b.fun.code[i].y
+                b.fun.code.truncate(i)
+                immediate = true
+            }
+        }
+    }
+    b.fun.code.push(Instruction { op, x: dst, y, z, w: name, line: n.line, immediate })
+}
+
+// A statement whose value is discarded can write the final result directly
+// to the destination local. Evaluation of each subexpression still uses
+// separate temporaries. Exceptions leave the previous value intact.
+priv fn statement_code(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, dst: u64) fails { Syntax } {
+    let n = nodes[id]
+    if n.k == .Seq {
+        for child in n.list { statement_code(mut b, mut prog, nodes, child, dst)? }
+        return
+    }
+    if n.k == .If {
+        generate(mut b, mut prog, nodes, n.a, dst)?
+        let skip = branch(mut b, if n.text == "unless" { .If } else { .Unless }, dst, n.line)
+        statement_code(mut b, mut prog, nodes, n.b, dst)?
+        if n.c == 0 { patch(mut b, skip); return }
+        let done = branch(mut b, .Jump, 0, n.line)
+        patch(mut b, skip)
+        statement_code(mut b, mut prog, nodes, n.c, dst)?
+        patch(mut b, done)
+        return
+    }
+    if n.k == .Assign {
+        let slot = local_operand(b, nodes[n.a])
+        if slot != NO_SLOT {
+            let rhs = nodes[n.b]
+            if n.text == "=" {
+                if rhs.k == .Binary && !short_circuit(rhs.text) {
+                    gen_arithmetic(mut b, mut prog, nodes, rhs, rhs.text, slot, dst)?
+                    return
+                }
+                if (rhs.k is .Int | .Float | .True | .False | .Nil | .Symbol | .String | .Receiver) ||
+                   local_operand(b, rhs) != NO_SLOT {
+                    generate(mut b, mut prog, nodes, n.b, slot)?
+                    return
+                }
+            } else if n.text != "&&=" && n.text != "||=" {
+                gen_arithmetic(mut b, mut prog, nodes, n, n.text[..n.text.len()-1].clone(), slot, dst)?
+                return
+            }
+        }
+    }
+    generate(mut b, mut prog, nodes, id, dst)?
+}
+
+test "direct register operands respect evaluation order, overflow and failed writes" {
+    let result = eval("""
+        a = 2
+        a += (a = 5)
+        b = a + (a = 8)
+        begin
+          a = b / 0
+        rescue ZeroDivisionError
+          p [a, b]
+        end
+        c = 1
+        65.times { c *= 2 }
+        p c
+        """)?
+    assert result.err == ""
+    assert result.out == "[8, 15]\n36893488147419103232\n"
+}

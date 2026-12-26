@@ -1,0 +1,239 @@
+namespace blood_ruby
+
+priv fn method_text(vm: Vm, v: Value) -> str {
+    if v is .Symbol(sym) { return vm.code.names[sym].clone() }
+    if v is .String(i) { return vm.heap.cells[i].text.clone() }
+    ""
+}
+
+priv fn define_attributes(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    let names: Vec<Value> = []
+    for arg in args {
+        let attr = method_text(vm, arg)
+        if attr.is_empty() { return problem(mut vm, "TypeError", "attribute name must be a Symbol or String") }
+        let field = symbol_id(mut vm, "@$attr")
+        if name != "attr_writer" {
+            let key = symbol_id(mut vm, attr)
+            install_method(mut vm, k, key, Method { kind: .Reader, owner: k, id: field })
+            names.push(.Symbol(key))
+        }
+        if name != "attr_reader" {
+            let key = symbol_id(mut vm, "$attr=")
+            install_method(mut vm, k, key, Method { kind: .Writer, owner: k, id: field })
+            names.push(.Symbol(key))
+        }
+    }
+    array_value(mut vm.heap, names)
+}
+
+priv fn array_new(mut vm: Vm, args: [Value], block: Value) -> Value {
+    if args.len() == 0 { return array_value(mut vm.heap, []) }
+    if args[0] is .Array(id) && args.len() == 1 {
+        let items = vm.heap.cells[id].items.clone()
+        return array_value(mut vm.heap, items)
+    }
+    let .Int(n) = args[0] else { return problem(mut vm, "TypeError", "expected array size") }
+    if n < 0 || n > 16777216 { return problem(mut vm, "ArgumentError", "invalid array size") }
+    if args.len() > 2 { return wrong_count(mut vm, args.len(), 2) }
+    if block == .Nil { return array_value(mut vm.heap, Vec.filled(n.to_u64(), arg_at(args, 1))) }
+    let array = array_value(mut vm.heap, Vec.with_capacity(n.to_u64()))
+    vm.roots.push(array)
+    for i in 0..n.to_u64() {
+        let value = call_block(mut vm, block, [.Int(i.to_i64())])
+        if vm.signal.kind != .Normal { return .Nil }
+        vm.heap.cells[cell_id(array)].items.push(value)
+    }
+    array
+}
+
+priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value {
+    if k == vm.struct_class { return new_struct(mut vm, args, block) }
+    if vm.classes[k].parent == vm.struct_class { return struct_instance(mut vm, k, args) }
+    let name = vm.classes[k].name.clone()
+    match name {
+        "Class" | "Module" => {
+            let parent: u64 = if arg_at(args, 0) is .Class(id) { id } else { 0 }
+            if !args.is_empty() && !(args[0] is .Class(_)) { return problem(mut vm, "TypeError", "expected a Class") }
+            let id = vm.classes.len()
+            vm.classes.push(Klass { name: "", parent, is_module: k == 14 })
+            if block != .Nil { let _ = eval_block(mut vm, .Class(id), id, block, [.Class(id)]) }
+            return .Class(id)
+        },
+        "Regexp" => { return regexp_new(mut vm, args) },
+        "Array" => { return array_new(mut vm, args, block) },
+        "Hash" => {
+            if args.len() > 1 || (args.len() > 0 && block != .Nil) { return wrong_count(mut vm, args.len(), 0) }
+            let default_value = if block != .Nil { block } else { arg_at(args, 0) }
+            return .Hash(alloc(mut vm.heap, Cell { extra: default_value, flag: block != .Nil }))
+        },
+        "String" => {
+            let text = show_value(vm, arg_at(args, 0), false)
+            return string_value(mut vm.heap, text)
+        },
+        "Range" => {
+            if args.len() < 2 { return wrong_count(mut vm, args.len(), 2) }
+            let range = Cell { items: [args[0], args[1]], flag: truth(arg_at(args, 2)) }
+            return .Range(alloc(mut vm.heap, range))
+        },
+        "Proc" => {
+            if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
+            return block
+        },
+        "Binding" | "Method" | "Enumerator" | "MatchData" | "Integer" | "Float" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
+            return no_method(mut vm, .Class(k), "new")
+        },
+        _ => (),
+    }
+    if vm.classes[k].is_module { return no_method(mut vm, .Class(k), "new") }
+    if inherits(vm, k, 15) {
+        let text = if args.len() == 0 { name.clone() } else { show_value(vm, args[0], false) }
+        return .Object(alloc(mut vm.heap, Cell { klass: k, text }))
+    }
+    let obj = Value.Object(alloc(mut vm.heap, Cell { klass: k }))
+    vm.roots.push(obj)
+    let init = symbol_id(mut vm, "initialize")
+    if lookup_method(vm, k, init, false) is .Some(m) {
+        let _ = invoke_method(mut vm, m, obj, args, block)
+    } else if args.len() > 0 {
+        return wrong_count(mut vm, args.len(), 0)
+    }
+    obj
+}
+
+priv fn math_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    let x = floating(vm.heap, arg_at(args, 0))
+    if x.is_nan() { return problem(mut vm, "TypeError", "expected a number") }
+    let y = floating(vm.heap, arg_at(args, 1))
+    let result = match name {
+        "sqrt" => x.sqrt(), "cbrt" => x.cbrt(), "sin" => x.sin(), "cos" => x.cos(),
+        "tan" => x.tan(), "atan" => x.atan(), "asin" => x.asin(), "acos" => x.acos(),
+        "atan2" => x.atan2(y), "hypot" => x.hypot(y),
+        "log" => if args.len() == 1 { x.ln() } else { x.ln() / y.ln() },
+        "log2" => x.log2(), "log10" => x.log10(), "exp" => x.exp(),
+        _ => { return no_method(mut vm, .Class(k), name) },
+    }
+    .Float(result)
+}
+
+priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value {
+    if vm.classes[k].parent == vm.struct_class {
+        if name == "[]" { return struct_instance(mut vm, k, args) }
+        if name == "members" { return struct_method(mut vm, .Class(k), k, name, args, block) }
+        if name == "keyword_init?" { return vm.classes[k].keyword_init }
+    }
+    if name == "new" { return construct(mut vm, k, args, block) }
+    if name == "define_method" { return define_closure(mut vm, k, args, block) }
+    if name == "class_eval" || name == "module_eval" {
+        if !args.is_empty() { return eval_under(mut vm, .Class(k), k, args[0]) }
+        return eval_block(mut vm, .Class(k), k, block, [.Class(k)])
+    }
+    if name == "class_exec" || name == "module_exec" { return eval_block(mut vm, .Class(k), k, block, args) }
+    if name == "name" {
+        let text = vm.classes[k].name.clone()
+        return string_value(mut vm.heap, text)
+    }
+    if k == vm.regexp_class && name == "last_match" {
+        if args.len() == 0 { return vm.last_match }
+        return match_group(vm, vm.last_match, args[0])
+    }
+    if name == "superclass" { return if k == 0 { .Nil } else { .Class(vm.classes[k].parent) } }
+    if name == "const_defined?" || name == "remove_const" || name == "const_get" || name == "const_set" {
+        return constant_method(mut vm, k, name, args)
+    }
+    if name == "attr" { return define_attributes(mut vm, k, "attr_reader", args) }
+    if name == "attr_reader" || name == "attr_writer" || name == "attr_accessor" {
+        return define_attributes(mut vm, k, name, args)
+    }
+    if name == "include" {
+        for v in args {
+            let .Class(m) = v else { return problem(mut vm, "TypeError", "expected a module") }
+            if !vm.classes[m].is_module { return problem(mut vm, "TypeError", "expected a module") }
+            vm.classes[k].mixins.push(m)
+        }
+        return .Class(k)
+    }
+    if vm.classes[k].name == "Math" { return math_call(mut vm, k, name, args) }
+    if vm.classes[k].name == "ObjectSpace" && name == "each_object" {
+        let filter = if args.is_empty() { Value.Class(0) } else { args[0] }
+        let .Class(cls) = filter else { return problem(mut vm, "TypeError", "expected a Class or Module") }
+        if block == .Nil { return enumerator(mut vm, .Class(k), name, args) }
+        let objects = collect_live(mut vm, true)
+        for i in 0..vm.classes.len() { objects.push(.Class(i)) }
+        let top = vm.roots.len()
+        for obj in objects { vm.roots.push(obj) }
+        let count: i64 = 0
+        for obj in objects {
+            if !inherits(vm, class_of(vm, obj), cls) { continue }
+            let _ = call_block(mut vm, block, [obj])
+            if vm.signal.kind != .Normal { break }
+            count += 1
+        }
+        vm.roots.truncate(top)
+        return .Int(count)
+    }
+    if vm.classes[k].name == "GC" {
+        if name == "start" { collect(mut vm); return .Nil }
+        if name == "stress=" { vm.stress = truth(arg_at(args, 0)); return boolean(vm.stress) }
+        if name == "stress" { return boolean(vm.stress) }
+        if name == "count" { return .Int(vm.heap.collections.to_i64()) }
+    }
+    if name == "[]" && k == 9 { return array_value(mut vm.heap, args.to_vec()) }
+    if name == "[]" && k == 10 {
+        if args.len() % 2 != 0 { return problem(mut vm, "ArgumentError", "odd number of arguments for Hash") }
+        let id = alloc(mut vm.heap, Cell {})
+        let i: u64 = 0
+        while i < args.len() { dict_put(mut vm.heap, id, args[i], args[i+1]); i += 2 }
+        return .Hash(id)
+    }
+    no_method(mut vm, .Class(k), name)
+}
+
+priv fn qualified(vm: Vm, k: u64, name: str) -> str {
+    if name.starts_with("::") { return name[2..].clone() }
+    if k == 0 { return name.clone() }
+    "${vm.classes[k].name}::$name"
+}
+
+priv fn constant_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    let simple_name = method_text(vm, arg_at(args, 0))
+    let key = qualified(vm, k, simple_name)
+    if name == "const_defined?" { return boolean(vm.constants.contains(key)) }
+    if name == "const_set" {
+        let v = arg_at(args, 1)
+        vm.constants.insert(key, v)
+        return v
+    }
+    if vm.constants.lookup(key) is .Some(v) {
+        if name == "remove_const" { let _ = vm.constants.remove(key) }
+        return v
+    }
+    problem(mut vm, "NameError", "uninitialized constant $key")
+}
+
+priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
+    let k = if recv is .Class(i) { i } else { class_of(vm, recv) }
+    let new_name = method_text(vm, arg_at(args, 0))
+    let key = symbol_id(mut vm, new_name)
+    if name == "alias_method" {
+        let old = method_text(vm, arg_at(args, 1))
+        let old_key = symbol_id(mut vm, old)
+        let .Some(m) = lookup_method(vm, k, old_key, false) else {
+            return problem(mut vm, "NameError", "undefined method '$old'")
+        }
+        vm.classes[k].methods.insert(key, m)
+    } else {
+        for arg in args {
+            let old = method_text(vm, arg)
+            let id = symbol_id(mut vm, old)
+            if lookup_method(vm, k, id, false).is_none() {
+                return problem(mut vm, "NameError", "undefined method '$old'")
+            }
+            if name == "remove_method" {
+                let _ = vm.classes[k].methods.remove(id)
+            } else {
+                vm.classes[k].methods.insert(id, Method { owner: k, id: NO_SLOT })
+            }
+        }
+    }
+    .Symbol(key)
+}

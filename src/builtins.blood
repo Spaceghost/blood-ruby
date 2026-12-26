@@ -1,0 +1,209 @@
+namespace blood_ruby
+
+priv fn arg_at(args: [Value], i: u64) -> Value { if i < args.len() { args[i] } else { .Nil } }
+
+priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
+    let stream = if class_of(vm, recv) == vm.io_class { recv }
+                 else { vm.globals.lookup(if name == "warn" { vm.stderr_id } else { vm.stdout_id }) ?? Value.Nil }
+    let err = if stream is .Object(i) && vm.heap.cells[i].klass == vm.io_class { vm.heap.cells[i].flag } else { name == "warn" }
+    let written: u64 = 0
+    let path: Vec<u64> = []
+    if name == "puts" && args.len() == 0 { emit_output(mut vm, err, "\n") }
+    for arg in args {
+        if name == "puts" {
+            puts_value(mut vm, arg, err, mut path)
+        } else {
+            let s = output_text(mut vm, arg, name == "p")
+            if vm.signal.kind != .Normal { return .Nil }
+            written += s.len()
+            emit_output(mut vm, err, s)
+            if name == "p" || (name == "warn" && !s.ends_with("\n")) { emit_output(mut vm, err, "\n") }
+        }
+    }
+    if name == "write" { return .Int(written.to_i64()) }
+    if name != "p" || args.len() == 0 { return .Nil }
+    if args.len() == 1 { return args[0] }
+    array_value(mut vm.heap, args.to_vec())
+}
+
+priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value {
+    let first = arg_at(args, 0)
+    if (name == "match" || name == "match?") && (is_regexp(vm, recv) || recv is .String(_)) {
+        let pattern = if is_regexp(vm, recv) { recv } else if first is .String(_) { regexp_new(mut vm, [first]) } else { first }
+        let string = if is_regexp(vm, recv) { first } else { recv }
+        let from = if arg_at(args, 1) is .Int(i) { i } else { 0 }
+        let found = regexp_find(mut vm, pattern, string, from, name == "match?")
+        if name == "match" && found != .Nil && block != .Nil { return call_block(mut vm, block, [found]) }
+        return found
+    }
+    if recv is .Object(i) && vm.heap.cells[i].klass == vm.match_class &&
+       (name == "[]" || name == "size" || name == "length" || name == "begin" ||
+        name == "end" || name == "captures" || name == "to_a") {
+        return match_method(mut vm, i, name, first)
+    }
+    if recv is .Object(i) && vm.classes[vm.heap.cells[i].klass].parent == vm.struct_class &&
+       (name == "[]" || name == "[]=" || name == "members" || name == "length" || name == "size" ||
+        name == "to_a" || name == "values" || name == "to_h" || name == "each") {
+        let k = vm.heap.cells[i].klass
+        return struct_method(mut vm, recv, k, name, args, block)
+    }
+    if is_regexp(vm, recv) {
+        let id = cell_id(recv)
+        if name == "source" {
+            let text = vm.heap.cells[id].text.clone()
+            return string_value(mut vm.heap, text)
+        }
+        if name == "casefold?" { return boolean(vm.heap.cells[id].home & 1 != 0) }
+        if name == "options" { return .Int(vm.heap.cells[id].home.to_i64()) }
+    }
+    match name {
+        "p" | "puts" | "print" | "warn" => { return print_args(mut vm, recv, name, args) },
+        "write" if class_of(vm, recv) == vm.io_class => { return print_args(mut vm, recv, name, args) },
+        "reopen" if class_of(vm, recv) == vm.io_class => {
+            if class_of(vm, first) != vm.io_class { return problem(mut vm, "TypeError", "expected a stream") }
+            vm.heap.cells[cell_id(recv)].flag = vm.heap.cells[cell_id(first)].flag
+            return recv
+        },
+        "flush" if class_of(vm, recv) == vm.io_class => { return recv },
+        "tty?" | "isatty" if class_of(vm, recv) == vm.io_class => { return .False },
+        "trace_var" | "untrace_var" => { return variable_trace(mut vm, name, args, block) },
+        "class" => { return .Class(class_of(vm, recv)) },
+        "to_s" | "inspect" => {
+            if name == "to_s" && recv is .String(_) { return recv }
+            if name == "to_s" && recv is .Big(id) && first is .Int(base) {
+                if base < 2 || base > 36 { return problem(mut vm, "ArgumentError", "invalid radix") }
+                let s = vm.heap.cells[id].large.to_str_radix(base.to_u32())
+                return string_value(mut vm.heap, s)
+            }
+            if name == "to_s" && recv is .Int(n) && first is .Int(base) {
+                if base < 2 || base > 36 { return problem(mut vm, "ArgumentError", "invalid radix") }
+                return string_value(mut vm.heap, integer_text(n, base.to_u64()))
+            }
+            let text = show_value(vm, recv, name == "inspect")
+            return string_value(mut vm.heap, text)
+        },
+        "nil?" => { return boolean(recv == .Nil) },
+        "at_exit" => {
+            if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
+            vm.at_exit.push(block)
+            return block
+        },
+        "exit" => {
+            let code = if first == .False { Value.Int(1) } else { first }
+            vm.signal = Signal { kind: .Exit, value: code }
+            return .Nil
+        },
+        "raise" | "fail" => {
+            if args.len() == 0 && vm.exception != .Nil { return raise_value(mut vm, vm.exception) }
+            if first is .Object(_) { return raise_value(mut vm, first) }
+            let cls = if first is .Class(i) { vm.classes[i].name.clone() } else { "RuntimeError" }
+            let msg = if first is .Class(_) { arg_at(args, 1) } else { first }
+            let text = if msg == .Nil { cls.clone() } else { show_value(vm, msg, false) }
+            return problem(mut vm, cls, text)
+        },
+        "catch" => {
+            let tag = if args.len() == 0 { Value.Object(alloc(mut vm.heap, Cell {})) } else { first }
+            let pos = vm.catches.len()
+            vm.catches.push(tag)
+            let result = call_block(mut vm, block, [tag])
+            vm.catches.truncate(pos)
+            if vm.signal.kind == .Throw && vm.signal.target == pos {
+                result = vm.signal.value
+                vm.signal = Signal {}
+            }
+            return result
+        },
+        "throw" => {
+            let i = vm.catches.len()
+            while i > 0 {
+                i -= 1
+                if vm.catches[i] == first {
+                    vm.signal = Signal { kind: .Throw, target: i, value: arg_at(args, 1), line: vm.line }
+                    return .Nil
+                }
+            }
+            return problem(mut vm, "UncaughtThrowError", "uncaught throw")
+        },
+        "block_given?" => { return boolean(!vm.frames.is_empty() && vm.frames[vm.frames.len()-1].block_given) },
+        "proc" | "lambda" => {
+            let .Proc(i) = block else { return problem(mut vm, "ArgumentError", "expected a block") }
+            vm.heap.cells[i].flag = name == "lambda"
+            return block
+        },
+        "call" | "[]" | "yield" if recv is .Proc(_) => { return invoke_proc(mut vm, recv, args, block) },
+        "call" | "[]" if class_of(vm, recv) == vm.method_class => {
+            let id = cell_id(recv)
+            let obj = vm.heap.cells[id].extra
+            let sym = vm.heap.cells[id].meta
+            return send(mut vm, obj, sym, args, block)
+        },
+        "[]" if recv is .Class(_) => (),
+        "[]" if recv is .Hash(_) => { return hash_read(mut vm, cell_id(recv), first) },
+        "[]" => { return index_read(mut vm, recv, first, arg_at(args, 1)) },
+        "[]=" => { return index_write(mut vm, recv, first, arg_at(args, 1)) },
+        _ => (),
+    }
+    if generic_method(mut vm, recv, name, args, block) is .Some(v) { return v }
+    if name == "to_a" && recv is .Array(_) { return recv }
+    if name == "loop" || (recv is .Int(_) && (name == "times" || name == "upto" || name == "downto" || name == "step")) ||
+       (recv is .Array(_) | .Hash(_) | .Range(_) && (enumerable_name(name) || name == "step")) {
+        return enumerate(mut vm, recv, name, args, block)
+    }
+    if (name == "to_enum" || name == "enum_for") {
+        let key = if args.is_empty() { "each" } else { method_text(vm, first) }
+        if args.is_empty() { return enumerator(mut vm, recv, key, []) }
+        return enumerator(mut vm, recv, key, args[1..])
+    }
+    if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.enumerable) &&
+       (enumerable_name(name) || name == "with_index" || name == "with_object") {
+        return user_enumerate(mut vm, recv, name, args, block)
+    }
+    if recv is .Class(k) { return class_method(mut vm, k, name, args, block) }
+    if recv is .String(i) { return string_method(mut vm, i, name, args, block) }
+    if recv is .Array(i) { return array_method(mut vm, i, name, args, block) }
+    if recv is .Hash(i) { return hash_method(mut vm, i, name, args, block) }
+    if recv is .Range(i) { return range_method(mut vm, i, name, args) }
+    if numeric(recv) { return number_method(mut vm, recv, name, args) }
+    no_method(mut vm, recv, name)
+}
+
+test "dispatch handles recursion, object state, argument defaults and yield" {
+    let output = eval("""
+        class Counter
+          def initialize(n = 0)
+            @n = n
+          end
+          def tick
+            @n += 1
+            yield @n
+          end
+        end
+        def fib(n)
+          return n if n < 2
+          fib(n - 1) + fib(n - 2)
+        end
+        c = Counter.new
+        c.tick { |x| puts x }
+        c.tick { |x| puts x }
+        puts fib(10)
+        """)?
+    assert output.err == ""
+    assert output.out == "1\n2\n55\n"
+}
+
+test "exceptions pass through a call and always execute ensure" {
+    let result = eval("""
+        def bad
+          10 / 0
+        end
+        begin
+          bad
+        rescue ZeroDivisionError => ex
+          puts ex
+        ensure
+          puts "done"
+        end
+        """)?
+    assert result.err == ""
+    assert result.out == "divided by 0\ndone\n"
+}

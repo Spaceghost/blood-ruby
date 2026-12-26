@@ -1,0 +1,124 @@
+namespace blood_ruby
+
+priv fn enumerator(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
+    let sym = symbol_id(mut vm, name)
+    let stored = array_value(mut vm.heap, args.to_vec())
+    let cell = Cell { klass: vm.enum_class, extra: stored, meta: sym, items: [.Nil, recv] }
+    .Object(alloc(mut vm.heap, cell))
+}
+
+// Drive the original method only when the enumerator is consumed. An each
+// forwarding its block directly must preserve the number of yielded values.
+priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value {
+    let id = cell_id(recv)
+    if vm.heap.cells[id].klass == vm.enum_class {
+        let sym = vm.heap.cells[id].meta
+        let target = vm.heap.cells[id].items[1]
+        let original = cell_id(vm.heap.cells[id].extra)
+        let all = vm.heap.cells[original].items.clone()
+        for arg in args { all.push(arg) }
+        return send(mut vm, target, sym, all, block)
+    }
+    let key = symbol_id(mut vm, "each")
+    if find_method(vm, recv, key).is_none() { return no_method(mut vm, recv, "each") }
+    send(mut vm, recv, key, args, block)
+}
+
+priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value {
+    if name == "each" {
+        if block == .Nil { return recv }
+        return each_source(mut vm, recv, args, block)
+    }
+    let streamed = name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
+                   name == "with_object" || name == "each_with_object" || name == "select" || name == "reject"
+    if streamed && block == .Nil { return enumerator(mut vm, recv, name, args) }
+    let out = array_value(mut vm.heap, [])
+    let first = arg_at(args, 0)
+    let initial = if name == "with_index" { int_or(first, 0) } else { 0 }
+    let callback = Value.Proc(alloc(mut vm.heap, Cell {
+        callback: .Iterate, text: if streamed { name.clone() } else { "to_a" },
+        items: [out, block, first], meta: initial.to_u64(),
+    }))
+    let top = vm.roots.len()
+    vm.roots.push(out)
+    vm.roots.push(callback)
+    let result = each_source(mut vm, recv, [], callback)
+    vm.roots.truncate(top)
+    if vm.signal.kind != .Normal { return .Nil }
+    if name == "with_object" || name == "each_with_object" { return first }
+    if name == "with_index" || name == "each_with_index" { return result }
+    if streamed || name == "to_a" || name == "entries" { return out }
+    vm.roots.push(out)
+    enumerate(mut vm, out, name, args, block)
+}
+
+priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value {
+    let target = vm.heap.cells[id].extra
+    let mode = vm.heap.cells[id].callback
+    if mode == .Bound {
+        if target is .Symbol(sym) {
+            if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+            return send(mut vm, args[0], sym, args[1..], given)
+        }
+        let method = cell_id(target)
+        let recv = vm.heap.cells[method].extra
+        let sym = vm.heap.cells[method].meta
+        return send(mut vm, recv, sym, args, given)
+    }
+    if mode == .Curry {
+        let all = vm.heap.cells[id].items.clone()
+        for arg in args { all.push(arg) }
+        let arity = vm.heap.cells[id].meta
+        if all.len() >= arity { return invoke_proc(mut vm, target, all, given) }
+        let cell = Cell { callback: .Curry, meta: arity, extra: target, items: all, flag: vm.heap.cells[id].flag }
+        return .Proc(alloc(mut vm.heap, cell))
+    }
+    let name = vm.heap.cells[id].text.clone()
+    let out = cell_id(vm.heap.cells[id].items[0])
+    let block = vm.heap.cells[id].items[1]
+    let first = vm.heap.cells[id].items[2]
+    let item = if args.len() > 1 { array_value(mut vm.heap, args.to_vec()) } else { arg_at(args, 0) }
+    if name == "with_index" || name == "each_with_index" {
+        let index = vm.heap.cells[id].meta
+        vm.heap.cells[id].meta = index.wrapping_add(1)
+        return call_block(mut vm, block, [item, .Int(index.to_i64())])
+    }
+    if name == "with_object" || name == "each_with_object" {
+        return call_block(mut vm, block, [item, first])
+    }
+    let result = item
+    if name != "to_a" {
+        let top = vm.roots.len()
+        vm.roots.push(item)
+        result = call_block(mut vm, block, args)
+        vm.roots.truncate(top)
+        if vm.signal.kind != .Normal { return .Nil }
+        if name == "select" || name == "reject" {
+            if truth(result) == (name == "reject") { return .Nil }
+            result = item
+        }
+    }
+    vm.heap.cells[out].items.push(result)
+    result
+}
+
+test "enumerators preserve yields, closure state, bound calls and currying" {
+    let output = eval("""
+        class Lines
+          include Enumerable
+          def each
+            yield 2, 3
+            yield 4, 5
+          end
+        end
+        p Lines.new.to_a
+        p Lines.new.map { |x, y| x*y }
+        p 3.times.map { |i| i*i }
+        p [4, 7].map.with_index { |x, i| x+i }
+        p Lines.method(:new).to_proc.call.to_enum.to_a
+        add = ->(x, y) { x + y }.curry
+        p add[2][4]
+        """)?
+    assert output.err == ""
+    assert output.out == "[[2, 3], [4, 5]]\n[6, 20]\n[0, 1, 4]\n[4, 8]\n[[2, 3], [4, 5]]\n6\n"
+}

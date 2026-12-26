@@ -1,0 +1,55 @@
+namespace blood_ruby
+
+priv fn variable_trace(mut vm: Vm, name: str, args: [Value], block: Value) -> Value {
+    let key = method_text(vm, arg_at(args, 0))
+    if !key.starts_with("$") { return problem(mut vm, "NameError", "expected a global variable") }
+    let sym = symbol_id(mut vm, key)
+    let callbacks = vm.traces.lookup(sym) ?? Value.Nil
+    if name == "untrace_var" {
+        let _ = vm.traces.remove(sym)
+        return callbacks
+    }
+    let handler = if args.len() > 1 { args[1] } else { block }
+    if !(handler is .Proc(_)) { return problem(mut vm, "ArgumentError", "expected a callback") }
+    if callbacks == .Nil {
+        callbacks = array_value(mut vm.heap, [])
+        vm.traces.insert(sym, callbacks)
+    }
+    vm.heap.cells[cell_id(callbacks)].items.push(handler)
+    .Nil
+}
+
+priv fn trace_assignment(mut vm: Vm, sym: u64, value: Value) {
+    if vm.tracing.contains(sym) { return }
+    let .Some(.Array(id)) = vm.traces.lookup(sym) else { return }
+    vm.tracing.push(sym)
+    let top = vm.roots.len()
+    vm.roots.push(.Array(id))
+    let i = vm.heap.cells[id].items.len()
+    while i > 0 {
+        i -= 1
+        let proc = item_at(vm.heap.cells[id].items, i)
+        let _ = call_block(mut vm, proc, [value])
+        if vm.signal.kind != .Normal { break }
+    }
+    vm.roots.truncate(top)
+    let _ = vm.tracing.pop() ?? 0
+}
+
+test "captured IO, global traces, custom conversion and exit hooks" {
+    let result = eval(r##"
+        class Greeting
+          def to_s = "hi"
+        end
+        trace_var(:$g) { |v| puts "#{v}!" }
+        $g = Greeting.new
+        untrace_var(:$g)
+        $g = "again"
+        STDERR.write("notice")
+        STDERR.reopen(STDOUT)
+        warn "test"
+        at_exit { print $g }
+        "##)?
+    assert result.err == "notice"
+    assert result.out == "hi!\ntest\nagain"
+}

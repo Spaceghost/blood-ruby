@@ -1,0 +1,170 @@
+namespace blood_ruby
+
+priv fn quoted_text(s: str) -> str {
+    let out = "\""
+    let i: u64 = 0
+    for c in s.chars() {
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            7 => out.push("\\a"),
+            8 => out.push("\\b"),
+            11 => out.push("\\v"),
+            12 => out.push("\\f"),
+            27 => out.push("\\e"),
+            '#' if byte_at(s, i + 1) is '{' | '@' | '$' => out.push("\\#"),
+            _ => {
+                if c < 32 || c == 127 {
+                    let hex = "0123456789ABCDEF"
+                    out.push("\\u00")
+                    out.push_scalar(hex.byte(c.to_u64() / 16).to_u32())
+                    out.push_scalar(hex.byte(c.to_u64() % 16).to_u32())
+                } else {
+                    out.push_scalar(c)
+                }
+            },
+        }
+        i += std.text.char_width(c)
+    }
+    out.push("\"")
+    out
+}
+
+priv fn format_float(f: f64) -> str {
+    if f.is_nan() { return "NaN" }
+    if f.is_infinite() { return if f < 0.0 { "-Infinity" } else { "Infinity" } }
+    let s = ""
+    std.text.push_f64_shortest(mut s, f)
+    if !s.contains(".") && !s.contains("e") { s.push(".0") }
+    s
+}
+
+priv fn symbol_text(s: str) -> str {
+    if s.is_empty() || !letter(s.byte(0)) { return quoted_text(s) }
+    for i in 1..s.len() {
+        if !ident(s.byte(i)) && !(i + 1 == s.len() && (s.byte(i) is '?' | '!' | '=')) {
+            return quoted_text(s)
+        }
+    }
+    s.clone()
+}
+
+priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str {
+    match v {
+        .Nil => if inspect { "nil" } else { "" },
+        .True => "true",
+        .False => "false",
+        .Int(i) => "$i",
+        .Big(i) => vm.heap.cells[i].large.to_str(),
+        .Float(f) => format_float(f),
+        .String(i) => if inspect { quoted_text(vm.heap.cells[i].text) } else { vm.heap.cells[i].text.clone() },
+        .Symbol(i) => if inspect { ":${symbol_text(vm.code.names[i])}" } else { vm.code.names[i].clone() },
+        .Class(k) => vm.classes[k].name.clone(),
+        .Proc(_) => "#<Proc>",
+        .Object(i) => {
+            if vm.heap.cells[i].klass == vm.regexp_class {
+                let flags = regexp_flags(vm.heap.cells[i].home)
+                let source = vm.heap.cells[i].text
+                if inspect { return "/$source/$flags" }
+                return "(?$flags:$source)"
+            }
+            if vm.heap.cells[i].klass == vm.match_class {
+                let group = match_group(vm, v, .Int(0))
+                if inspect { return "#<MatchData ${format_value(vm, group, true, mut path)}>" }
+                return format_value(vm, group, false, mut path)
+            }
+            if vm.heap.cells[i].klass >= 15 && inherits(vm, vm.heap.cells[i].klass, 15) {
+                if inspect { return "#<${class_name(vm, v)}: ${vm.heap.cells[i].text}>" }
+                return vm.heap.cells[i].text.clone()
+            }
+            if vm.heap.cells[i].flag && vm.heap.cells[i].klass == 0 { return "main" }
+            "#<${class_name(vm, v)}>"
+        },
+        .Range(i) => {
+            let lo = format_value(vm, vm.heap.cells[i].items[0], inspect, mut path)
+            let hi = format_value(vm, vm.heap.cells[i].items[1], inspect, mut path)
+            if vm.heap.cells[i].flag { "$lo...$hi" } else { "$lo..$hi" }
+        },
+        .Array(i) | .Hash(i) => {
+            let dict = v is .Hash(_)
+            if path.len() >= 96 || path.contains(i) { return if dict { "{...}" } else { "[...]" } }
+            path.push(i)
+            let out = if dict { "{" } else { "[" }
+            let j: u64 = 0
+            while j < vm.heap.cells[i].items.len() {
+                if j != 0 { out.push(", ") }
+                if dict {
+                    let key = vm.heap.cells[i].items[j]
+                    if key is .Symbol(sym) {
+                        out.push(symbol_text(vm.code.names[sym]))
+                        out.push(": ")
+                    } else {
+                        out.push(format_value(vm, key, true, mut path))
+                        out.push(" => ")
+                    }
+                    j += 1
+                }
+                out.push(format_value(vm, vm.heap.cells[i].items[j], true, mut path))
+                j += 1
+            }
+            let _ = path.pop() ?? 0
+            out.push(if dict { "}" } else { "]" })
+            out
+        },
+        .Env(_) => "#<Environment>",
+    }
+}
+
+priv fn show_value(vm: Vm, v: Value, inspect: bool) -> str {
+    let path: Vec<u64> = []
+    format_value(vm, v, inspect, mut path)
+}
+
+priv fn output_text(mut vm: Vm, v: Value, inspect: bool) -> str {
+    let name = if inspect { "inspect" } else { "to_s" }
+    if v is .Object(_) && vm.code.symbols.lookup(name) is .Some(sym) && find_method(vm, v, sym) is .Some(m) {
+        let result = invoke_method(mut vm, m, v, [], .Nil)
+        if result is .String(id) { return vm.heap.cells[id].text.clone() }
+        if vm.signal.kind != .Normal { return "" }
+    }
+    show_value(vm, v, inspect)
+}
+
+priv fn emit_output(mut vm: Vm, err: bool, s: str) {
+    if err { vm.errors.push(s) } else { vm.output.push(s) }
+}
+
+priv fn puts_value(mut vm: Vm, v: Value, err: bool, mut path: Vec<u64>) {
+    if v is .Array(id) {
+        if path.contains(id) || path.len() >= 96 {
+            emit_output(mut vm, err, "[...]\n")
+            return
+        }
+        path.push(id)
+        let len = vm.heap.cells[id].items.len()
+        for i in 0..len {
+            let item = item_at(vm.heap.cells[id].items, i)
+            puts_value(mut vm, item, err, mut path)
+            if vm.signal.kind != .Normal { break }
+        }
+        let _ = path.pop() ?? 0
+        return
+    }
+    let s = output_text(mut vm, v, false)
+    if vm.signal.kind != .Normal { return }
+    emit_output(mut vm, err, s)
+    if !s.ends_with("\n") { emit_output(mut vm, err, "\n") }
+}
+
+test "Ruby inspection and line output" {
+    let vm = new_vm(compile("", "-e")?, [])
+    let words = string_value(mut vm.heap, "a\nb")
+    let ary = array_value(mut vm.heap, [words, .Nil, .Float(1.5)])
+    assert show_value(vm, ary, true) == "[\"a\\nb\", nil, 1.5]"
+    let path: Vec<u64> = []
+    puts_value(mut vm, ary, false, mut path)
+    assert vm.output == "a\nb\n\n1.5\n"
+}

@@ -1,0 +1,531 @@
+namespace blood_ruby
+
+/// Compile one Ruby source unit to register bytecode, without executing it.
+pub fn compile(source: str, file: str) -> Program fails { Syntax } {
+    let nodes = parse(source)?
+    let prog = Program { file: file.clone(), names: [""], symbols: Map.new() }
+    let outer = Builder {}
+    let root = nodes.len() - 1
+    let entry = compile_scope(mut prog, outer, nodes, root)?
+    prog.entry = entry
+    prog
+}
+
+priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u64) -> u64 fails { Syntax } {
+    let n = nodes[id]
+    let b = Builder {}
+    let body = if n.k == .Seq { id } else if n.k == .For { n.b } else { n.a }
+    b.fun.is_block = n.k == .Block || n.k == .For
+    b.fun.is_class = n.k == .Class || n.k == .Module
+    b.can_escape = b.fun.is_class && (!outer.loops.is_empty() || outer.fun.is_block || outer.can_escape)
+    if b.fun.is_block {
+        b.parents = outer.parents.clone()
+        b.parents.push(outer.locals.clone())
+    }
+    b.fun.name = intern(mut prog, n.text)
+    if n.k == .For {
+        b.locals.push("")
+        b.fun.required = 1
+        b.fun.positional = 1
+    }
+    if n.k == .Def || n.k == .Block {
+        for arg in n.list {
+            let param = nodes[arg]
+            let i = b.locals.len()
+            if param.text != "_" && register_for(b.locals, param.text) != NO_SLOT {
+                fail syntax(param, "duplicate parameter '${param.text}'")
+            }
+            if b.fun.block != NO_SLOT { fail syntax(param, "block parameter must be last") }
+            if param.b == 2 {
+                b.fun.block = i
+            } else if param.b == 4 {
+                if b.fun.keyword_rest != NO_SLOT { fail syntax(param, "duplicate keyword rest parameter") }
+                b.fun.keyword_rest = i
+            } else if b.fun.keyword_rest != NO_SLOT {
+                fail syntax(param, "parameter after keyword rest")
+            } else if param.b == 3 {
+                let symbol = intern(mut prog, param.text)
+                b.fun.keywords.push(Keyword { symbol, slot: i, required: param.a == 0 })
+            } else if !b.fun.keywords.is_empty() {
+                fail syntax(param, "positional parameter after keyword argument")
+            } else if param.b == 1 {
+                if b.fun.rest != NO_SLOT { fail syntax(param, "duplicate rest parameter") }
+                b.fun.rest = i
+            } else if param.a == 0 && (b.fun.rest != NO_SLOT || b.fun.required < i) {
+                b.fun.post += 1
+            } else {
+                if b.fun.post != 0 || b.fun.rest != NO_SLOT { fail syntax(param, "invalid optional parameter order") }
+                if param.a == 0 { b.fun.required += 1 }
+                b.fun.positional += 1
+            }
+            b.locals.push(param.text.clone())
+        }
+    }
+    if n.k == .Def || n.k == .Block {
+        for arg in n.list {
+            if nodes[arg].c != 0 { declare_pattern(mut b, nodes, nodes[arg].c, true) }
+        }
+    }
+    b.fun.unpack = (b.fun.positional + b.fun.post > 1) || (b.fun.rest != NO_SLOT && b.fun.positional + b.fun.post > 0) ||
+                   (n.k == .Block && n.text == ",")
+    gather(mut b, nodes, body, 0)?
+    if n.k == .Block && n.text == "" && n.list.is_empty() && (b.implicit_it || b.implicit != 0) {
+        let args: Vec<str> = []
+        if b.implicit != 0 {
+            for i in 1..=b.implicit { args.push("_$i") }
+        } else if resolve(b, "it").1 == NO_SLOT {
+            args.push("it")
+        }
+        b.fun.required = args.len()
+        b.fun.positional = args.len()
+        b.fun.unpack = args.len() > 1
+        for local in b.locals { args.push(local.clone()) }
+        b.locals = args
+    }
+    let dst = b.locals.len()
+    b.fun.nlocals = dst
+    if n.k == .Def || n.k == .Block {
+        for i in 0..n.list.len() {
+            let param = nodes[n.list[i]]
+            if param.c != 0 { gen_pattern(mut b, mut prog, nodes, param.c, i, dst)? }
+            if param.a != 0 {
+                let skip = branch(mut b, if param.b == 3 { .HasKeyword } else { .HasArg }, i, param.line)
+                if param.b == 3 { b.fun.code[skip].z = intern(mut prog, param.text) }
+                generate(mut b, mut prog, nodes, param.a, dst)?
+                copy_reg(mut b, i, dst, param.line)
+                patch(mut b, skip)
+            }
+        }
+    }
+    if n.k == .For { write_var(mut b, mut prog, nodes[n.c], 0)? }
+    generate(mut b, mut prog, nodes, body, dst)?
+    simple(mut b, .Finish, dst, 0, n.line)
+    let index = prog.functions.len()
+    b.fun.locals = b.locals
+    prog.functions.push(b.fun)
+    index
+}
+
+priv fn build_list(mut b: Builder, mut prog: Program, nodes: Vec<Node>, items: Vec<u64>, dst: u64, line: u64) fails { Syntax } {
+    simple(mut b, .Array, dst, 0, line)
+    for item in items {
+        let n = nodes[item]
+        if n.k == .BlockArg { continue }
+        let splat = n.k == .Splat
+        generate(mut b, mut prog, nodes, if splat { n.a } else { item }, dst + 1)?
+        simple(mut b, if splat { .Extend } else { .Append }, dst, dst + 1, n.line)
+    }
+}
+
+priv fn gen_call(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    if n.a != 0 { generate(mut b, mut prog, nodes, n.a, dst)? }
+    let safe = n.k == .SafeSend
+    let skip = if safe { branch(mut b, .IfNil, dst, n.line) } else { 0 }
+    let flags: u64 = if n.a == 0 { SELF_CALL } else { 0 }
+    if n.k == .Yield { flags |= YIELD_CALL }
+    if n.k == .Super {
+        flags |= SUPER_CALL
+        if n.c == 1 { flags |= IMPLICIT_ARGS }
+    }
+    let block = n.b
+    let argc = n.list.len()
+    let splat = false
+    for i in 0..n.list.len() {
+        let arg = nodes[n.list[i]]
+        if arg.k == .Splat { splat = true }
+        if arg.k == .BlockArg {
+            if i + 1 != n.list.len() || block != 0 { fail syntax(arg, "unexpected block argument") }
+            block = arg.a
+            argc -= 1
+        }
+    }
+    if splat {
+        build_list(mut b, mut prog, nodes, n.list, dst + 1, n.line)?
+        flags |= SPLAT_ARGS
+        argc = 1
+    } else {
+        for i in 0..argc {
+            generate(mut b, mut prog, nodes, n.list[i], dst + i + 1)?
+        }
+    }
+    if block != 0 {
+        flags |= PASS_BLOCK
+        generate(mut b, mut prog, nodes, block, dst + argc + 1)?
+    }
+    let name = intern(mut prog, n.text)
+    if n.text == "[]" && argc == 1 && flags == 0 {
+        emit(mut b, .Get, dst, dst, dst + 1, name, n.line)
+    } else {
+        if n.a != 0 && nodes[n.a].k != .Receiver { flags |= EXPLICIT_CALL }
+        emit(mut b, .Call, dst, name, argc, flags, n.line)
+    }
+    if safe { patch(mut b, skip) }
+}
+
+priv fn gen_binary(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    if short_circuit(n.text) {
+        generate(mut b, mut prog, nodes, n.a, dst)?
+        let and_op = n.text == "&&" || n.text == "and"
+        let skip = branch(mut b, if and_op { .Unless } else { .If }, dst, n.line)
+        generate(mut b, mut prog, nodes, n.b, dst)?
+        patch(mut b, skip)
+    } else {
+        gen_arithmetic(mut b, mut prog, nodes, n, n.text, dst, dst)?
+    }
+}
+
+// The receiver and subscript of an augmented assignment are evaluated once.
+// Keep them below the RHS temporaries until the writer has returned.
+priv fn gen_assign(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    let target = nodes[n.a]
+    if target.k == .Const && target.a != 0 && n.text == "=" {
+        generate(mut b, mut prog, nodes, target.a, dst)?
+        generate(mut b, mut prog, nodes, n.b, dst + 1)?
+        let key = intern(mut prog, target.text)
+        emit(mut b, .SetConst, dst + 1, key, dst + 1, 0, n.line)
+        copy_reg(mut b, dst, dst + 1, n.line)
+        return
+    }
+    let member = target.k == .Send
+    if member && target.text == "[]" && n.text == "=" {
+        for arg in target.list {
+            if nodes[arg].k != .Splat { continue }
+            generate(mut b, mut prog, nodes, target.a, dst)?
+            build_list(mut b, mut prog, nodes, target.list, dst + 1, n.line)?
+            generate(mut b, mut prog, nodes, n.b, dst + 2)?
+            simple(mut b, .Append, dst + 1, dst + 2, n.line)
+            let writer = intern(mut prog, "[]=")
+            emit(mut b, .Call, dst, writer, 1, SPLAT_ARGS | EXPLICIT_CALL, n.line)
+            copy_reg(mut b, dst, dst + 2, n.line)
+            return
+        }
+    }
+    let op = n.text[..n.text.len() - 1].clone()
+    let val = dst
+    if member {
+        if target.a == 0 || target.b != 0 || (target.text != "[]" && !target.list.is_empty()) {
+            fail syntax(target, "invalid assignment target")
+        }
+        generate(mut b, mut prog, nodes, target.a, dst)?
+        for i in 0..target.list.len() {
+            generate(mut b, mut prog, nodes, target.list[i], dst + i + 1)?
+        }
+        val = dst + target.list.len() + 1
+    }
+    let skip: u64 = NO_SLOT
+    if op != "" {
+        if member {
+            reserve_slots(mut b, val + target.list.len() + 1)
+            for i in 0..=target.list.len() { copy_reg(mut b, val + i, dst + i, n.line) }
+            let reader = intern(mut prog, target.text)
+            let mode: u64 = if nodes[target.a].k == .Receiver { 0 } else { EXPLICIT_CALL }
+            emit(mut b, .Call, val, reader, target.list.len(), mode, n.line)
+        } else {
+            read_var(mut b, mut prog, target, val)?
+        }
+        if op == "&&" || op == "||" {
+            skip = branch(mut b, if op == "&&" { .Unless } else { .If }, val, n.line)
+            generate(mut b, mut prog, nodes, n.b, val)?
+        } else {
+            generate(mut b, mut prog, nodes, n.b, val + 1)?
+            arithmetic(mut b, mut prog, n, op, val)?
+        }
+    } else {
+        generate(mut b, mut prog, nodes, n.b, val)?
+    }
+    if member {
+        let writer = intern(mut prog, "${target.text}=")
+        if target.text == "[]" && target.list.len() == 1 {
+            emit(mut b, .Set, dst, dst + 1, val, writer, n.line)
+        } else {
+            let mode: u64 = if nodes[target.a].k == .Receiver { 0 } else { EXPLICIT_CALL }
+            emit(mut b, .Call, dst, writer, target.list.len() + 1, mode, n.line)
+        }
+    } else {
+        write_var(mut b, mut prog, target, val)?
+    }
+    if skip != NO_SLOT { patch(mut b, skip) }
+    if member { copy_reg(mut b, dst, val, n.line) }
+}
+
+priv fn gen_if(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    generate(mut b, mut prog, nodes, n.a, dst)?
+    let skip = branch(mut b, if n.text == "unless" { .If } else { .Unless }, dst, n.line)
+    generate(mut b, mut prog, nodes, n.b, dst)?
+    let done = branch(mut b, .Jump, 0, n.line)
+    patch(mut b, skip)
+    generate(mut b, mut prog, nodes, n.c, dst)?
+    patch(mut b, done)
+}
+
+priv fn gen_while(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    let start = b.fun.code.len()
+    generate(mut b, mut prog, nodes, n.a, dst)?
+    let stop = branch(mut b, if n.text == "until" { .If } else { .Unless }, dst, n.line)
+    let body = b.fun.code.len()
+    b.loops.push(Loop { start, body, dest: dst })
+    statement_code(mut b, mut prog, nodes, n.b, dst)?
+    simple(mut b, .Jump, 0, start, n.line)
+    patch(mut b, stop)
+    simple(mut b, .Nil, dst, 0, n.line)
+    let scope = b.loops.pop() ?? Loop { start, dest: dst }
+    for pc in scope.exits { patch(mut b, pc) }
+    for id in scope.class_exits { b.fun.class_exits[id].stop = b.fun.code.len() }
+}
+
+priv fn gen_case(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    let exits: Vec<u64> = []
+    if n.a != 0 { generate(mut b, mut prog, nodes, n.a, dst)? }
+    for arm_id in n.list {
+        let arm = nodes[arm_id]
+        let hits: Vec<u64> = []
+        for val in arm.list {
+            generate(mut b, mut prog, nodes, val, dst + 1)?
+            if n.a != 0 { emit(mut b, .CaseEq, dst + 1, dst + 1, dst, 0, arm.line) }
+            hits.push(branch(mut b, .If, dst + 1, arm.line))
+        }
+        let skip = branch(mut b, .Jump, 0, arm.line)
+        for hit in hits { patch(mut b, hit) }
+        generate(mut b, mut prog, nodes, arm.a, dst)?
+        exits.push(branch(mut b, .Jump, 0, arm.line))
+        patch(mut b, skip)
+    }
+    generate(mut b, mut prog, nodes, n.b, dst)?
+    for pc in exits { patch(mut b, pc) }
+}
+priv fn gen_protected(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    let mark = branch(mut b, .Protect, dst, n.line)
+    generate(mut b, mut prog, nodes, n.a, dst)?
+    // Exceptions in the else clause must bypass this rescue list.
+    simple(mut b, .ClearError, dst, 0, n.line)
+    if n.b != 0 { generate(mut b, mut prog, nodes, n.b, dst)? }
+    let normal = branch(mut b, .Jump, 0, n.line)
+    patch(mut b, mark)
+    let ends: Vec<u64> = []
+    reserve_slots(mut b, dst + 3)
+    simple(mut b, .Rescue, dst, 0, n.line)
+    for arm_id in n.list {
+        let arm = nodes[arm_id]
+        let hits: Vec<u64> = []
+        if arm.list.is_empty() {
+            let std_error = intern(mut prog, "StandardError")
+            simple(mut b, .Const, dst + 1, std_error, arm.line)
+            emit(mut b, .CaseEq, dst + 1, dst + 1, dst, 0, arm.line)
+            hits.push(branch(mut b, .If, dst + 1, arm.line))
+        } else {
+            for val in arm.list {
+                generate(mut b, mut prog, nodes, val, dst + 1)?
+                emit(mut b, .RescueMatch, dst + 1, dst + 1, dst, 0, arm.line)
+                hits.push(branch(mut b, .If, dst + 1, arm.line))
+            }
+        }
+        let skip = branch(mut b, .Jump, 0, arm.line)
+        for hit in hits { patch(mut b, hit) }
+        if arm.b != 0 { write_var(mut b, mut prog, nodes[arm.b], dst)? }
+        simple(mut b, .ClearError, dst, 0, arm.line)
+        generate(mut b, mut prog, nodes, arm.a, dst)?
+        ends.push(branch(mut b, .Jump, 0, arm.line))
+        patch(mut b, skip)
+    }
+    simple(mut b, .Reraise, dst, 0, n.line)
+    patch(mut b, normal)
+    for pc in ends { patch(mut b, pc) }
+    let ensure_pc = b.fun.code.len()
+    b.fun.code[mark].z = ensure_pc
+    simple(mut b, .Ensure, dst, 0, n.line)
+    if n.c != 0 { generate(mut b, mut prog, nodes, n.c, dst + 1)? }
+    simple(mut b, .EndEnsure, dst, 0, n.line)
+    let end_pc = b.fun.code.len()
+    b.fun.code[mark].w = end_pc
+}
+
+priv fn gen_transfer(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    let local = local_operand(b, nodes[n.a])
+    if n.k == .Return && local != NO_SLOT { simple(mut b, .Return, local, 0, n.line); return }
+    generate(mut b, mut prog, nodes, n.a, dst)?
+    if n.k != .Return && !b.loops.is_empty() {
+        let idx = b.loops.len() - 1
+        if n.k == .Break {
+            let slot = b.loops[idx].dest
+            let exit_pc = b.fun.code.len()
+            emit(mut b, .Transfer, dst, 0, slot, 0, n.line)
+            b.loops[idx].exits.push(exit_pc)
+        } else {
+            let start = if n.k == .Redo { b.loops[idx].body } else { b.loops[idx].start }
+            emit(mut b, .Transfer, dst, start, NO_SLOT, 0, n.line)
+        }
+        return
+    }
+    if n.k != .Return && b.can_escape {
+        let op: Op = if n.k == .Break { .Break } else if n.k == .Next { .Next } else { .Redo }
+        simple(mut b, op, dst, 0, n.line)
+        return
+    }
+    if n.k != .Return && !b.fun.is_block { fail syntax(n, "invalid control transfer outside a loop or block") }
+    if n.k == .Redo {
+        emit(mut b, .Transfer, dst, 0, NO_SLOT, 0, n.line)
+        return
+    }
+    let op: Op = if n.k == .Break { .Break } else if n.k == .Next { .Next } else { .Return }
+    simple(mut b, op, dst, 0, n.line)
+}
+
+priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, dst: u64) fails { Syntax } {
+    reserve_slots(mut b, dst + 1)
+    let n = nodes[id]
+    let ln = n.line
+    match n.k {
+        .Seq => {
+            if n.list.is_empty() { simple(mut b, .Nil, dst, 0, ln) }
+            for i in 0..n.list.len() {
+                if i + 1 < n.list.len() { statement_code(mut b, mut prog, nodes, n.list[i], dst)? }
+                else { generate(mut b, mut prog, nodes, n.list[i], dst)? }
+            }
+        },
+        .Nil => simple(mut b, .Nil, dst, 0, ln),
+        .True => simple(mut b, .True, dst, 0, ln),
+        .False => simple(mut b, .False, dst, 0, ln),
+        .Receiver => simple(mut b, .Receiver, dst, 0, ln),
+        .Int => integer_literal(mut b, mut prog, n, dst)?,
+        .Float => {
+            let v = std.num.parse_f64(n.text.replace("_", "")) catch {
+                std.Malformed { .. } => { fail syntax(n, "invalid floating-point literal") }
+            }
+            simple(mut b, .Float, dst, v.to_bits(), ln)
+        },
+        .String | .Symbol => {
+            let name = intern(mut prog, n.text)
+            simple(mut b, if n.k == .String { .Text } else { .Symbol }, dst, name, ln)
+        },
+        .Name | .Global | .Ivar | .Const => {
+            if n.a != 0 { generate(mut b, mut prog, nodes, n.a, dst)? }
+            read_var(mut b, mut prog, n, dst)?
+        },
+        .Array | .Hash | .Interpolate => {
+            let splat = false
+            for item in n.list {
+                if nodes[item].k is .Splat | .KwSplat { splat = true }
+            }
+            if splat && n.k == .Hash {
+                emit(mut b, .Hash, dst, 0, if n.text == "keywords" { 1 } else { 0 }, 0, ln)
+                for item in n.list {
+                    generate(mut b, mut prog, nodes, nodes[item].a, dst + 1)?
+                    if nodes[item].k == .KwSplat {
+                        simple(mut b, .HashMerge, dst, dst + 1, ln)
+                    } else {
+                        generate(mut b, mut prog, nodes, nodes[item].b, dst + 2)?
+                        emit(mut b, .HashPut, dst, dst + 1, dst + 2, 0, ln)
+                    }
+                }
+                return
+            }
+            if splat && n.k == .Array {
+                build_list(mut b, mut prog, nodes, n.list, dst, ln)?
+                return
+            }
+            let i: u64 = 0
+            for child in n.list {
+                if n.k == .Hash {
+                    generate(mut b, mut prog, nodes, nodes[child].a, dst + i)?
+                    generate(mut b, mut prog, nodes, nodes[child].b, dst + i + 1)?
+                    i += 2
+                } else {
+                    generate(mut b, mut prog, nodes, child, dst + i)?
+                    i += 1
+                }
+            }
+            let op: Op = if n.k == .Array { .Array } else if n.k == .Hash { .Hash } else { .Join }
+            emit(mut b, op, dst, i, if n.text == "keywords" { 1 } else { 0 }, 0, ln)
+        },
+        .Range => {
+            generate(mut b, mut prog, nodes, n.a, dst)?
+            generate(mut b, mut prog, nodes, n.b, dst + 1)?
+            simple(mut b, .Range, dst, if n.text == "..." { 1 } else { 0 }, ln)
+        },
+        .Unary => {
+            generate(mut b, mut prog, nodes, n.a, dst)?
+            let op: Op = match n.text {
+                "-" => .Neg, "+" => .Pos, "~" => .Invert, _ => .Not,
+            }
+            simple(mut b, op, dst, 0, ln)
+        },
+        .Binary => gen_binary(mut b, mut prog, nodes, n, dst)?,
+        .Assign => gen_assign(mut b, mut prog, nodes, n, dst)?,
+        .Parallel => {
+            generate(mut b, mut prog, nodes, n.a, dst)?
+            gen_pattern(mut b, mut prog, nodes, id, dst, dst + 1)?
+        },
+        .Send | .SafeSend | .Yield | .Super => gen_call(mut b, mut prog, nodes, n, dst)?,
+        .If => gen_if(mut b, mut prog, nodes, n, dst)?,
+        .Case => gen_case(mut b, mut prog, nodes, n, dst)?,
+        .While => gen_while(mut b, mut prog, nodes, n, dst)?,
+        .For => {
+            generate(mut b, mut prog, nodes, n.a, dst)?
+            let block = compile_scope(mut prog, b, nodes, id)?
+            let each = intern(mut prog, "each")
+            reserve_slots(mut b, dst + 2)
+            simple(mut b, .Proc, dst + 1, block, ln)
+            emit(mut b, .Call, dst, each, 0, PASS_BLOCK, ln)
+        },
+        .Def | .Block => {
+            let fun = compile_scope(mut prog, b, nodes, id)?
+            if n.k == .Def && n.c != 0 { generate(mut b, mut prog, nodes, n.c, dst)? }
+            let op: Op = if n.k == .Def { .Define } else { .Proc }
+            emit(mut b, op, dst, fun, n.b, 0, ln)
+        },
+        .Class | .Module => {
+            generate(mut b, mut prog, nodes, n.b, dst)?
+            let fun = compile_scope(mut prog, b, nodes, id)?
+            let scope: u64 = if n.k == .Module { 1 } else if n.text == "<<" { 2 } else { 0 }
+            let route: u64 = 0
+            if !b.loops.is_empty() {
+                let i = b.loops.len() - 1
+                let target = LoopTarget { resume: b.loops[i].start, redo: b.loops[i].body, dest: b.loops[i].dest }
+                b.loops[i].class_exits.push(b.fun.class_exits.len())
+                b.fun.class_exits.push(target)
+                route = b.fun.class_exits.len()
+            }
+            emit(mut b, .OpenClass, dst, fun, scope, route, ln)
+        },
+        .Return | .Next | .Break | .Redo => gen_transfer(mut b, mut prog, nodes, n, dst)?,
+        .Begin => gen_protected(mut b, mut prog, nodes, n, dst)?,
+        _ => { fail syntax(n, "unexpected ${n.k} in expression") },
+    }
+}
+
+test "compile local variables and branch targets without executing" {
+    let p = compile("i = 0; while i < 3; i += 1; end; puts i", "loop.rb")?
+    assert p.functions[p.entry].nlocals == 1
+    let code = p.functions[p.entry].code
+    assert code[code.len() - 1].op == .Finish
+    for ins in code {
+        if ins.op is .If | .Unless | .Jump { assert ins.y < code.len() }
+    }
+}
+
+test "compile nested scopes with closure captures" {
+    let p = compile("def count(n); t = 0; n.times { |i| t += i }; t; end; p count(5)", "-e")?
+    assert p.functions.len() == 3
+    assert p.functions[0].is_block
+    assert p.functions[0].code[0].op == .Up
+}
+priv fn gen_pattern(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, src: u64, scratch: u64) fails { Syntax } {
+    let pattern = nodes[id]
+    reserve_slots(mut b, scratch + 1)
+    for i in 0..pattern.list.len() {
+        let target = nodes[pattern.list[i]]
+        if target.k == .Splat {
+            if target.a == 0 { continue }
+            emit(mut b, .Rest, scratch, src, i, pattern.list.len() - i - 1, target.line)
+            write_var(mut b, mut prog, nodes[target.a], scratch)?
+        } else {
+            let tail = i > pattern.b
+            let pos = if tail { i - 1 } else { i }
+            let back = if tail { pattern.list.len() - i } else { 0 }
+            emit(mut b, .Destructure, scratch, src, pos, back, target.line)
+            if target.k == .Parallel {
+                gen_pattern(mut b, mut prog, nodes, pattern.list[i], scratch, scratch + 1)?
+            } else { write_var(mut b, mut prog, target, scratch)? }
+        }
+    }
+}

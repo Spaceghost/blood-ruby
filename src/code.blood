@@ -1,0 +1,297 @@
+namespace blood_ruby
+
+// A call occupies x (receiver/result), x+1 .. x+z (arguments), and
+// optionally x+z+1 (block). Local variables use the first nlocals registers.
+@derive(Copy, Eq, Show)
+priv enum Op {
+    Nil, True, False, Int, Big, Float, Text, Symbol, Receiver, Move,
+    Up, SetUp, Global, SetGlobal, Const, SetConst, Ivar, SetIvar,
+    Array, Append, Extend, Hash, HashPut, HashMerge, Range, Join, Get, Set, Destructure, Rest,
+    Add, Sub, Mul, Div, Mod, Pow, Eq, Ne, Lt, Le, Gt, Ge, Cmp,
+    BitAnd, BitOr, Xor, Shl, Shr, CaseEq, Match, NotMatch, Neg, Pos, Not, Invert,
+    Jump, Transfer, Unless, If, IfNil, HasArg, HasKeyword, Call, Proc, Define, OpenClass,
+    Return, Break, Next, Redo, Finish, Protect, Rescue, RescueMatch, ClearError, Reraise,
+    Ensure, EndEnsure
+}
+
+@derive(Copy, Show)
+priv struct Instruction {
+    op: Op
+    immediate: bool = false
+    x: u64 = 0
+    y: u64 = 0
+    z: u64 = 0
+    w: u64 = 0
+    line: u64 = 0
+}
+
+priv const NO_SLOT: u64 = std.u64.MAX
+priv const PASS_BLOCK: u64 = 1
+priv const SPLAT_ARGS: u64 = 2
+priv const SUPER_CALL: u64 = 4
+priv const IMPLICIT_ARGS: u64 = 8
+priv const YIELD_CALL: u64 = 16
+priv const EXPLICIT_CALL: u64 = 32
+priv const SELF_CALL: u64 = 64
+
+@derive(Copy)
+priv struct LoopTarget {
+    resume: u64
+    redo: u64
+    stop: u64 = 0
+    dest: u64
+}
+
+@derive(Copy)
+priv struct Keyword {
+    symbol: u64
+    slot: u64
+    required: bool
+}
+
+priv struct Function {
+    name: u64 = 0
+    code: Vec<Instruction> = []
+    nlocals: u64 = 0
+    locals: Vec<str> = []
+    slots: u64 = 0
+    required: u64 = 0
+    positional: u64 = 0
+    post: u64 = 0
+    keywords: Vec<Keyword> = []
+    keyword_rest: u64 = NO_SLOT
+    rest: u64 = NO_SLOT
+    block: u64 = NO_SLOT
+    is_block: bool = false
+    is_class: bool = false
+    unpack: bool = false
+    class_exits: Vec<LoopTarget> = []
+}
+
+pub struct Program {
+    priv file: str
+    priv names: Vec<str>
+    priv symbols: Map<str, u64>
+    priv functions: Vec<Function> = []
+    priv entry: u64 = 0
+    priv integers: Vec<std.bigint.BigInt> = []
+}
+
+priv fn intern(mut prog: Program, s: str) -> u64 {
+    if prog.symbols.lookup(s) is .Some(id) { return id }
+    let id = prog.names.len()
+    prog.names.push(s.clone())
+    prog.symbols.insert(s.clone(), id)
+    id
+}
+
+priv struct Loop {
+    start: u64
+    body: u64 = 0
+    dest: u64
+    exits: Vec<u64> = []
+    class_exits: Vec<u64> = []
+}
+
+priv struct Builder {
+    fun: Function = Function {}
+    locals: Vec<str> = []
+    parents: Vec<Vec<str>> = []
+    loops: Vec<Loop> = []
+    can_escape: bool = false
+    implicit: u64 = 0
+    implicit_it: bool = false
+}
+
+priv fn syntax(n: Node, move msg: str) -> Syntax {
+    Syntax { line: n.line, col: 1, msg }
+}
+
+priv fn register_for(names: Vec<str>, name: str) -> u64 {
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    NO_SLOT
+}
+
+priv fn resolve(b: Builder, name: str) -> (u64, u64) {
+    let slot = register_for(b.locals, name)
+    if slot != NO_SLOT { return (0, slot) }
+    for i in 0..b.parents.len() {
+        let parent = b.parents.len() - i - 1
+        let index = register_for(b.parents[parent], name)
+        if index != NO_SLOT { return (i + 1, index) }
+    }
+    (0, NO_SLOT)
+}
+
+priv fn declare(mut b: Builder, n: Node) {
+    if n.k == .Name && resolve(b, n.text).1 == NO_SLOT { b.locals.push(n.text.clone()) }
+}
+
+// Reserve each scope's registers once. A block can write an enclosing local,
+// while a method or a class body always starts a new lexical environment.
+priv fn gather(mut b: Builder, nodes: Vec<Node>, id: u64, depth: u64) fails { Syntax } {
+    if id == 0 { return }
+    let n = nodes[id]
+    if depth > 256 { fail syntax(n, "expression is too deeply nested") }
+    match n.k {
+        .Def | .Block => { return },
+        .Class | .Module => {
+            gather(mut b, nodes, n.b, depth + 1)?
+            return
+        },
+        .Name => {
+            if n.text == "it" { b.implicit_it = true }
+            if n.text.len() == 2 && n.text.byte(0) == '_' && n.text.byte(1) >= '1' && n.text.byte(1) <= '9' {
+                b.implicit = std.num.max(b.implicit, n.text.byte(1).to_u64() - 48)
+            }
+        },
+        .Assign => declare(mut b, nodes[n.a]),
+        .Parallel => {
+            declare_pattern(mut b, nodes, id, false)
+            gather(mut b, nodes, n.a, depth + 1)?
+            return
+        },
+        .For => declare(mut b, nodes[n.c]),
+        .Rescue => declare(mut b, nodes[n.b]),
+        _ => (),
+    }
+    gather(mut b, nodes, n.a, depth + 1)?
+    gather(mut b, nodes, n.b, depth + 1)?
+    if n.k != .Super { gather(mut b, nodes, n.c, depth + 1)? }
+    for item in n.list { gather(mut b, nodes, item, depth + 1)? }
+}
+
+priv fn reserve_slots(mut b: Builder, count: u64) {
+    if b.fun.slots < count { b.fun.slots = count }
+}
+
+priv fn emit(mut b: Builder, op: Op, x: u64, y: u64, z: u64, w: u64, line: u64) {
+    b.fun.code.push(Instruction { op, x, y, z, w, line })
+}
+
+priv fn simple(mut b: Builder, op: Op, x: u64, y: u64, line: u64) {
+    emit(mut b, op, x, y, 0, 0, line)
+}
+
+priv fn branch(mut b: Builder, op: Op, reg: u64, line: u64) -> u64 {
+    let pc = b.fun.code.len()
+    simple(mut b, op, reg, 0, line)
+    pc
+}
+
+priv fn patch(mut b: Builder, at_pc: u64) {
+    let target = b.fun.code.len()
+    b.fun.code[at_pc].y = target
+}
+
+priv fn copy_reg(mut b: Builder, dst: u64, src: u64, line: u64) {
+    if dst != src { simple(mut b, .Move, dst, src, line) }
+}
+
+priv fn read_var(mut b: Builder, mut prog: Program, n: Node, dst: u64) fails { Syntax } {
+    if n.k == .Name {
+        if n.text == "__FILE__" {
+            let file = prog.file.clone()
+            let key = intern(mut prog, file)
+            simple(mut b, .Text, dst, key, n.line)
+        } else if n.text == "__LINE__" {
+            simple(mut b, .Int, dst, n.line, n.line)
+        } else {
+            let loc = resolve(b, n.text)
+            if loc.1 == NO_SLOT {
+                let name = intern(mut prog, n.text)
+                emit(mut b, .Call, dst, name, 0, SELF_CALL, n.line)
+            } else if loc.0 == 0 {
+                copy_reg(mut b, dst, loc.1, n.line)
+            } else {
+                emit(mut b, .Up, dst, loc.1, loc.0, 0, n.line)
+            }
+        }
+        return
+    }
+    let key = intern(mut prog, n.text)
+    let op: Op = match n.k {
+        .Ivar => .Ivar,
+        .Global => .Global,
+        .Const => .Const,
+        _ => { fail syntax(n, "invalid reference") },
+    }
+    emit(mut b, op, dst, key, n.a, 0, n.line)
+}
+
+priv fn write_var(mut b: Builder, mut prog: Program, n: Node, src: u64) fails { Syntax } {
+    if n.k == .Name {
+        let loc = resolve(b, n.text)
+        if loc.1 == NO_SLOT { fail syntax(n, "invalid local assignment") }
+        if loc.0 == 0 {
+            copy_reg(mut b, loc.1, src, n.line)
+        } else {
+            emit(mut b, .SetUp, src, loc.1, loc.0, 0, n.line)
+        }
+        return
+    }
+    let key = intern(mut prog, n.text)
+    let op: Op = match n.k {
+        .Ivar => .SetIvar,
+        .Global => .SetGlobal,
+        .Const if n.a == 0 => .SetConst,
+        _ => { fail syntax(n, "invalid assignment target") },
+    }
+    simple(mut b, op, src, key, n.line)
+}
+
+priv fn integer_literal(mut b: Builder, mut prog: Program, n: Node, dst: u64) fails { Syntax } {
+    let s = n.text.replace("_", "")
+    let radix: u8 = 10
+    let start: u64 = 0
+    if s.len() > 1 && s.byte(0) == '0' {
+        start = 2
+        radix = match s.byte(1) {
+            'x' | 'X' => 16,
+            'o' | 'O' => 8,
+            'b' | 'B' => 2,
+            'd' | 'D' => 10,
+            _ => { start = 1; 8 },
+        }
+    }
+    let small = std.num.parse_i64_radix(s[start..], radix) catch {
+        std.Malformed { .. } => { fail syntax(n, "invalid integer literal") },
+        std.Overflow { .. } => {
+            let big = std.bigint.BigInt.parse_radix(s[start..], radix.to_u32()) catch {
+                std.Malformed { .. } => { fail syntax(n, "invalid integer literal") }
+            }
+            simple(mut b, .Big, dst, prog.integers.len(), n.line)
+            prog.integers.push(big)
+            return
+        },
+    }
+    simple(mut b, .Int, dst, small.to_u64(), n.line)
+}
+
+priv fn binary_op(s: str, n: Node) -> Op fails { Syntax } {
+    match s {
+        "+" => .Add, "-" => .Sub, "*" => .Mul, "/" => .Div, "%" => .Mod, "**" => .Pow,
+        "==" => .Eq, "!=" => .Ne, "<" => .Lt, "<=" => .Le, ">" => .Gt, ">=" => .Ge,
+        "<=>" => .Cmp, "&" => .BitAnd, "|" => .BitOr, "^" => .Xor, "<<" => .Shl,
+        ">>" => .Shr, "===" => .CaseEq, "=~" => .Match, "!~" => .NotMatch,
+        _ => { fail syntax(n, "unsupported operator '$s'") },
+    }
+}
+
+priv fn arithmetic(mut b: Builder, mut prog: Program, n: Node, s: str, dst: u64) fails { Syntax } {
+    let op = binary_op(s, n)?
+    let name = intern(mut prog, s)
+    emit(mut b, op, dst, dst, dst + 1, name, n.line)
+}
+priv fn declare_pattern(mut b: Builder, nodes: Vec<Node>, id: u64, param: bool) {
+    let n = nodes[id]
+    if n.k == .Parallel {
+        for sub in n.list { declare_pattern(mut b, nodes, sub, param) }
+    } else if n.k == .Splat {
+        if n.a != 0 { declare_pattern(mut b, nodes, n.a, param) }
+    } else if param && n.k == .Name {
+        if register_for(b.locals, n.text) == NO_SLOT { b.locals.push(n.text.clone()) }
+    } else { declare(mut b, n) }
+}

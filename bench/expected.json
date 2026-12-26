@@ -1,0 +1,12 @@
+{
+  "startup": "42\n",
+  "integers": "499999500000\n",
+  "fibonacci": "832040\n",
+  "floats": "140775\n",
+  "sieve": "9592\n",
+  "blocks": "111633516\n",
+  "objects": "1499992\n",
+  "hashes": "100913781\n",
+  "words": "and=10000,blocks=10000,easy=20000,makes=20000,ruby=20000,strings=10000\n",
+  "allocations": "19191872\n"
+}

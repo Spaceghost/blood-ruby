@@ -1,0 +1,27 @@
+# Local configuration
+.env
+.env.*
+.dev.vars*
+.DS_Store
+
+# Blood build state
+.blood/
+bin/
+*.wasm
+core
+core.*
+
+# Ruby, Python and comparison outputs
+.bundle/
+vendor/bundle/
+pkg/
+*.gem
+__pycache__/
+*.pyc
+
+# Static site and film build trees
+site/dist/
+site/node_modules/
+site/.cloudflare/
+film/out/
+*.dat

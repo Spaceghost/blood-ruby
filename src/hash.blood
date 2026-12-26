@@ -1,0 +1,128 @@
+namespace blood_ruby
+
+priv fn hash_read(mut vm: Vm, id: u64, key: Value) -> Value {
+    let pos = dict_find(vm.heap, id, key)
+    if pos != NO_SLOT { return vm.heap.cells[id].items[pos + 1] }
+    let default_value = vm.heap.cells[id].extra
+    if vm.heap.cells[id].flag {
+        return call_block(mut vm, default_value, [.Hash(id), key])
+    }
+    default_value
+}
+
+priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value {
+    let recv = Value.Hash(id)
+    let len = vm.heap.cells[id].items.len()
+    let key = arg_at(args, 0)
+    if (name.ends_with("!") || name == "clear" || name == "delete" || name == "store" || name == "update" || name == "default=") &&
+       vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
+    match name {
+        "size" | "length" => .Int((len / 2).to_i64()),
+        "empty?" => boolean(len == 0),
+        "to_h" | "to_hash" => recv,
+        "default" => if vm.heap.cells[id].flag { .Nil } else { vm.heap.cells[id].extra },
+        "default=" => {
+            vm.heap.cells[id].extra = key
+            vm.heap.cells[id].flag = false
+            key
+        },
+        "fetch" | "delete" => {
+            let pos = dict_find(vm.heap, id, key)
+            if pos != NO_SLOT {
+                let value = vm.heap.cells[id].items[pos + 1]
+                if name == "delete" {
+                    let _ = vm.heap.cells[id].items.remove(pos + 1) ?? .Nil
+                    let _ = vm.heap.cells[id].items.remove(pos) ?? .Nil
+                    let cap = vm.heap.cells[id].bins.len()
+                    dict_reindex(mut vm.heap, id, cap)
+                }
+                return value
+            }
+            if block != .Nil { return call_block(mut vm, block, [key]) }
+            if args.len() > 1 || name == "delete" { return arg_at(args, 1) }
+            let shown = show_value(vm, key, true)
+            problem(mut vm, "KeyError", "key not found: $shown")
+        },
+        "key?" | "has_key?" | "member?" | "include?" => boolean(dict_find(vm.heap, id, key) != NO_SLOT),
+        "value?" | "has_value?" => {
+            for i in 0..(len / 2) {
+                if value_equal(vm.heap, vm.heap.cells[id].items[i * 2 + 1], key, 0) { return .True }
+            }
+            .False
+        },
+        "store" => index_write(mut vm, recv, key, arg_at(args, 1)),
+        "clear" => {
+            vm.heap.cells[id].items.clear()
+            vm.heap.cells[id].bins.clear()
+            recv
+        },
+        "keys" | "values" => {
+            let out: Vec<Value> = []
+            let idx: u64 = if name == "keys" { 0 } else { 1 }
+            for i in 0..(len / 2) { out.push(vm.heap.cells[id].items[i * 2 + idx]) }
+            array_value(mut vm.heap, out)
+        },
+        "merge" | "merge!" | "update" => {
+            let dest = id
+            if name == "merge" {
+                let copy = vm.heap.cells[id].clone()
+                dest = alloc(mut vm.heap, copy)
+                vm.heap.cells[dest].frozen = false
+                vm.roots.push(.Hash(dest))
+            }
+            for arg in args {
+                let .Hash(other) = arg else { return problem(mut vm, "TypeError", "expected a Hash") }
+                let entries = vm.heap.cells[other].items.clone()
+                for i in 0..(entries.len() / 2) {
+                    let k = entries[2 * i]
+                    let value = entries[2 * i + 1]
+                    if block != .Nil {
+                        let pos = dict_find(vm.heap, dest, k)
+                        if pos != NO_SLOT {
+                            let old = vm.heap.cells[dest].items[pos + 1]
+                            value = call_block(mut vm, block, [k, old, value])
+                            if vm.signal.kind != .Normal { return .Nil }
+                        }
+                    }
+                    dict_put(mut vm.heap, dest, k, value)
+                }
+            }
+            .Hash(dest)
+        },
+        "invert" | "transform_keys" | "transform_values" => {
+            let dest = alloc(mut vm.heap, Cell {})
+            vm.roots.push(.Hash(dest))
+            for i in 0..(len / 2) {
+                if 2 * i + 1 >= vm.heap.cells[id].items.len() { break }
+                let k = vm.heap.cells[id].items[2 * i]
+                let v = vm.heap.cells[id].items[2 * i + 1]
+                if name == "invert" { dict_put(mut vm.heap, dest, v, k) }
+                else {
+                    if name == "transform_keys" { k = call_block(mut vm, block, [k]) }
+                    else { v = call_block(mut vm, block, [v]) }
+                    if vm.signal.kind != .Normal { return .Nil }
+                    dict_put(mut vm.heap, dest, k, v)
+                }
+            }
+            .Hash(dest)
+        },
+        _ => no_method(mut vm, recv, name),
+    }
+}
+
+priv fn range_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
+    let lo = vm.heap.cells[id].items[0]
+    let hi = vm.heap.cells[id].items[1]
+    let exclusive = vm.heap.cells[id].flag
+    match name {
+        "begin" | "first" => lo,
+        "end" | "last" => hi,
+        "exclude_end?" => boolean(exclusive),
+        "include?" | "cover?" | "member?" => boolean(in_range(vm.heap, id, arg_at(args, 0))),
+        "size" => {
+            if lo is .Int(a) && hi is .Int(b) { return .Int(integer_iter(a, b, 1, exclusive).count.to_i64()) }
+            .Nil
+        },
+        _ => no_method(mut vm, .Range(id), name),
+    }
+}

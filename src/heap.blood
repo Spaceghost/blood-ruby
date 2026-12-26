@@ -1,0 +1,261 @@
+namespace blood_ruby
+
+// References are stable indices. Copying a Value never copies a Ruby object.
+@derive(Copy, Eq, Show)
+priv enum Value {
+    Nil, True, False, Int(i64), Big(u64), Float(f64), Symbol(u64), String(u64),
+    Array(u64), Hash(u64), Range(u64), Object(u64), Class(u64), Proc(u64), Env(u64)
+}
+
+priv fn truth(v: Value) -> bool { !(v is .Nil | .False) }
+priv fn boolean(v: bool) -> Value { if v { .True } else { .False } }
+
+priv fn cell_id(v: Value) -> u64 {
+    match v {
+        .Big(i) | .String(i) | .Array(i) | .Hash(i) | .Range(i) | .Object(i) | .Proc(i) | .Env(i) => i,
+        _ => NO_SLOT,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Callback { Ruby, Bound, Curry, Iterate }
+
+// A cell's items are always traced. They hold array elements, alternating
+// hash keys and values, ivars, or the links in a closure environment.
+// Only hashes allocate bins. The string and vector defaults allocate nothing.
+priv struct Cell {
+    text: str = ""
+    large: std.bigint.BigInt = std.bigint.BigInt.zero()
+    items: Vec<Value> = []
+    bins: Vec<u64> = []
+    extra: Value = .Nil
+    klass: u64 = 0
+    singleton: u64 = NO_SLOT
+    meta: u64 = 0
+    home: u64 = 0
+    flag: bool = false
+    frozen: bool = false
+    marked: bool = false
+    regexp: bool = false
+    keywords: bool = false
+    callback: Callback = .Ruby
+}
+
+priv struct Heap {
+    cells: Vec<Cell> = []
+    free: Vec<u64> = []
+    limit: u64 = 2048
+    collections: u64 = 0
+}
+
+priv fn alloc(mut heap: Heap, move cell: Cell) -> u64 {
+    if !heap.free.is_empty() {
+        let i = heap.free.pop() ?? 0
+        heap.cells[i] = cell
+        return i
+    }
+    let i = heap.cells.len()
+    heap.cells.push(cell)
+    i
+}
+
+priv fn string_value(mut heap: Heap, move text: str) -> Value {
+    .String(alloc(mut heap, Cell { text }))
+}
+
+priv fn array_value(mut heap: Heap, move items: Vec<Value>) -> Value {
+    .Array(alloc(mut heap, Cell { items }))
+}
+
+priv fn mark(mut work: Vec<Value>, v: Value) {
+    if cell_id(v) != NO_SLOT { work.push(v) }
+}
+
+priv fn sweep(mut h: Heap, move work: Vec<Value>, snapshot: bool) -> Vec<Value> {
+    let objects: Vec<Value> = []
+    while !work.is_empty() {
+        let value = work.pop() ?? Value.Nil
+        let id = cell_id(value)
+        if h.cells[id].marked { continue }
+        h.cells[id].marked = true
+        if snapshot && !(value is .Env(_)) { objects.push(value) }
+        mark(mut work, h.cells[id].extra)
+        for child in h.cells[id].items { mark(mut work, child) }
+    }
+    h.free.clear()
+    let live: u64 = 0
+    for i in 0..h.cells.len() {
+        if h.cells[i].marked {
+            h.cells[i].marked = false
+            live += 1
+        } else {
+            h.cells[i] = Cell {}
+            h.free.push(i)
+        }
+    }
+    h.limit = std.num.max(2048, live * 2 + 128)
+    h.collections += 1
+    objects
+}
+
+priv fn item_at(items: Vec<Value>, i: u64) -> Value {
+    if i < items.len() { items[i] } else { .Nil }
+}
+
+priv fn offset(len: u64, index: i64) -> u64 {
+    if index >= 0 { return index.to_u64() }
+    let adjusted = len.to_i64() + index
+    if adjusted < 0 { NO_SLOT } else { adjusted.to_u64() }
+}
+
+priv fn pair_lookup(c: Cell, key: u64) -> Value {
+    let i: u64 = 0
+    while i < c.items.len() {
+        if c.items[i] == .Symbol(key) { return c.items[i + 1] }
+        i += 2
+    }
+    .Nil
+}
+
+priv fn pair_store(mut c: Cell, key: u64, value: Value) {
+    let i: u64 = 0
+    while i < c.items.len() {
+        if c.items[i] == .Symbol(key) {
+            c.items[i + 1] = value
+            return
+        }
+        i += 2
+    }
+    c.items.push(.Symbol(key))
+    c.items.push(value)
+}
+
+priv fn value_equal(h: Heap, a: Value, b: Value, depth: u64) -> bool {
+    if a == b { return true }
+    if depth > 64 { return false }
+    if a is .Big(i) && b is .Big(j) { return h.cells[i].large == h.cells[j].large }
+    if a is .Big(i) && b is .Float(f) { return h.cells[i].large.to_f64() == f }
+    if b is .Big(i) && a is .Float(f) { return h.cells[i].large.to_f64() == f }
+    if a is .Int(i) && b is .Float(f) { return i.to_f64() == f }
+    if b is .Int(i) && a is .Float(f) { return i.to_f64() == f }
+    if a is .String(i) && b is .String(j) { return h.cells[i].text == h.cells[j].text }
+    if (a is .Array(_) && b is .Array(_)) || (a is .Range(_) && b is .Range(_)) {
+        let left = cell_id(a)
+        let right = cell_id(b)
+        if h.cells[left].items.len() != h.cells[right].items.len() ||
+           h.cells[left].flag != h.cells[right].flag { return false }
+        for i in 0..h.cells[left].items.len() {
+            if !value_equal(h, h.cells[left].items[i], h.cells[right].items[i], depth + 1) { return false }
+        }
+        return true
+    }
+    if a is .Hash(i) && b is .Hash(j) {
+        if h.cells[i].items.len() != h.cells[j].items.len() { return false }
+        let k: u64 = 0
+        while k < h.cells[i].items.len() {
+            let at_key = dict_find_depth(h, j, h.cells[i].items[k], depth + 1)
+            if at_key == NO_SLOT || !value_equal(h, h.cells[i].items[k+1], h.cells[j].items[at_key+1], depth + 1) {
+                return false
+            }
+            k += 2
+        }
+        return true
+    }
+    false
+}
+
+// Open addressing indexes the insertion-ordered pair vector. Integer, symbol
+// and string keys are common enough to avoid allocating a serialized key.
+priv fn key_hash(h: Heap, key: Value) -> u64 {
+    match key {
+        .String(id) => std.hash.fnv1a(h.cells[id].text),
+        .Int(i) => std.hash.mix64(i.to_u64()),
+        .Big(i) => std.hash.mix64(h.cells[i].large.to_u64_wrapping()),
+        .Symbol(id) => std.hash.mix64(id),
+        .Float(f) => std.hash.mix64(if f == 0.0 { 0 } else { f.to_bits() }),
+        .Object(i) | .Class(i) | .Proc(i) => std.hash.mix64(i),
+        .True => 1, .False => 2, .Nil => 3,
+        _ => 4,
+    }
+}
+
+priv fn dict_find_depth(h: Heap, id: u64, key: Value, depth: u64) -> u64 {
+    let n = h.cells[id].bins.len()
+    if n == 0 || depth > 64 { return NO_SLOT }
+    let i = key_hash(h, key) & (n - 1)
+    loop {
+        let pos = h.cells[id].bins[i]
+        if pos == NO_SLOT { return NO_SLOT }
+        let old = h.cells[id].items[pos]
+        if old == key { return pos }
+        if !(key is .Int(_) | .Float(_)) && value_equal(h, old, key, depth) { return pos }
+        i = (i + 1) & (n - 1)
+    }
+}
+
+priv fn dict_find(h: Heap, id: u64, key: Value) -> u64 {
+    dict_find_depth(h, id, key, 0)
+}
+
+priv fn dict_index(mut h: Heap, id: u64, pos: u64) {
+    let mask = h.cells[id].bins.len() - 1
+    let i = key_hash(h, h.cells[id].items[pos]) & mask
+    while h.cells[id].bins[i] != NO_SLOT { i = (i + 1) & mask }
+    h.cells[id].bins[i] = pos
+}
+
+priv fn dict_reindex(mut h: Heap, id: u64, capacity: u64) {
+    h.cells[id].bins = Vec.filled(capacity, NO_SLOT)
+    let i: u64 = 0
+    while i < h.cells[id].items.len() {
+        dict_index(mut h, id, i)
+        i += 2
+    }
+}
+
+priv fn dict_put(mut h: Heap, id: u64, key: Value, value: Value) {
+    let old = dict_find(h, id, key)
+    if old != NO_SLOT {
+        h.cells[id].items[old + 1] = value
+        return
+    }
+    let n = h.cells[id].bins.len()
+    let pos = h.cells[id].items.len()
+    if pos >= n {
+        dict_reindex(mut h, id, std.num.max(8, n * 2))
+    }
+    // As in Ruby, later mutation of a string cannot corrupt the key table.
+    let stored = key
+    if key is .String(k) && !h.cells[k].frozen {
+        let text = h.cells[k].text.clone()
+        stored = .String(alloc(mut h, Cell { text, frozen: true }))
+    }
+    h.cells[id].items.push(stored)
+    h.cells[id].items.push(value)
+    dict_index(mut h, id, pos)
+}
+
+test "ordered hash keys, replacement and key type" {
+    let h = Heap {}
+    let id = alloc(mut h, Cell {})
+    for i in 0..1000 { dict_put(mut h, id, .Int(i.to_i64()), .Int(10)) }
+    dict_put(mut h, id, .Int(100), .True)
+    assert dict_find(h, id, .Int(100)) == 200
+    assert h.cells[id].items[201] == .True
+    assert dict_find(h, id, .Float(100.0)) == NO_SLOT
+    let s = string_value(mut h, "test")
+    dict_put(mut h, id, s, .Int(1))
+    assert dict_find(h, id, s) == 2000
+}
+
+test "mark and sweep follows aliases and releases unrooted cycles" {
+    let h = Heap {}
+    let a = array_value(mut h, [])
+    let i = cell_id(a)
+    h.cells[i].items.push(a)
+    let _ = sweep(mut h, [a], false)
+    assert h.free.is_empty()
+    let _ = sweep(mut h, [], false)
+    assert h.free.len() == 1
+    assert alloc(mut h, Cell {}) == i
+}

@@ -1,0 +1,373 @@
+namespace blood_ruby
+
+priv fn interpolation(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let list: Vec<u64> = []
+    loop {
+        let done = kind(p) == .Tail
+        let text = token_text(mut p)
+        list.push(add_node(mut p, Node { k: .String, text, line }))
+        if done { break }
+        let inner = statement_list(mut p)?
+        list.push(inner)
+        if !(kind(p) is .Middle | .Tail) { fail unexpected(p, "end of interpolation") }
+    }
+    add_node(mut p, Node { k: .Interpolate, list, line })
+}
+
+priv fn parse_if(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let text = token_text(mut p)
+    let cond = expression(mut p, 1, false)?
+    header_end(mut p, "then")?
+    let yes = statement_list(mut p)?
+    let no: u64 = 0
+    if at(p, "elsif") && text != "unless" {
+        if p.depth >= 128 { fail unexpected(p, "fewer branches") }
+        p.depth += 1
+        no = parse_if(mut p)?
+        p.depth -= 1
+    } else {
+        if accept(mut p, "else") { no = statement_list(mut p)? }
+        expect(mut p, "end")?
+    }
+    add_node(mut p, Node { k: .If, text, line, a: cond, b: yes, c: no })
+}
+
+priv fn parse_loop(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let text = token_text(mut p)
+    let target: u64 = 0
+    if text == "for" {
+        target = variable(mut p)?
+        expect(mut p, "in")?
+    }
+    let cond = expression(mut p, 1, false)?
+    header_end(mut p, "do")?
+    let body = statement_list(mut p)?
+    expect(mut p, "end")?
+    let k: Form = if text == "for" { .For } else { .While }
+    add_node(mut p, Node { k, line, text, a: cond, b: body, c: target })
+}
+
+priv fn parse_case(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    p.pos += 1
+    let subject: u64 = if separator(p) || at(p, "when") { 0 } else { expression(mut p, 1, true)? }
+    separators(mut p)
+    let arms: Vec<u64> = []
+    while accept(mut p, "when") {
+        let at_line = here(p)
+        let matches: Vec<u64> = []
+        loop {
+            newlines(mut p)
+            matches.push(expression(mut p, 1, true)?)
+            if !accept(mut p, ",") { break }
+        }
+        header_end(mut p, "then")?
+        let body = statement_list(mut p)?
+        arms.push(add_node(mut p, Node { k: .When, line: at_line, list: matches, a: body }))
+    }
+    if arms.is_empty() { fail unexpected(p, "'when'") }
+    let other: u64 = if accept(mut p, "else") { statement_list(mut p)? } else { 0 }
+    expect(mut p, "end")?
+    add_node(mut p, Node { k: .Case, line, a: subject, b: other, list: arms })
+}
+
+priv fn protected_body(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let body = statement_list(mut p)?
+    if !at(p, "rescue") && !at(p, "ensure") { return body }
+    let arms: Vec<u64> = []
+    while accept(mut p, "rescue") {
+        let kinds: Vec<u64> = []
+        let at_line = here(p)
+        if !separator(p) && !at(p, "=>") && !at(p, "then") {
+            loop {
+                kinds.push(expression(mut p, 5, false)?)
+                if !accept(mut p, ",") { break }
+            }
+        }
+        let var: u64 = if accept(mut p, "=>") { variable(mut p)? } else { 0 }
+        header_end(mut p, "then")?
+        let arm = statement_list(mut p)?
+        arms.push(add_node(mut p, Node { k: .Rescue, line: at_line, a: arm, b: var, list: kinds }))
+    }
+    let other: u64 = if accept(mut p, "else") { statement_list(mut p)? } else { 0 }
+    let always: u64 = if accept(mut p, "ensure") { statement_list(mut p)? } else { 0 }
+    add_node(mut p, Node { k: .Begin, line, list: arms, a: body, b: other, c: always })
+}
+
+priv fn params(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
+    let list: Vec<u64> = []
+    if close != "" { newlines(mut p) }
+    while !separator(p) && !at(p, close) {
+        let line = here(p)
+        if accept(mut p, "(") {
+            let pattern = pattern_list(mut p, ")", 0)?
+            expect(mut p, ")")?
+            list.push(add_node(mut p, Node { k: .Param, text: "<${list.len()}>", line, c: pattern }))
+            if !accept(mut p, ",") { break }
+            newlines(mut p)
+            continue
+        }
+        if accept(mut p, "...") {
+            list.push(add_node(mut p, Node { k: .Param, text: "<rest>", line, b: 1 }))
+            list.push(add_node(mut p, Node { k: .Param, text: "<block>", line, b: 2 }))
+            break
+        }
+        let mode: u64 = if accept(mut p, "*") { 1 } else if accept(mut p, "&") { 2 }
+                        else if accept(mut p, "**") { 4 } else { 0 }
+        let text = if kind(p) == .Word { token_text(mut p) }
+                   else if mode == 1 { "<rest>" } else if mode == 2 { "<block>" } else if mode == 4 { "<keywords>" }
+                   else { fail unexpected(p, "parameter name") }
+        let default_id: u64 = 0
+        if mode == 0 && accept(mut p, ":") {
+            mode = 3
+            if !at(p, ",") && !at(p, close) && !separator(p) { default_id = expression(mut p, 3, false)? }
+        } else if accept(mut p, "=") {
+            if mode != 0 { fail unexpected(p, "a parameter without default") }
+            default_id = expression(mut p, 3, false)?
+        }
+        list.push(add_node(mut p, Node { k: .Param, text, line, a: default_id, b: mode }))
+        if !accept(mut p, ",") { break }
+        newlines(mut p)
+    }
+    if close != "" {
+        newlines(mut p)
+        expect(mut p, close)?
+    }
+    list
+}
+
+priv fn parse_def(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    p.pos += 1
+    let singleton: u64 = 0
+    let receiver: u64 = 0
+    if (kind(p) is .Word | .Global | .Ivar) && (at_offset(p, 1, ".") || at_offset(p, 1, "::")) {
+        if accept(mut p, "self") { singleton = 1 }
+        else {
+            singleton = 2
+            if at(p, "nil") || at(p, "true") || at(p, "false") { receiver = primary(mut p, false)? }
+            else { receiver = variable(mut p)? }
+        }
+        p.pos += 1
+    }
+    let text = method_name(mut p)?
+    if at(p, "=") && !p.tokens[p.pos].space {
+        text.push("=")
+        p.pos += 1
+    }
+    let list: Vec<u64> = []
+    let parens = accept(mut p, "(")
+    if parens {
+        list = params(mut p, ")")?
+    } else if !separator(p) && !at(p, "=") {
+        list = params(mut p, "")?
+    }
+    let body: u64 = 0
+    if accept(mut p, "=") {
+        body = expression(mut p, 0, true)?
+    } else {
+        if !parens && !separator(p) { fail unexpected(p, "newline after method definition") }
+        body = protected_body(mut p)?
+        expect(mut p, "end")?
+    }
+    add_node(mut p, Node { k: .Def, line, text, a: body, b: singleton, c: receiver, list })
+}
+
+priv fn parse_class(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let k: Form = if at(p, "class") { .Class } else { .Module }
+    p.pos += 1
+    if k == .Class && accept(mut p, "<<") {
+        let obj = expression(mut p, 1, true)?
+        if !separator(p) { fail unexpected(p, "newline after singleton class") }
+        let body = protected_body(mut p)?
+        expect(mut p, "end")?
+        return add_node(mut p, Node { k, text: "<<", line, a: body, b: obj })
+    }
+    let global = accept(mut p, "::")
+    if kind(p) != .Word || !is_const(p.tokens[p.pos].s) { fail unexpected(p, "class or module name") }
+    let text = if global { "::" } else { "" }
+    text.push(token_text(mut p))
+    while accept(mut p, "::") {
+        if kind(p) != .Word || !is_const(p.tokens[p.pos].s) { fail unexpected(p, "constant") }
+        text.push("::")
+        text.push(token_text(mut p))
+    }
+    let parent: u64 = if k == .Class && accept(mut p, "<") { expression(mut p, 1, true)? } else { 0 }
+    if !separator(p) { fail unexpected(p, "newline after class name") }
+    let body = protected_body(mut p)?
+    expect(mut p, "end")?
+    add_node(mut p, Node { k, text, line, a: body, b: parent })
+}
+
+priv fn parse_block(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let braces = accept(mut p, "{")
+    if !braces { expect(mut p, "do")? }
+    newlines(mut p)
+    let list: Vec<u64> = []
+    let text = ""
+    if accept(mut p, "|") {
+        list = params(mut p, "|")?
+        if list.is_empty() { text = "||" }
+        if p.pos >= 2 && p.tokens[p.pos - 2].s == "," { text = "," }
+    } else if at(p, "||") {
+        text = "||"
+        p.pos += 1
+    }
+    let body = if braces { statement_list(mut p)? } else { protected_body(mut p)? }
+    expect(mut p, if braces { "}" } else { "end" })?
+    add_node(mut p, Node { k: .Block, line, list, text, a: body })
+}
+
+priv fn string_literal(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    if kind(p) == .Head { return interpolation(mut p)? }
+    let text = token_text(mut p)
+    add_node(mut p, Node { k: .String, text, line })
+}
+
+priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
+    let line = here(p)
+    let t = kind(p)
+    if t is .Integer | .Real {
+        let k: Form = if t == .Integer { .Int } else { .Float }
+        let text = token_text(mut p)
+        return add_node(mut p, Node { k, line, text })
+    }
+    if t is .Head | .Text {
+        let id = string_literal(mut p)?
+        if !(kind(p) is .Head | .Text) { return id }
+        let list: Vec<u64> = [id]
+        while kind(p) is .Head | .Text { list.push(string_literal(mut p)?) }
+        return add_node(mut p, Node { k: .Interpolate, list, line })
+    }
+    if t == .Regexp {
+        p.pos += 1
+        let a = add_node(mut p, Node { k: .Const, text: "Regexp", line })
+        let value = string_literal(mut p)?
+        if kind(p) != .Flags { fail unexpected(p, "regexp terminator") }
+        let text = token_text(mut p)
+        let flags = add_node(mut p, Node { k: .String, text, line })
+        return add_node(mut p, Node { k: .Send, text: "new", a, line, list: [value, flags] })
+    }
+    if t == .Ivar || t == .Global { return variable(mut p)? }
+    if accept(mut p, "(") {
+        let inner = statement_list(mut p)?
+        expect(mut p, ")")?
+        return inner
+    }
+    if accept(mut p, "[") {
+        let list = arguments(mut p, "]")?
+        return add_node(mut p, Node { k: .Array, line, list })
+    }
+    if accept(mut p, "{") {
+        let list = arguments(mut p, "}")?
+        return add_node(mut p, Node { k: .Hash, line, list })
+    }
+    if accept(mut p, "::") {
+        if kind(p) != .Word || !is_const(p.tokens[p.pos].s) { fail unexpected(p, "constant") }
+        let text = "::${token_text(mut p)}"
+        return add_node(mut p, Node { k: .Const, text, line })
+    }
+    if accept(mut p, ":") {
+        if kind(p) == .Head {
+            let value = interpolation(mut p)?
+            return add_node(mut p, Node { k: .Send, text: "to_sym", line, a: value })
+        }
+        let text = if kind(p) is .Text | .Global | .Ivar { token_text(mut p) } else { method_name(mut p)? }
+        return add_node(mut p, Node { k: .Symbol, line, text })
+    }
+    if accept(mut p, "->") {
+        let args: Vec<u64> = []
+        if accept(mut p, "(") { args = params(mut p, ")")? }
+        let block = parse_block(mut p)?
+        p.nodes[block].list = args
+        return add_node(mut p, Node { k: .Send, line, text: "lambda", b: block })
+    }
+    if at(p, "-") || at(p, "+") || at(p, "!") || at(p, "~") || at(p, "not") {
+        let text = token_text(mut p)
+        let bp: u64 = if text == "not" { 3 } else if text == "-" { 16 } else { 18 }
+        newlines(mut p)
+        let a = expression(mut p, bp, allow_do)?
+        return add_node(mut p, Node { k: .Unary, line, text, a })
+    }
+    if t != .Word || body_end(p) || at(p, "do") || at(p, "then") { fail unexpected(p, "expression") }
+    if at(p, "if") || at(p, "unless") { return parse_if(mut p)? }
+    if at(p, "while") || at(p, "until") || at(p, "for") { return parse_loop(mut p)? }
+    if at(p, "def") { return parse_def(mut p)? }
+    if at(p, "alias") || at(p, "undef") {
+        let aliasing = at(p, "alias")
+        p.pos += 1
+        let count: u64 = if aliasing { 2 } else { 1 }
+        let list: Vec<u64> = []
+        loop {
+            if at(p, ":") {
+                list.push(primary(mut p, false)?)
+            } else {
+                let text = method_name(mut p)?
+                list.push(add_node(mut p, Node { k: .Symbol, line, text }))
+            }
+            if aliasing && list.len() < count { continue }
+            if aliasing || !accept(mut p, ",") { break }
+        }
+        let text = if aliasing { "alias_method" } else { "undef_method" }
+        return add_node(mut p, Node { k: .Send, line, text, list })
+    }
+    if at(p, "class") || at(p, "module") { return parse_class(mut p)? }
+    if at(p, "case") { return parse_case(mut p)? }
+    if accept(mut p, "begin") {
+        let id = protected_body(mut p)?
+        expect(mut p, "end")?
+        return id
+    }
+    if accept(mut p, "redo") { return add_node(mut p, Node { k: .Redo, line }) }
+    if at(p, "return") || at(p, "break") || at(p, "next") {
+        let k: Form = if at(p, "return") { .Return } else if at(p, "break") { .Break } else { .Next }
+        p.pos += 1
+        let a: u64 = if command_arg(p) || at(p, "(") { comma_values(mut p)? } else { 0 }
+        return add_node(mut p, Node { k, line, a })
+    }
+    let text = token_text(mut p)
+    let k: Form = match text {
+        "nil" => .Nil,
+        "false" => .False,
+        "true" => .True,
+        "self" => .Receiver,
+        "yield" => .Yield,
+        "super" => .Super,
+        _ => if is_const(text) { .Const } else { .Name },
+    }
+    if k == .Yield || k == .Super || ((k == .Name || k == .Const) && (at(p, "(") || command_arg(p))) {
+        let implicit: u64 = if k == .Super && !at(p, "(") && !command_arg(p) { 1 } else { 0 }
+        let list = call_args(mut p)?
+        if k == .Name || k == .Const { k = .Send }
+        return add_node(mut p, Node { k, text, line, list, c: implicit })
+    }
+    add_node(mut p, Node { k, line, text })
+}
+
+test "parse a class, a nested block, command args and precedence" {
+    let ast = parse("""
+        class Count
+          def fact(n)
+            return 1 if n < 2
+            n * fact(n-1)
+          end
+        end
+        puts [1, 2, 3].map { |n| Count.new.fact(n) }.join(",")
+        """)?
+    let root = ast.len() - 1
+    assert ast[root].list.len() == 2
+    assert ast[ast[root].list[0]].k == .Class
+    assert ast[ast[root].list[1]].text == "puts"
+}
+
+test "parse diagnostics preserve locations" {
+    let result = try parse("if true\n  puts 1\n")
+    assert result is .Err(e) && e.line == 3 && e.col == 1
+}

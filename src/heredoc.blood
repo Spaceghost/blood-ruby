@@ -1,0 +1,77 @@
+namespace blood_ruby
+
+// Here-documents occur at the opener's position in the token stream, but the
+// scanner must still read any remaining arguments on the same physical line.
+priv fn heredoc(mut l: Scanner, s: str, space: bool, depth: u64) -> bool fails { Syntax } {
+    let at = l.pos + 2
+    let indented = byte_at(s, at) is '-' | '~'
+    let dedent = byte_at(s, at) == '~'
+    if indented { at += 1 }
+    let quote = byte_at(s, at)
+    let wrapped = quote is '\'' | '"'
+    if wrapped { at += 1 }
+    if !letter(byte_at(s, at)) { return false }
+    let start = at
+    while ident(byte_at(s, at)) { at += 1 }
+    let marker = s[start..at].clone()
+    if wrapped {
+        if byte_at(s, at) != quote { return false }
+        at += 1
+    }
+    let nl = s.find_from("\n", at) ?? NO_SLOT
+    if nl == NO_SLOT { return false }
+    let from = if l.resume > 0 { l.resume } else { nl + 1 }
+    let line = if l.resume > 0 { l.resume_line } else { l.line + 1 }
+    let rows: Vec<str> = []
+    let prefix = NO_SLOT
+    let stop = from
+    let closed = false
+    while stop < s.len() {
+        let end = s.find_from("\n", stop) ?? s.len()
+        let row = s[stop..end].clone()
+        if row.ends_with("\r") { row = row[..row.len() - 1].clone() }
+        let offset: u64 = 0
+        if indented {
+            while offset < row.len() && (row.byte(offset) is ' ' | '\t') { offset += 1 }
+        }
+        stop = if end < s.len() { end + 1 } else { end }
+        if row[offset..] == marker { closed = true; break }
+        if dedent && offset < row.len() { prefix = std.num.min(prefix, offset) }
+        rows.push(row)
+    }
+    if !closed { fail lex_error(l, "missing heredoc terminator '$marker'") }
+    let body = "\0"
+    for row in rows {
+        let strip = if dedent { std.num.min(prefix, row.len()) } else { 0 }
+        body.push(row[strip..])
+        body.push("\n")
+    }
+    body.push("\0")
+    let inner = Scanner { line }
+    if quote == '\'' {
+        l.tokens.push(Token { kind: .Text, s: body[1..body.len()-1].clone(), line: l.line, col: start-l.start, space })
+    } else {
+        quoted(mut inner, body, '"', space, depth)?
+        for token in inner.tokens { l.tokens.push(token.clone()) }
+    }
+    l.pos = at
+    l.resume = stop
+    l.resume_line = line + rows.len() + 1
+    true
+}
+
+test "quoted, interpolated and indented heredocs preserve trailing code" {
+    let output = eval(r##"
+        who = "Ruby"
+        lines = [<<~A, <<-'B']
+          hello #{who}
+            indented
+        A
+        #{who}
+        B
+        p lines
+        puts __LINE__
+        "##)?
+    assert output.err == ""
+    assert output.out == "[\"hello Ruby\\n  indented\\n\", \"        \\#{who}\\n\"]\n10\n"
+}

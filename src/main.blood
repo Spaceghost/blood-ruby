@@ -1,0 +1,143 @@
+namespace blood_ruby
+
+priv const VERSION: str = "blood-ruby 0.1.0 (Blood Ruby interpreter)"
+priv const USAGE: str = """
+    Usage: blood-ruby [options] [file.rb | -] [arguments]
+      -e CODE       evaluate Ruby code (repeatable)
+      -c            check syntax without running
+      --dump        disassemble the Ruby bytecode
+      -v, --version print version
+      -h, --help    show help
+    With no file or -e, read the program from standard input.
+    """
+
+priv fn disassemble(p: Program) -> str {
+    let s = ""
+    for i in 0..p.functions.len() {
+        let f = p.functions[i]
+        let name = if i == p.entry { "<main>" } else if f.is_block { "<block>" } else { p.names[f.name].clone() }
+        s.push("fn $i $name (${f.slots} registers, ${f.nlocals} locals)\n")
+        for pc in 0..f.code.len() {
+            let op = f.code[pc]
+            s.push("  $pc\t${op.line}\t${op.op}\t${op.x} ${op.y} ${op.z} ${op.w}")
+            if op.immediate { s.push("  (z = literal)") }
+            if op.op is .Call | .Text | .Symbol | .Const | .Ivar | .SetIvar | .Global | .SetGlobal {
+                s.push("  ${quoted_text(p.names[op.y])}")
+            }
+            s.push("\n")
+        }
+    }
+    s
+}
+
+priv fn run_source(source: str, file: str, args: Vec<str>, check: bool, dump: bool) -> Output {
+    let prog = compile(source, file) catch {
+        Syntax { line, col, msg } => {
+            return Output { out: "", err: "$file:$line:$col: $msg (SyntaxError)\n", status: 1 }
+        },
+    }
+    if check { return Output { out: "Syntax OK\n", err: "", status: 0 } }
+    if dump { return Output { out: disassemble(prog), err: "", status: 0 } }
+    execute(prog, args)
+}
+
+priv fn cli_error(msg: str) -> Output {
+    Output { out: "", err: "blood-ruby: $msg\n", status: 1 }
+}
+
+priv fn drive(args: Vec<str>) -> Output needs { std.sys.Stdio, std.sys.Fs } {
+    let source = ""
+    let file = "-"
+    let inline_code = false
+    let check = false
+    let dump = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--" { i += 1; break }
+        if arg == "-v" || arg == "--version" { return Output { out: "$VERSION\n", err: "", status: 0 } }
+        if arg == "-h" || arg == "--help" { return Output { out: "$USAGE\n", err: "", status: 0 } }
+        if arg == "-c" { check = true }
+        else if arg == "--dump" { dump = true }
+        else if arg.starts_with("-e") {
+            inline_code = true
+            file = "-e"
+            if arg == "-e" {
+                i += 1
+                if i == args.len() { return cli_error("missing code after -e") }
+                source.push(args[i])
+            } else {
+                source.push(arg[2..])
+            }
+            source.push("\n")
+        } else if arg != "-" && arg.starts_with("-") {
+            return cli_error("unknown option $arg")
+        } else {
+            break
+        }
+        i += 1
+    }
+    if !inline_code {
+        if i < args.len() { file = args[i].clone(); i += 1 }
+        source = try {
+            if file == "-" {
+                let data = std.bytes.Bytes.new()
+                while std.sys.Stdio.read_in(mut data)? > 0 {}
+                data.to_str()?
+            } else {
+                std.sys.Fs.read_text(file)?
+            }
+        } catch {
+            std.sys.IoError { .. } => { return cli_error("cannot read $file (LoadError)") },
+            std.Malformed { .. } => { return cli_error("source must be UTF-8 ($file)") },
+        }
+    }
+    let argv = args.slice(i, args.len())
+    run_source(source, file, argv, check, dump)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    if std.os.target() is .Wasm {
+        return playground()
+    } else {
+        let result = drive(std.os.args())
+        return write_result(result)
+    }
+}
+
+// WASI entry point with no imports for filesystem or environment access.
+priv fn playground() -> u8 needs { std.sys.Stdio } {
+    let data = std.bytes.Bytes.new()
+    loop {
+        let count = std.sys.Stdio.read_in(mut data) catch { std.sys.IoError { .. } => { return 1 } }
+        if count == 0 { break }
+    }
+    let source = data.to_str() catch { std.Malformed { .. } => { return 1 } }
+    let args: Vec<str> = []
+    let marker = "#!blood-ruby --dump\n"
+    let dump = source.starts_with(marker)
+    let code = if dump { source[marker.len()..].clone() } else { source }
+    let result = run_source(code, "(playground)", args, false, dump)
+    write_result(result)
+}
+
+priv fn write_result(result: Output) -> u8 needs { std.sys.Stdio } {
+    if !result.out.is_empty() {
+        std.sys.Stdio.write_out(result.out) catch { std.sys.IoError { .. } => { return 1 } }
+    }
+    if !result.err.is_empty() {
+        std.sys.Stdio.write_err_bytes(result.err) catch { std.sys.IoError { .. } => { return 1 } }
+    }
+    result.status
+}
+
+test "CLI handles repeated eval, ARGV and syntax-only mode" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let run = drive(["-e", "x = 2", "-e", "puts x, ARGV[0]", "--", "hi"])
+        assert run.err == ""
+        assert run.out == "2\nhi\n"
+        assert drive(["-c", "-e", "exit 3"]).status == 0
+        assert drive(["-e", "exit 3"]).status == 3
+        assert drive(["-e", "puts ("]).err.contains("SyntaxError")
+    }
+}

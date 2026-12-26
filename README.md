@@ -1,0 +1,58 @@
+# blood-ruby
+
+An experimental Ruby interpreter written in [Blood](https://blood-lang.org/).
+[Try it in the browser](https://spacegho.st/blood-ruby#play) or use the native CLI.
+Both builds execute the same register bytecode. No installed Ruby is needed to run them.
+
+## Build
+
+Install [Blood 0.0.21](https://github.com/anomalyco/blood/releases/tag/v0.0.21)
+and make sure `blood` is on PATH. Run these commands from the project root.
+
+```sh
+make build
+bin/blood-ruby -e 'p (1..5).map { |n| n ** 2 }'
+bin/blood-ruby bench/fibonacci.rb
+bin/blood-ruby -c bench/fibonacci.rb
+bin/blood-ruby --dump -e 'puts 6 * 7'
+echo 'puts ARGV[0]' | bin/blood-ruby - hello
+make check test
+```
+
+`make wasm` also needs `wasm-ld`. It builds a WASI command that reads
+source on stdin. The browser runs it in a disposable Web Worker with a
+three-second timeout. The only host calls are read, write and exit.
+The Linux preview binary targets x86-64-v3 with glibc 2.34 or newer.
+
+## Inside the VM
+
+The lexer and recursive-descent parser produce an indexed syntax tree.
+The compiler interns names, allocates registers and emits one instruction
+stream per method or block. The VM uses explicit frames, captures shared
+locals in closures and traces live objects with a mark-and-sweep collector.
+Blood's first-party regex package is pinned in `package.lock`.
+
+See `src/main.blood` for the CLI, `src/parser.blood` and `src/statements.blood`
+for syntax, `src/compiler.blood` for lowering, `src/vm.blood` for bytecode
+dispatch, and `src/heap.blood` for memory management.
+
+Try arrays, hashes, iterators, modules, inheritance, exceptions, closures,
+regular expressions and big integers. This is a Ruby subset under active
+development. Expect differences in parsing, dispatch, numeric conversions,
+encodings, error messages and the core library. Thread, Fiber, native
+extensions and the full Ruby standard library are unsupported. Run trusted
+programs only. Native execution has no resource limits or security sandbox.
+
+## Compare the runtimes
+
+`make runtimes` builds pinned CRuby, mruby and tenderlove's ZRuby in
+`~/.cache/blood-ruby/runtimes`. It downloads and verifies the sources and
+the matching Zig toolchain. See `tools/build-runtimes.sh` for versions.
+Use `make compare` to check program outputs, run the selected CRuby
+bootstrap cases, measure ten workloads and write a report in `results/`.
+These tools use Bash, Python 3, a C build toolchain, GNU time and the
+reference CRuby's Prism parser. The interpreter itself is written in Blood.
+
+Bootstrap coverage is deliberately narrow. The extractor selects only
+top-level literal `assert_equal` pairs from ten CRuby files. A pass on
+this set says nothing about the rest of the language or RubyGems.

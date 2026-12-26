@@ -1,0 +1,420 @@
+namespace blood_ruby
+
+/// Source coordinates are one-based. Columns count bytes in the UTF-8 input.
+pub struct Syntax {
+    line: u64
+    col: u64
+    msg: str
+}
+
+@derive(Copy, Eq, Show)
+priv enum Tk {
+    Word, Ivar, Global, Integer, Real, Text, Head, Middle, Tail, Regexp, Flags, Op, Newline, Eof
+}
+
+priv struct Token {
+    kind: Tk
+    s: str
+    line: u64
+    col: u64
+    space: bool
+}
+
+priv struct Scanner {
+    pos: u64 = 0
+    line: u64 = 1
+    start: u64 = 0
+    tokens: Vec<Token> = []
+    resume: u64 = 0
+    resume_line: u64 = 0
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn letter(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128
+}
+
+priv fn ident(c: u8) -> bool { letter(c) || digit(c) }
+
+priv fn byte_at(s: str, i: u64) -> u8 {
+    if i < s.len() { s.byte(i) } else { 0 }
+}
+
+priv fn advance_line(mut l: Scanner) {
+    l.line += 1
+    l.start = l.pos
+}
+
+priv fn lex_error(l: Scanner, move msg: str) -> Syntax {
+    Syntax { line: l.line, col: l.pos - l.start + 1, msg }
+}
+
+priv fn read_escape(mut l: Scanner, s: str, quote: u8, mut part: Vec<u8>) fails { Syntax } {
+    if l.pos == s.len() { fail lex_error(l, "unfinished escape") }
+    let c = s.byte(l.pos)
+    l.pos += 1
+    if quote == '\'' && c != '\'' && c != '\\' {
+        part.push('\\')
+        part.push(c)
+        if c == '\n' { advance_line(mut l) }
+        return
+    }
+    match c {
+        'n' => part.push('\n'),
+        't' => part.push('\t'),
+        'r' => part.push('\r'),
+        'f' => part.push(12),
+        'v' => part.push(11),
+        'b' => part.push(8),
+        'a' => part.push(7),
+        'e' => part.push(27),
+        's' => part.push(' '),
+        '\n' => advance_line(mut l),
+        'x' | 'u' => {
+            let max: u64 = if c == 'u' { 4 } else { 2 }
+            let start = l.pos
+            while l.pos < s.len() && l.pos - start < max {
+                let d = s.byte(l.pos)
+                if !digit(d) && !(d >= 'a' && d <= 'f') && !(d >= 'A' && d <= 'F') { break }
+                l.pos += 1
+            }
+            if l.pos == start || (c == 'u' && l.pos - start != 4) {
+                fail lex_error(l, "invalid character escape")
+            }
+            let value = std.num.parse_u64_radix(s[start..l.pos], 16) ?? 0
+            if c == 'u' {
+                if value >= 0xd800 && value <= 0xdfff { fail lex_error(l, "invalid Unicode escape") }
+                let _ = part.push_scalar(value.to_u32())
+            } else {
+                part.push(value.to_u8())
+            }
+        },
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' => {
+            let start = l.pos - 1
+            while l.pos < s.len() && l.pos - start < 3 && s.byte(l.pos) >= '0' && s.byte(l.pos) <= '7' {
+                l.pos += 1
+            }
+            let value = std.num.parse_u64_radix(s[start..l.pos], 8) ?? 0
+            part.push((value & 255).to_u8())
+        },
+        _ => part.push(c),
+    }
+}
+
+// Delimited strings can nest when a percent literal uses paired punctuation.
+// Interpolation resumes the regular scanner until its balanced closing brace.
+priv fn quoted(mut l: Scanner, s: str, mode: u8, space: bool, depth: u64) fails { Syntax } {
+    let line = l.line
+    let col = l.pos - l.start + 1
+    let open = s.byte(l.pos)
+    let close: u8 = match open { '(' => ')', '[' => ']', '{' => '}', '<' => '>', _ => open }
+    let words = mode is 'w' | 'W' | 'i' | 'I'
+    let expand = !(mode is '\'' | 'q' | 'w' | 'i')
+    let pattern = mode == 'r'
+    if pattern { l.tokens.push(Token { kind: .Regexp, s: "/", line, col, space }) }
+    if words { l.tokens.push(Token { kind: .Op, s: "[", line, col, space }) }
+    l.pos += 1
+    let nesting: u64 = 0
+    let first = true
+    let part: Vec<u8> = []
+    while l.pos < s.len() {
+        let c = s.byte(l.pos)
+        l.pos += 1
+        let interp = expand && c == '#' && byte_at(s, l.pos) == '{'
+        let boundary = words && (c is ' ' | '\t' | '\r' | '\n')
+        let done = c == close && nesting == 0
+        if done || interp || boundary {
+            if !words || !part.is_empty() || !first || interp {
+                if words && first && (mode is 'i' | 'I') {
+                    l.tokens.push(Token { kind: .Op, s: ":", line, col, space: false })
+                }
+                let kind: Tk = if interp {
+                    if first { .Head } else { .Middle }
+                } else if first { .Text } else { .Tail }
+                let value = std.text.from_utf8_slice(part) catch {
+                    std.Malformed { .. } => { fail lex_error(l, "string must be valid UTF-8") }
+                }
+                l.tokens.push(Token { kind, s: value, line, col, space })
+                if words && boundary {
+                    l.tokens.push(Token { kind: .Op, s: ",", line, col, space: false })
+                }
+                part.clear()
+            }
+            if done {
+                if pattern {
+                    let start = l.pos
+                    while letter(byte_at(s, l.pos)) {
+                        if !(s.byte(l.pos) is 'i' | 'm' | 'x') { fail lex_error(l, "unsupported regexp flag") }
+                        l.pos += 1
+                    }
+                    l.tokens.push(Token { kind: .Flags, s: s[start..l.pos].clone(), line, col, space: false })
+                }
+                if words { l.tokens.push(Token { kind: .Op, s: "]", line, col, space: false }) }
+                return
+            }
+            first = !interp
+            if interp {
+                l.pos += 1
+                scan(mut l, s, depth + 1)?
+            } else if c == '\n' {
+                advance_line(mut l)
+            }
+        } else if c == '\\' {
+            let next = byte_at(s, l.pos)
+            if l.pos < s.len() && (pattern || next == close || next == open ||
+                    (words && (next is ' ' | '\t' | '\r' | '\n'))) {
+                if pattern && (next != close || open != close) { part.push('\\') }
+                l.pos += 1
+                if next == '\n' { advance_line(mut l) }
+                part.push(next)
+            } else {
+                read_escape(mut l, s, if expand { '"' } else { '\'' }, mut part)?
+            }
+        } else {
+            if c == open { nesting += 1 }
+            if c == close { nesting -= 1 }
+            if c == '\n' { advance_line(mut l) }
+            part.push(c)
+        }
+    }
+    fail Syntax { line, col, msg: "unterminated literal" }
+}
+
+// Ruby distinguishes division/remainder/ternary operators from literals by
+// whether a value can start here, including the first argument of a command.
+priv fn literal_start(l: Scanner, s: str, space: bool) -> bool {
+    if l.tokens.is_empty() { return true }
+    let prev = l.tokens[l.tokens.len() - 1]
+    if prev.kind is .Newline | .Head | .Middle { return true }
+    if prev.kind == .Op {
+        return prev.s != ")" && prev.s != "]" && prev.s != "}" && prev.s != "." && prev.s != "&." && prev.s != ":"
+    }
+    if prev.kind != .Word { return false }
+    match prev.s {
+        "when" | "if" | "unless" | "while" | "until" | "return" | "then" | "else" |
+        "elsif" | "case" | "yield" | "and" | "or" | "not" | "in" | "do" => true,
+        "def" | "self" | "true" | "false" | "nil" | "end" => false,
+        _ => {
+            let after = byte_at(s, l.pos + 1)
+            if !space || (after is ' ' | '\n' | '\r' | '\t' | '=' | 0) { return false }
+            if s.byte(l.pos) != '/' { return true }
+            let i = l.pos + 1
+            while i < s.len() && s.byte(i) != '\n' {
+                if s.byte(i) == '/' { return true }
+                i += 1
+            }
+            false
+        },
+    }
+}
+
+priv fn character(mut l: Scanner, s: str, space: bool) fails { Syntax } {
+    let col = l.pos - l.start + 1
+    let line = l.line
+    l.pos += 1
+    let part: Vec<u8> = []
+    if s.byte(l.pos) == '\\' {
+        l.pos += 1
+        read_escape(mut l, s, '"', mut part)?
+    } else {
+        let stop = l.pos + std.text.decode_char(s, l.pos).len
+        while l.pos < stop {
+            part.push(s.byte(l.pos))
+            l.pos += 1
+        }
+    }
+    let value = std.text.from_utf8_slice(part) catch {
+        std.Malformed { .. } => { fail lex_error(l, "character must be valid UTF-8") }
+    }
+    l.tokens.push(Token { kind: .Text, s: value, line, col, space })
+}
+
+priv fn read_number(mut l: Scanner, s: str) -> Tk {
+    let start = l.pos
+    l.pos += 1
+    if s.byte(start) == '0' && byte_at(s, l.pos) is 'x' | 'X' | 'b' | 'B' | 'o' | 'O' | 'd' | 'D' {
+        while ident(byte_at(s, l.pos)) { l.pos += 1 }
+        return .Integer
+    }
+    let kind = Tk.Integer
+    while digit(byte_at(s, l.pos)) || byte_at(s, l.pos) == '_' { l.pos += 1 }
+    if byte_at(s, l.pos) == '.' && digit(byte_at(s, l.pos + 1)) {
+        kind = .Real
+        l.pos += 1
+        while digit(byte_at(s, l.pos)) || byte_at(s, l.pos) == '_' { l.pos += 1 }
+    }
+    if byte_at(s, l.pos) is 'e' | 'E' {
+        kind = .Real
+        l.pos += 1
+        if byte_at(s, l.pos) is '+' | '-' { l.pos += 1 }
+        while digit(byte_at(s, l.pos)) || byte_at(s, l.pos) == '_' { l.pos += 1 }
+    }
+    kind
+}
+
+priv fn operator_len(s: str, i: u64) -> u64 {
+    let a = s.byte(i)
+    let b = byte_at(s, i + 1)
+    let c = byte_at(s, i + 2)
+    if a == '<' && b == '=' && c == '>' { return 3 }
+    if a == b && (a is '.' | '<' | '>' | '&' | '|' | '*' | '=') {
+        if (c == '=' && a != '.') || (a == '.' && c == '.') { return 3 }
+        return 2
+    }
+    if b == '=' && (a is '+' | '-' | '/' | '%' | '*' | '!' | '<' | '>' | '&' | '|' | '^') { return 2 }
+    if (a == ':' && b == ':') || (a == '&' && b == '.') ||
+       ((a == '-' || a == '=') && b == '>') || ((a == '=' || a == '!') && b == '~') {
+        return 2
+    }
+    1
+}
+
+priv fn scan(mut l: Scanner, s: str, depth: u64) fails { Syntax } {
+    if depth > 48 { fail lex_error(l, "too many nested interpolations") }
+    let braces: u64 = 0
+    let space = false
+    while l.pos < s.len() {
+        let start = l.pos
+        let line = l.line
+        let col = start - l.start + 1
+        let c = s.byte(start)
+        if c is ' ' | '\t' | '\r' | 12 {
+            l.pos += 1
+            space = true
+            continue
+        }
+        if c == '#' {
+            while l.pos < s.len() && s.byte(l.pos) != '\n' { l.pos += 1 }
+            continue
+        }
+        if c == '\\' && byte_at(s, start + 1) == '\n' {
+            l.pos += 2
+            advance_line(mut l)
+            space = true
+            continue
+        }
+        if c == '\'' || c == '"' {
+            quoted(mut l, s, c, space, depth)?
+            space = false
+            continue
+        }
+        if c == '`' && (l.tokens.is_empty() || (l.tokens[l.tokens.len() - 1].s != "def" &&
+                l.tokens[l.tokens.len() - 1].s != "." && l.tokens[l.tokens.len() - 1].s != ":")) {
+            // Backticks dispatch a Ruby method. There is no host shell builtin.
+            l.tokens.push(Token { kind: .Word, s: "`", line, col, space })
+            l.tokens.push(Token { kind: .Op, s: "(", line, col, space: false })
+            quoted(mut l, s, 'Q', false, depth)?
+            l.tokens.push(Token { kind: .Op, s: ")", line, col, space: false })
+            space = false
+            continue
+        }
+        if c == '<' && byte_at(s, start + 1) == '<' && literal_start(l, s, space) {
+            if heredoc(mut l, s, space, depth)? {
+                space = false
+                continue
+            }
+        }
+        if (c is '/' | '%' | '?') && literal_start(l, s, space) {
+            let next = byte_at(s, start + 1)
+            if c == '?' && !(next is ' ' | '\t' | '\r' | '\n' | 0) {
+                character(mut l, s, space)?
+                space = false
+                continue
+            }
+            if c == '/' {
+                quoted(mut l, s, 'r', space, depth)?
+                space = false
+                continue
+            }
+            if c == '%' {
+                let tagged = next is 'q' | 'Q' | 'w' | 'W' | 'i' | 'I' | 'r'
+                let delim = if tagged { start + 2 } else { start + 1 }
+                let d = byte_at(s, delim)
+                if d > 32 && !ident(d) && d != '=' {
+                    l.pos = delim
+                    quoted(mut l, s, if tagged { next } else { 'Q' }, space, depth)?
+                    space = false
+                    continue
+                }
+            }
+        }
+        let kind = Tk.Op
+        if c == '\n' {
+            if l.resume > 0 {
+                l.pos = l.resume
+                l.line = l.resume_line
+                l.start = l.pos
+                l.resume = 0
+                l.tokens.push(Token { kind: .Newline, s: "\n", line, col, space })
+                space = false
+                continue
+            }
+            l.pos += 1
+            advance_line(mut l)
+            kind = .Newline
+        } else if digit(c) {
+            kind = read_number(mut l, s)
+        } else if letter(c) || c == '@' || c == '$' {
+            kind = if c == '@' { .Ivar } else if c == '$' { .Global } else { .Word }
+            l.pos += 1
+            if c == '@' && byte_at(s, l.pos) == '@' { l.pos += 1 }
+            if c == '$' && byte_at(s, l.pos) is '!' | '?' | ':' | '"' | '&' | '~' { l.pos += 1 }
+            while ident(byte_at(s, l.pos)) { l.pos += 1 }
+            if kind == .Word && (byte_at(s, l.pos) is '?' | '!') && byte_at(s, l.pos + 1) != '=' {
+                l.pos += 1
+            }
+            if kind != .Word && l.pos == start + 1 {
+                fail lex_error(l, "expected a variable name")
+            }
+        } else {
+            if c == 0 { fail lex_error(l, "unexpected NUL byte") }
+            if c == '{' { braces += 1 }
+            if c == '}' {
+                if braces > 0 { braces -= 1 } else if depth > 0 {
+                    l.pos += 1
+                    return
+                }
+            }
+            l.pos += operator_len(s, start)
+        }
+        let spelling = s[start..l.pos].clone()
+        l.tokens.push(Token { kind, s: spelling, line, col, space })
+        space = false
+    }
+    if depth > 0 { fail lex_error(l, "unterminated interpolation") }
+}
+
+priv fn lex(s: str) -> Vec<Token> fails { Syntax } {
+    let l = Scanner {}
+    scan(mut l, s, 0)?
+    l.tokens.push(Token { kind: .Eof, s: "", line: l.line, col: l.pos - l.start + 1, space: false })
+    l.tokens
+}
+
+test "scan literals, ranges, predicate calls and comments" {
+    let t = lex("x = 0x1f..5 # skip\n  p ok? && 2.5e-1")?
+    assert t.len() == 11
+    assert t[2].s == "0x1f"
+    assert t[3].s == ".."
+    assert t[6].line == 2 && t[6].col == 3
+    assert t[7].s == "ok?"
+    assert t[9].kind == .Real
+}
+
+test "scan interpolations with nested braces" {
+    let t = lex(r##""a#{ {x: 2}[:x] }b#{1}""##)?
+    assert t[0].kind == .Head
+    assert t[10].kind == .Middle
+    assert t[12].kind == .Tail
+}
+test "percent delimiters, words, characters and concatenation" {
+    let output = eval(r##"
+        p [%q(hi(x)), %Q|a#{5}|, ?a, ?\n, ?é, "\101" "b"]
+        p %w(alpha beta\ gamma)
+        p %I[first two#{3}]
+        p [20/4, 4 % 3, true ? 2 : 0]
+        "##)?
+    assert output.err == ""
+    assert output.out == "[\"hi(x)\", \"a5\", \"a\", \"\\n\", \"é\", \"Ab\"]\n[\"alpha\", \"beta gamma\"]\n[:first, :two3]\n[5, 1, 2]\n"
+}

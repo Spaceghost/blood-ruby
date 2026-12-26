@@ -1,0 +1,204 @@
+namespace blood_ruby
+
+priv fn join_array(vm: Vm, id: u64, sep: str, mut path: Vec<u64>, mut out: str) -> bool {
+    if path.len() >= 96 || path.contains(id) { return false }
+    path.push(id)
+    for i in 0..vm.heap.cells[id].items.len() {
+        if i != 0 { out.push(sep) }
+        let item = vm.heap.cells[id].items[i]
+        if item is .Array(other) {
+            if !join_array(vm, other, sep, mut path, mut out) { return false }
+        } else {
+            out.push(show_value(vm, item, false))
+        }
+    }
+    let _ = path.pop() ?? 0
+    true
+}
+
+priv fn flatten_array(vm: Vm, id: u64, depth: i64, mut path: Vec<u64>, mut out: Vec<Value>) -> bool {
+    if path.len() >= 96 || path.contains(id) { return false }
+    path.push(id)
+    for item in vm.heap.cells[id].items {
+        if item is .Array(other) && depth != 0 {
+            let next = if depth > 0 { depth - 1 } else { -1i64 }
+            if !flatten_array(vm, other, next, mut path, mut out) { return false }
+        } else { out.push(item) }
+    }
+    let _ = path.pop() ?? 0
+    true
+}
+
+priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value {
+    let recv = Value.Array(id)
+    let n = vm.heap.cells[id].items.len()
+    let first = arg_at(args, 0)
+    let mutates = name.ends_with("!") || name == "push" || name == "pop" || name == "append" ||
+        name == "shift" || name == "unshift" || name == "prepend" || name == "delete" ||
+        name == "clear" || name == "concat" || name == "delete_at" || name == "fill"
+    if mutates && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+    match name {
+        "length" | "size" => .Int(n.to_i64()),
+        "empty?" => boolean(n == 0),
+        "to_a" | "to_ary" => recv,
+        "at" | "slice" => index_read(mut vm, recv, first, arg_at(args, 1)),
+        "fetch" => {
+            let .Int(index) = first else { return problem(mut vm, "TypeError", "expected an Integer") }
+            let i = offset(n, index)
+            if i < n { return vm.heap.cells[id].items[i] }
+            if block != .Nil { return call_block(mut vm, block, [first]) }
+            if args.len() > 1 { return args[1] }
+            problem(mut vm, "IndexError", "index $index outside array bounds")
+        },
+        "first" | "last" | "pop" | "shift" | "drop" | "take" => {
+            let tail = name == "last" || name == "pop"
+            if args.len() == 0 {
+                if n == 0 { return .Nil }
+                if name == "pop" { return vm.heap.cells[id].items.pop() ?? .Nil }
+                if name == "shift" { return vm.heap.cells[id].items.remove(0) ?? .Nil }
+                return vm.heap.cells[id].items[if tail { n-1 } else { 0 }]
+            }
+            let amount = int_or(first, -1)
+            if amount < 0 { return problem(mut vm, "ArgumentError", "negative array size") }
+            let count = std.num.min(n, amount.to_u64())
+            let lo = if tail { n - count } else if name == "drop" { count } else { 0 }
+            let hi = if tail || name == "drop" { n } else { count }
+            let slice = vm.heap.cells[id].items.slice(lo, hi)
+            if name == "pop" { vm.heap.cells[id].items.truncate(lo) }
+            if name == "shift" {
+                let right = vm.heap.cells[id].items.slice(hi, n)
+                vm.heap.cells[id].items = right
+            }
+            array_value(mut vm.heap, slice)
+        },
+        "push" | "append" => {
+            for item in args { vm.heap.cells[id].items.push(item) }
+            recv
+        },
+        "unshift" | "prepend" => {
+            let all = args.to_vec()
+            for value in vm.heap.cells[id].items { all.push(value) }
+            vm.heap.cells[id].items = all
+            recv
+        },
+        "concat" => {
+            for other in args {
+                let .Array(i) = other else { return problem(mut vm, "TypeError", "expected an Array") }
+                let len = vm.heap.cells[i].items.len()
+                for j in 0..len {
+                    let val = vm.heap.cells[i].items[j]
+                    vm.heap.cells[id].items.push(val)
+                }
+            }
+            recv
+        },
+        "clear" => { vm.heap.cells[id].items.clear(); recv },
+        "fill" => {
+            for i in 0..n {
+                let value = if block != .Nil { call_block(mut vm, block, [.Int(i.to_i64())]) } else { first }
+                if vm.signal.kind != .Normal { return .Nil }
+                if i < vm.heap.cells[id].items.len() { vm.heap.cells[id].items[i] = value }
+            }
+            recv
+        },
+        "delete_at" => {
+            let pos = offset(n, int_or(first, std.i64.MIN))
+            if pos < n { vm.heap.cells[id].items.remove(pos) ?? .Nil } else { .Nil }
+        },
+        "include?" | "index" | "rindex" | "delete" => {
+            let found = Value.Nil
+            for i in 0..n {
+                let idx = if name == "rindex" || name == "delete" { n - i - 1 } else { i }
+                if idx >= vm.heap.cells[id].items.len() { continue }
+                let v = vm.heap.cells[id].items[idx]
+                let ok = if block != .Nil && args.len() == 0 { truth(call_block(mut vm, block, [v])) }
+                         else { value_equal(vm.heap, first, v, 0) }
+                if vm.signal.kind != .Normal { return .Nil }
+                if ok {
+                    if name == "include?" { return .True }
+                    if name != "delete" { return .Int(idx.to_i64()) }
+                    found = vm.heap.cells[id].items.remove(idx) ?? .Nil
+                }
+            }
+            if name == "include?" { .False } else { found }
+        },
+        "join" => {
+            let sep = show_value(vm, first, false)
+            let path: Vec<u64> = []
+            let text = ""
+            if !join_array(vm, id, sep, mut path, mut text) { return problem(mut vm, "ArgumentError", "recursive array join") }
+            string_value(mut vm.heap, text)
+        },
+        "flatten" | "flatten!" | "compact" | "compact!" | "uniq" | "uniq!" | "reverse" | "reverse!" | "sort" | "sort!" => {
+            let items: Vec<Value> = []
+            if name.starts_with("flatten") {
+                let path: Vec<u64> = []
+                if !flatten_array(vm, id, int_or(first, -1), mut path, mut items) {
+                    return problem(mut vm, "ArgumentError", "tried to flatten recursive array")
+                }
+            } else if name.starts_with("uniq") {
+                let seen = alloc(mut vm.heap, Cell {})
+                vm.roots.push(.Hash(seen))
+                let original = vm.heap.cells[id].items.clone()
+                for v in original {
+                    let key = if block == .Nil { v } else { call_block(mut vm, block, [v]) }
+                    if vm.signal.kind != .Normal { return .Nil }
+                    if dict_find(vm.heap, seen, key) == NO_SLOT {
+                        dict_put(mut vm.heap, seen, key, v)
+                        items.push(v)
+                    }
+                }
+            } else if name.starts_with("compact") {
+                for v in vm.heap.cells[id].items {
+                    if v != .Nil { items.push(v) }
+                }
+            } else {
+                items = vm.heap.cells[id].items.clone()
+                if name.starts_with("reverse") { items.reverse() }
+                else {
+                    let ordered = sorted(mut vm, items, items)
+                    let .Array(oid) = ordered else { return .Nil }
+                    if !mutates { return ordered }
+                    items = vm.heap.cells[oid].items.clone()
+                }
+            }
+            if mutates {
+                if items == vm.heap.cells[id].items && name != "sort!" && name != "reverse!" { return .Nil }
+                vm.heap.cells[id].items = items
+                return recv
+            }
+            array_value(mut vm.heap, items)
+        },
+        "zip" => {
+            let rows: Vec<Value> = []
+            for i in 0..n {
+                let row: Vec<Value> = [vm.heap.cells[id].items[i]]
+                for arg in args {
+                    let .Array(j) = arg else { return problem(mut vm, "TypeError", "expected an Array") }
+                    row.push(item_at(vm.heap.cells[j].items, i))
+                }
+                rows.push(array_value(mut vm.heap, row))
+            }
+            let arr = array_value(mut vm.heap, rows)
+            if block != .Nil {
+                vm.roots.push(arr)
+                let _ = enumerate(mut vm, arr, "each", args, block)
+                return .Nil
+            }
+            arr
+        },
+        "to_h" => {
+            let out = alloc(mut vm.heap, Cell {})
+            for i in 0..n {
+                let pair = vm.heap.cells[id].items[i]
+                let .Array(j) = pair else { return problem(mut vm, "TypeError", "expected key-value pair") }
+                if vm.heap.cells[j].items.len() != 2 { return problem(mut vm, "ArgumentError", "expected two elements") }
+                let key = vm.heap.cells[j].items[0]
+                let val = vm.heap.cells[j].items[1]
+                dict_put(mut vm.heap, out, key, val)
+            }
+            .Hash(out)
+        },
+        _ => no_method(mut vm, recv, name),
+    }
+}

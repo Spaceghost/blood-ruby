@@ -1,0 +1,142 @@
+namespace blood_ruby
+
+priv fn capture_binding(mut vm: Vm) -> Value {
+    let fi = vm.frames.len() - 1
+    let frame = vm.frames[fi]
+    let env = capture_frame(mut vm, fi)
+    let record = Cell {
+        klass: vm.binding_class, extra: env, meta: frame.owner, home: frame.home,
+        items: [.Nil, frame.receiver, .Nil, frame.given, .Nil, .Symbol(frame.called)],
+    }
+    .Object(alloc(mut vm.heap, record))
+}
+
+priv fn binding_locals(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
+    let list: Vec<Value> = []
+    let key = method_text(vm, arg_at(args, 0))
+    let link = vm.heap.cells[id].extra
+    while link is .Env(env) {
+        let fun = vm.heap.cells[env].home
+        if name == "local_variables" {
+            for i in 0..vm.code.functions[fun].locals.len() {
+                let text = vm.code.functions[fun].locals[i].clone()
+                if text.is_empty() || text.starts_with("<") { continue }
+                let sym = Value.Symbol(symbol_id(mut vm, text))
+                if !list.contains(sym) { list.push(sym) }
+            }
+        } else {
+            let slot = register_for(vm.code.functions[fun].locals, key)
+            if slot != NO_SLOT {
+                if name == "local_variable_defined?" { return .True }
+                let f = Frame { fun, receiver: .Nil, outer: link }
+                if name == "local_variable_set" { write_outer(mut vm, f, slot, 1, arg_at(args, 1)) }
+                return read_outer(vm, f, slot, 1)
+            }
+        }
+        link = vm.heap.cells[env].extra
+    }
+    if name == "local_variables" { return array_value(mut vm.heap, list) }
+    if name == "local_variable_defined?" { return .False }
+    if name == "local_variable_set" && !key.is_empty() {
+        let fun = vm.code.functions.len()
+        vm.code.functions.push(Function { locals: [key], nlocals: 1 })
+        let prev = vm.heap.cells[id].extra
+        let value = arg_at(args, 1)
+        let link = alloc(mut vm.heap, Cell { extra: prev, home: fun, items: [value] })
+        vm.heap.cells[id].extra = .Env(link)
+        return value
+    }
+    problem(mut vm, "NameError", "undefined local variable '$key'")
+}
+
+// Compile into the current program so methods and closures created by eval
+// keep valid function and symbol IDs after the evaluated expression returns.
+priv fn compile_eval(mut program: Program, source: str, outer: Builder) -> u64 fails { Syntax } {
+    let nodes = parse(source)?
+    let body = nodes.len() - 1
+    nodes.push(Node { k: .Block, line: 1, a: body, text: "<eval>" })
+    let file = program.file.clone()
+    program.file = "(eval)"
+    let result = compile_scope(mut program, outer, nodes, body + 1) catch {
+        Syntax { line, col, msg } => {
+            program.file = file
+            fail Syntax { line, col, msg }
+        }
+    }
+    program.file = file
+    result
+}
+
+priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value {
+    let .String(text) = source else { return problem(mut vm, "TypeError", "expected Ruby source text") }
+    let outer = Builder {}
+    let env = vm.heap.cells[id].extra
+    let parents: Vec<u64> = []
+    let link = env
+    while link is .Env(index) {
+        parents.push(vm.heap.cells[index].home)
+        link = vm.heap.cells[index].extra
+    }
+    while !parents.is_empty() {
+        let parent = parents.pop() ?? 0
+        let locals = vm.code.functions[parent].locals.clone()
+        if parents.is_empty() { outer.locals = locals }
+        else { outer.parents.push(locals) }
+    }
+    let fun = compile_eval(mut vm.code, vm.heap.cells[text].text, outer) catch {
+        Syntax { line, msg, .. } => { return problem(mut vm, "SyntaxError", "(eval):$line: $msg") }
+    }
+    let opened = Value.Nil
+    if vm.code.functions[fun].nlocals != 0 {
+        opened = .Env(alloc(mut vm.heap, Cell { extra: env, home: fun }))
+        vm.heap.cells[id].extra = opened
+    }
+    let f = Frame {
+        fun, outer: env, env: opened, receiver: vm.heap.cells[id].items[1],
+        given: vm.heap.cells[id].items[3], owner: vm.heap.cells[id].meta, home: vm.heap.cells[id].home,
+        called: if vm.heap.cells[id].items[5] is .Symbol(sym) { sym } else { 0 },
+    }
+    let top = vm.roots.len()
+    vm.roots.push(.Object(id))
+    let result = call_frame(mut vm, f, [])
+    vm.roots.truncate(top)
+    if vm.signal.kind != .Normal && opened is .Env(i) && vm.heap.cells[i].meta == 0 &&
+       vm.heap.cells[i].items.is_empty() { vm.heap.cells[id].extra = env }
+    result
+}
+
+priv fn eval_under(mut vm: Vm, recv: Value, k: u64, source: Value) -> Value {
+    let env = capture_binding(mut vm)
+    let id = cell_id(env)
+    vm.heap.cells[id].items[1] = recv
+    vm.heap.cells[id].meta = k
+    eval_in(mut vm, id, source)
+}
+
+test "evaluated code shares local bindings, methods and a captured block" {
+    let output = eval(r##"
+        x = 4
+        eval("x += 3")
+        b = binding
+        b.eval("y = x * 2")
+        b.local_variable_set(:x, 8)
+        p [x, b.eval("y + x")]
+        def get_binding
+          value = 10
+          binding
+        end
+        obj = get_binding { |x| x * x }
+        GC.start
+        p obj.eval("yield value")
+        class C; end
+        C.class_eval("def foo(z) = z + 1")
+        p C.new.foo(5)
+        begin
+          eval("def (")
+        rescue SyntaxError
+          puts "caught"
+        end
+        "##)?
+    assert output.err == ""
+    assert output.out == "[8, 22]\n100\n6\ncaught\n"
+}

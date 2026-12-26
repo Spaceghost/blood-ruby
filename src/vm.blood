@@ -1,0 +1,408 @@
+namespace blood_ruby
+
+priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value {
+    let owner = vm.frames[vm.frames.len()-1].owner
+    if ins.z == 2 {
+        let cls = singleton_owner(mut vm, parent)
+        if cls == NO_SLOT { return .Nil }
+        let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls }
+        return call_frame(mut vm, frame, [])
+    }
+    let name = qualified(vm, owner, vm.code.names[vm.code.functions[ins.y].name])
+    if (try name.rfind("::")) is .Ok(at_colon) {
+        let outer = name[..at_colon].clone()
+        if !(vm.constants.lookup(outer) is .Some(.Class(_))) {
+            return problem(mut vm, "NameError", "uninitialized constant $outer")
+        }
+    }
+    let parent_id: u64 = if parent is .Class(k) { k } else { 0 }
+    if parent != .Nil && !(parent is .Class(_)) { return problem(mut vm, "TypeError", "superclass must be a Class") }
+    let cls: u64 = 0
+    if vm.constants.lookup(name) is .Some(old) {
+        let .Class(id) = old else { return problem(mut vm, "TypeError", "$name is not a class") }
+        if vm.classes[id].is_module != (ins.z == 1) { return problem(mut vm, "TypeError", "class/module mismatch for $name") }
+        if parent != .Nil && parent_id != vm.classes[id].parent {
+            return problem(mut vm, "TypeError", "superclass mismatch for $name")
+        }
+        cls = id
+    } else {
+        cls = create_class(mut vm, name, parent_id, ins.z != 0)
+    }
+    let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls }
+    let none: Vec<Value> = []
+    call_frame(mut vm, frame, none)
+}
+
+priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) -> Value {
+    let name = vm.code.names[ins.y]
+    if ins.z != 0 && !(recv is .Class(_)) { return problem(mut vm, "TypeError", "expected a class or module") }
+    let owner = if ins.z != 0 && recv is .Class(k) { k } else { frame.owner }
+    if vm.classes[owner].attached != NO_SLOT { owner = vm.classes[owner].attached }
+    if owner != 0 && !name.starts_with("::") {
+        if vm.classes[owner].name == "Math" {
+            if name == "PI" { return .Float(std.f64.PI) }
+            if name == "E" { return .Float(std.f64.E) }
+        }
+        let cls = owner
+        while cls != 0 {
+            let key = qualified(vm, cls, name)
+            if vm.constants.lookup(key) is .Some(v) { return v }
+            cls = vm.classes[cls].parent
+        }
+    }
+    if owner == 0 || ins.z == 0 || name.starts_with("::") {
+        let key = qualified(vm, 0, name)
+        if vm.constants.lookup(key) is .Some(v) { return v }
+    }
+    if vm.code.symbols.lookup("const_missing") is .Some(sym) && lookup_method(vm, owner, sym, true) is .Some(m) {
+        return invoke_method(mut vm, m, .Class(owner), [.Symbol(ins.y)], .Nil)
+    }
+    problem(mut vm, "NameError", "uninitialized constant $name")
+}
+
+priv fn dispatch(mut vm: Vm, fi: u64) -> Step {
+    let f = vm.frames[fi]
+    let base = f.base
+    let pc = f.pc
+    loop {
+        if vm.signal.kind != .Normal {
+            pc = unwind(mut vm, f)
+            if pc == NO_SLOT {
+                if vm.signal.kind != .Jump { return .Leave(.Nil) }
+                pc = vm.signal.target
+                if vm.signal.dest != NO_SLOT { vm.regs[base + vm.signal.dest] = vm.signal.value }
+                vm.signal = Signal {}
+            }
+        }
+        if vm.stress || (vm.heap.free.is_empty() && vm.heap.cells.len() >= vm.heap.limit) { collect(mut vm) }
+        let ins = vm.code.functions[f.fun].code[pc]
+        pc += 1
+        let x = base + ins.x
+        let y = ins.y
+        let z = ins.z
+        vm.line = ins.line
+        match ins.op {
+            .Nil => vm.regs[x] = .Nil,
+            .True => vm.regs[x] = .True,
+            .False => vm.regs[x] = .False,
+            .Int => vm.regs[x] = .Int(y.to_i64()),
+            .Big => vm.regs[x] = large_value(mut vm.heap, vm.code.integers[y].clone()),
+            .Float => vm.regs[x] = .Float(std.f64.from_bits(y)),
+            .Text => vm.regs[x] = string_value(mut vm.heap, vm.code.names[y].clone()),
+            .Symbol => vm.regs[x] = .Symbol(y),
+            .Receiver => vm.regs[x] = f.receiver,
+            .Move => vm.regs[x] = vm.regs[base + y],
+            .Up => vm.regs[x] = read_outer(vm, f, y, z),
+            .SetUp => {
+                let value = vm.regs[x]
+                write_outer(mut vm, f, y, z, value)
+            },
+            .Ivar => vm.regs[x] = get_field(vm, f.receiver, y),
+            .SetIvar => {
+                let value = vm.regs[x]
+                let _ = set_field(mut vm, f.receiver, y, value)
+            },
+            .Global => {
+                vm.regs[x] = read_global(vm, vm.code.names[y], y)
+            },
+            .SetGlobal => {
+                let value = vm.regs[x]
+                vm.globals.insert(y, value)
+                if vm.traces.contains(y) { trace_assignment(mut vm, y, value) }
+            },
+            .Const => {
+                let recv = vm.regs[x]
+                let v = get_constant(mut vm, f, ins, recv)
+                vm.regs[x] = v
+            },
+            .SetConst => {
+                let owner = f.owner
+                if z != 0 {
+                    let .Class(k) = vm.regs[base + z - 1] else {
+                        let _ = problem(mut vm, "TypeError", "expected a class or module")
+                        continue
+                    }
+                    owner = k
+                }
+                let name = qualified(vm, owner, vm.code.names[y])
+                if vm.regs[x] is .Class(id) && vm.classes[id].name.is_empty() { vm.classes[id].name = name.clone() }
+                vm.constants.insert(name, vm.regs[x])
+            },
+            .Array => {
+                let items = vm.regs.slice(x, x + y)
+                vm.regs[x] = array_value(mut vm.heap, items)
+            },
+            .Append | .Extend => {
+                let item = vm.regs[base + y]
+                let id = cell_id(vm.regs[x])
+                if ins.op == .Extend && !(item is .Array(_) | .Nil) && vm.code.symbols.lookup("to_a") is .Some(sym) &&
+                   (find_method(vm, item, sym).is_some() || (item is .Hash(_) | .Range(_))) {
+                    let array = send(mut vm, item, sym, [], .Nil)
+                    if vm.signal.kind != .Normal { continue }
+                    if array is .Array(_) { item = array }
+                    else if array != .Nil { let _ = problem(mut vm, "TypeError", "to_a must return an Array"); continue }
+                }
+                if ins.op == .Extend && item is .Array(j) {
+                    let len = vm.heap.cells[j].items.len()
+                    for i in 0..len {
+                        let value = vm.heap.cells[j].items[i]
+                        vm.heap.cells[id].items.push(value)
+                    }
+                } else if ins.op == .Append || item != .Nil {
+                    vm.heap.cells[id].items.push(item)
+                }
+            },
+            .HashPut => {
+                let id = cell_id(vm.regs[x])
+                dict_put(mut vm.heap, id, vm.regs[base + y], vm.regs[base + z])
+            },
+            .HashMerge => {
+                let source = vm.regs[base + y]
+                if source == .Nil { continue }
+                let .Hash(other) = source else {
+                    let _ = problem(mut vm, "TypeError", "expected a Hash after **")
+                    continue
+                }
+                let id = cell_id(vm.regs[x])
+                let i: u64 = 0
+                while i < vm.heap.cells[other].items.len() {
+                    let key = vm.heap.cells[other].items[i]
+                    let value = vm.heap.cells[other].items[i + 1]
+                    dict_put(mut vm.heap, id, key, value)
+                    i += 2
+                }
+            },
+            .Hash => {
+                let id = alloc(mut vm.heap, Cell { keywords: z != 0 })
+                let i: u64 = 0
+                while i < y {
+                    dict_put(mut vm.heap, id, vm.regs[x + i], vm.regs[x + i + 1])
+                    i += 2
+                }
+                vm.regs[x] = .Hash(id)
+            },
+            .Join => {
+                let text = ""
+                for i in 0..y {
+                    let value = vm.regs[x + i]
+                    text.push(output_text(mut vm, value, false))
+                    if vm.signal.kind != .Normal { break }
+                }
+                vm.regs[x] = string_value(mut vm.heap, text)
+            },
+            .Range => {
+                let items: Vec<Value> = [vm.regs[x], vm.regs[x + 1]]
+                vm.regs[x] = .Range(alloc(mut vm.heap, Cell { items, flag: y != 0 }))
+            },
+            .Destructure | .Rest => {
+                let source = vm.regs[base + y]
+                let len: u64 = if source is .Array(i) { vm.heap.cells[i].items.len() } else { 1 }
+                let pos = if ins.w > 0 && len > ins.w { std.num.max(z, len - ins.w) } else { z }
+                if ins.op == .Rest {
+                    let items: Vec<Value> = []
+                    if len > z + ins.w {
+                        if source is .Array(i) { items = vm.heap.cells[i].items.slice(z, len - ins.w) }
+                        else { items.push(source) }
+                    }
+                    vm.regs[x] = array_value(mut vm.heap, items)
+                } else {
+                    vm.regs[x] = if source is .Array(i) { item_at(vm.heap.cells[i].items, pos) }
+                                else if pos == 0 { source } else { .Nil }
+                }
+            },
+            .Get => {
+                let recv = vm.regs[base + y]
+                let key = vm.regs[base + z]
+                let value = if recv is .Hash(i) {
+                    hash_read(mut vm, i, key)
+                } else if recv is .Object(_) | .Proc(_) | .Class(_) {
+                    send(mut vm, recv, ins.w, [key], .Nil)
+                } else {
+                    index_read(mut vm, recv, key, .Nil)
+                }
+                vm.regs[x] = value
+            },
+            .Set => {
+                let recv = vm.regs[x]
+                let key = vm.regs[base + y]
+                let value = vm.regs[base + z]
+                if recv is .Object(_) {
+                    let _ = send(mut vm, recv, ins.w, [key, value], .Nil)
+                } else {
+                    let _ = index_write(mut vm, recv, key, value)
+                }
+            },
+            .Jump => pc = y,
+            .Transfer => {
+                vm.signal = Signal { kind: .Jump, target: y, dest: z, value: vm.regs[x] }
+            },
+            .If => { if truth(vm.regs[x]) { pc = y } },
+            .Unless => { if !truth(vm.regs[x]) { pc = y } },
+            .IfNil => { if vm.regs[x] == .Nil { pc = y } },
+            .HasArg => { if ins.x < f.argc { pc = y } },
+            .HasKeyword => {
+                if f.keywords is .Hash(id) && dict_find(vm.heap, id, .Symbol(z)) != NO_SLOT { pc = y }
+            },
+            .Neg | .Pos | .Not | .Invert => {
+                let v = vm.regs[x]
+                let value = unary_op(mut vm, ins.op, v)
+                vm.regs[x] = value
+            },
+            .Add | .Sub | .Mul | .Div | .Mod | .Pow | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Cmp |
+            .BitAnd | .BitOr | .Xor | .Shl | .Shr | .CaseEq | .Match | .NotMatch => {
+                let a = vm.regs[base + y]
+                let b = if ins.immediate { Value.Int(z.to_i64()) } else { vm.regs[base + z] }
+                let result = if (ins.op is .Match | .NotMatch) && !(a is .Object(_) && find_method(vm, a, ins.w).is_some()) {
+                    regexp_op(mut vm, ins.op, a, b)
+                } else if a is .Int(i) && b is .Int(j) {
+                    int_op(mut vm, ins.op, i, j)
+                } else if a is .Object(_) && ins.w != 0 && find_method(vm, a, ins.w).is_some() {
+                    send(mut vm, a, ins.w, [b], .Nil)
+                } else {
+                    binary(mut vm, ins.op, a, b)
+                }
+                if vm.signal.kind == .Normal { vm.regs[x] = result }
+            },
+            .Define => {
+                let name = vm.code.functions[y].name
+                if z == 0 {
+                    install_method(mut vm, f.owner, name, Method { owner: f.owner, id: y })
+                } else {
+                    let obj = if z == 1 { f.receiver } else { vm.regs[x] }
+                    define_singleton(mut vm, obj, name, y)
+                }
+                vm.regs[x] = .Symbol(name)
+            },
+            .OpenClass => {
+                let parent = vm.regs[x]
+                let result = open_class(mut vm, ins, parent)
+                vm.regs[x] = result
+                if vm.signal.kind is .OuterBreak | .OuterNext | .OuterRedo {
+                    let flow = vm.signal.kind
+                    if ins.w > 0 {
+                        let target = vm.code.functions[f.fun].class_exits[ins.w - 1]
+                        vm.signal.kind = .Jump
+                        vm.signal.target = if flow == .OuterBreak { target.stop } else if flow == .OuterNext { target.resume } else { target.redo }
+                        vm.signal.dest = if flow == .OuterBreak { target.dest } else { NO_SLOT }
+                    } else if vm.code.functions[f.fun].is_block {
+                        if flow == .OuterRedo {
+                            vm.signal.kind = .Jump
+                            vm.signal.target = 0
+                        } else if flow == .OuterBreak && !f.lambda {
+                            vm.signal.kind = .Break
+                            vm.signal.target = cell_id(f.block)
+                        } else {
+                            vm.signal.kind = .Next
+                            vm.signal.target = f.serial
+                        }
+                    }
+                }
+            },
+            .Proc => {
+                let block = make_proc(mut vm, fi, y)
+                vm.regs[x] = block
+            },
+            .Call => {
+                let recv = if (ins.w & SELF_CALL) != 0 { f.receiver } else { vm.regs[x] }
+                let explicit = (ins.w & EXPLICIT_CALL) != 0
+                let fast_block = (ins.w & PASS_BLOCK) == 0 || (vm.regs[x + z + 1] is .Proc(_) | .Symbol(_) | .Nil)
+                if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && find_method(vm, recv, y) is .Some(m) &&
+                   m.kind == .Ruby && (!explicit || visible(vm, m, f.receiver)) {
+                    let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
+                    let callee = Frame { fun: m.id, owner: m.owner, receiver: recv, given, dest: x }
+                    vm.frames[fi].pc = pc
+                    if push_frame(mut vm, callee, x + 1, z) { return .Enter }
+                } else {
+                    vm.regs[x] = recv
+                    let result = slow_call(mut vm, f, ins, x)
+                    vm.regs[x] = result
+                }
+            },
+            .Return | .Next | .Break | .Redo => {
+                if ins.op == .Return && f.home == f.serial && vm.handlers.is_empty() { return .Leave(vm.regs[x]) }
+                if ins.op != .Return && vm.code.functions[f.fun].is_class {
+                    let kind: Flow = if ins.op == .Break { .OuterBreak } else if ins.op == .Next { .OuterNext } else { .OuterRedo }
+                    vm.signal = Signal { kind, value: vm.regs[x], line: ins.line }
+                    continue
+                }
+                if ins.op == .Return && f.home != f.serial && !return_address(vm, f.home) {
+                    let _ = problem(mut vm, "LocalJumpError", "unexpected return")
+                    continue
+                }
+                let flow: Flow = if ins.op == .Return { .Return }
+                                 else if ins.op == .Next || f.lambda { .Next } else { .Break }
+                let target = if flow == .Return { f.home } else if flow == .Next { f.serial } else { cell_id(f.block) }
+                vm.signal = Signal { kind: flow, value: vm.regs[x], target, line: ins.line }
+            },
+            .Finish => { return .Leave(vm.regs[x]) },
+            .Protect => {
+                vm.handlers.push(Handler { frame: f.serial, start_pc: pc, end_pc: ins.w, rescue_pc: y, ensure_pc: z, previous: vm.exception })
+            },
+            .Rescue => vm.regs[x] = vm.exception,
+            .RescueMatch => {
+                let pattern = vm.regs[base + y]
+                if !(pattern is .Class(_)) {
+                    let _ = problem(mut vm, "TypeError", "class or module required for rescue clause")
+                } else { vm.regs[x] = boolean(case_equal(vm, pattern, vm.regs[base + z])) }
+            },
+            .ClearError => {
+                let i = vm.handlers.len() - 1
+                vm.handlers[i].rescuable = false
+                vm.handlers[i].saved = Signal {}
+            },
+            .Reraise => vm.signal = vm.handlers[vm.handlers.len() - 1].saved,
+            .Ensure => {
+                let i = vm.handlers.len() - 1
+                vm.handlers[i].ensuring = true
+            },
+            .EndEnsure => {
+                vm.signal = vm.handlers[vm.handlers.len() - 1].saved
+                leave_handler(mut vm)
+            },
+        }
+    }
+}
+
+/// Captured Ruby process output, including the status for the command-line runner.
+pub struct Output {
+    out: str
+    err: str
+    status: u8
+}
+
+pub fn execute(move prog: Program, args: Vec<str>) -> Output {
+    let vm = new_vm(prog, args)
+    let main_obj = Value.Object(alloc(mut vm.heap, Cell { flag: true }))
+    let start = Frame { fun: vm.code.entry, receiver: main_obj }
+    if push_frame(mut vm, start, 0, 0) {
+        let _ = run_frames(mut vm, 0)
+    }
+    while !vm.at_exit.is_empty() {
+        let handler = vm.at_exit.pop() ?? Value.Nil
+        let pending = vm.signal
+        let top = vm.roots.len()
+        vm.roots.push(pending.value)
+        vm.roots.push(handler)
+        vm.signal = Signal {}
+        if pending.kind == .Raise { vm.exception = pending.value }
+        let _ = call_block(mut vm, handler, [])
+        if vm.signal.kind == .Normal { vm.signal = pending }
+        vm.roots.truncate(top)
+    }
+    let status: u8 = 0
+    let sig = vm.signal
+    if sig.kind == .Exit {
+        status = int_or(sig.value, 0).to_u8()
+    } else if sig.kind != .Normal {
+        let kind_name = if sig.kind == .Raise { class_name(vm, sig.value) } else { "LocalJumpError" }
+        let message = if sig.kind == .Raise { show_value(vm, sig.value, false) } else { "unexpected control transfer" }
+        vm.errors.push("${vm.code.file}:${sig.line}: $message ($kind_name)\n")
+        status = 1
+    }
+    Output { out: vm.output, err: vm.errors, status }
+}
+
+priv fn eval(source: str) -> Output fails { Syntax } {
+    let program = compile(source, "-e")?
+    execute(program, [])
+}

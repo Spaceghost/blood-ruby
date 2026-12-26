@@ -1,0 +1,127 @@
+namespace blood_ruby
+
+@derive(Copy)
+priv struct Member {
+    name: u64
+    field: u64
+}
+
+priv fn new_struct(mut vm: Vm, args: [Value], block: Value) -> Value {
+    let start: u64 = 0
+    let name = ""
+    if arg_at(args, 0) is .String(i) {
+        let id = vm.heap.cells[i].text
+        if !is_const(id) { return problem(mut vm, "NameError", "invalid struct name") }
+        name = "Struct::$id"
+        start = 1
+    } else if arg_at(args, 0) == .Nil && !args.is_empty() { start = 1 }
+    let end = args.len()
+    let keywords = Value.Nil
+    if end > start && args[end - 1] is .Hash(h) && vm.heap.cells[h].keywords {
+        let sym = symbol_id(mut vm, "keyword_init")
+        let pos = dict_find(vm.heap, h, .Symbol(sym))
+        if pos != NO_SLOT { keywords = vm.heap.cells[h].items[pos + 1] }
+        end -= 1
+    }
+    let members: Vec<Member> = []
+    let names: Vec<Value> = []
+    for i in start..end {
+        let text = method_text(vm, args[i])
+        if text.is_empty() { return problem(mut vm, "TypeError", "expected a member name") }
+        let key = symbol_id(mut vm, text)
+        if names.contains(.Symbol(key)) { return problem(mut vm, "ArgumentError", "duplicate member: $text") }
+        let field = symbol_id(mut vm, "@$text")
+        members.push(Member { name: key, field })
+        names.push(.Symbol(key))
+    }
+    let cls = vm.classes.len()
+    if !name.is_empty() { vm.constants.insert(name.clone(), .Class(cls)) }
+    vm.classes.push(Klass { name, parent: vm.struct_class, members, keyword_init: keywords })
+    let _ = define_attributes(mut vm, cls, "attr_accessor", names)
+    if block != .Nil { let _ = eval_block(mut vm, .Class(cls), cls, block, [.Class(cls)]) }
+    .Class(cls)
+}
+
+priv fn member_index(vm: Vm, k: u64, key: Value) -> u64 {
+    let size = vm.classes[k].members.len()
+    if key is .Int(i) { return offset(size, i) }
+    let name = method_text(vm, key)
+    for i in 0..size {
+        if vm.code.names[vm.classes[k].members[i].name] == name { return i }
+    }
+    NO_SLOT
+}
+
+priv fn struct_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
+    let size = vm.classes[k].members.len()
+    let obj = Value.Object(alloc(mut vm.heap, Cell { klass: k }))
+    let keywords = vm.classes[k].keyword_init
+    if args.len() == 1 && args[0] is .Hash(id) &&
+       (keywords == .True || (keywords == .Nil && vm.heap.cells[id].keywords)) {
+        let i: u64 = 0
+        while i < vm.heap.cells[id].items.len() {
+            let index = member_index(vm, k, vm.heap.cells[id].items[i])
+            if index >= size { return problem(mut vm, "ArgumentError", "unknown struct member") }
+            let field = vm.classes[k].members[index].field
+            let value = vm.heap.cells[id].items[i + 1]
+            let _ = set_field(mut vm, obj, field, value)
+            i += 2
+        }
+    } else {
+        if args.len() > size || (keywords == .True && !args.is_empty()) {
+            return problem(mut vm, "ArgumentError", "invalid struct arguments")
+        }
+        for i in 0..args.len() {
+            let field = vm.classes[k].members[i].field
+            let _ = set_field(mut vm, obj, field, args[i])
+        }
+    }
+    obj
+}
+
+priv fn struct_method(mut vm: Vm, obj: Value, k: u64, name: str, args: [Value], block: Value) -> Value {
+    let n = vm.classes[k].members.len()
+    if name == "length" || name == "size" { return .Int(n.to_i64()) }
+    if name == "[]" || name == "[]=" {
+        let index = member_index(vm, k, arg_at(args, 0))
+        if index >= n { return problem(mut vm, "IndexError", "invalid struct member") }
+        let field = vm.classes[k].members[index].field
+        if name == "[]=" { return set_field(mut vm, obj, field, arg_at(args, 1)) }
+        return get_field(vm, obj, field)
+    }
+    let values: Vec<Value> = []
+    for member in vm.classes[k].members {
+        if name == "members" { values.push(.Symbol(member.name)) }
+        else { values.push(get_field(vm, obj, member.field)) }
+    }
+    if name == "to_h" {
+        let id = alloc(mut vm.heap, Cell {})
+        for i in 0..n {
+            let key = vm.classes[k].members[i].name
+            dict_put(mut vm.heap, id, .Symbol(key), values[i])
+        }
+        return .Hash(id)
+    }
+    let list = array_value(mut vm.heap, values)
+    if name == "each" {
+        if block == .Nil { return enumerator(mut vm, obj, name, args) }
+        vm.roots.push(list)
+        let _ = enumerate(mut vm, list, "each", [], block)
+        return obj
+    }
+    list
+}
+
+test "Struct builds independent record types with named and indexed access" {
+    let output = eval("""
+        Point = Struct.new(:x, :y, keyword_init: true) do
+          def sum = x + y
+        end
+        a = Point.new(y: 4, x: 2)
+        b = Point.new(x: 9)
+        a[:x] = 3
+        p [a.sum, a[-1], a.to_h, b.to_a, Point.members]
+        """)?
+    assert output.err == ""
+    assert output.out == "[7, 4, {x: 3, y: 4}, [9, nil], [:x, :y]]\n"
+}

@@ -1,0 +1,341 @@
+namespace blood_ruby
+
+@derive(Copy, Eq)
+priv enum Source { Array, Hash, Integers, Strings, Forever }
+
+@derive(Copy)
+priv struct Iteration {
+    source: Source
+    id: u64 = 0
+    count: u64
+    first: i64 = 0
+    step: i64 = 1
+}
+
+// Use an unsigned distance so crossing zero cannot overflow signed arithmetic.
+priv fn integer_iter(first: i64, last: i64, step: i64, exclusive: bool) -> Iteration {
+    let it = Iteration { source: .Integers, first, count: 0, step }
+    if (step > 0 && first > last) || (step < 0 && first < last) || step == 0 { return it }
+    let distance = if step > 0 {
+        last.to_u64().wrapping_sub(first.to_u64())
+    } else {
+        first.to_u64().wrapping_sub(last.to_u64())
+    }
+    let stride = if step < 0 { 0u64.wrapping_sub(step.to_u64()) } else { step.to_u64() }
+    it.count = distance / stride
+    if (!exclusive || distance % stride != 0) && it.count < std.u64.MAX { it.count += 1 }
+    it
+}
+
+priv fn iteration(vm: Vm, recv: Value, name: str, args: [Value]) -> Option<Iteration> {
+    if name == "loop" { return .Some(Iteration { source: .Forever, count: std.u64.MAX }) }
+    if recv is .Int(n) {
+        if name == "times" { return .Some(integer_iter(0, n, 1, true)) }
+        if arg_at(args, 0) is .Int(last) {
+            let step: i64 = if name == "downto" { -1 } else { int_or(arg_at(args, 1), 1) }
+            return .Some(integer_iter(n, last, step, false))
+        }
+    }
+    if recv is .Array(i) { return .Some(Iteration { source: .Array, id: i, count: vm.heap.cells[i].items.len() }) }
+    if recv is .Hash(i) { return .Some(Iteration { source: .Hash, id: i, count: vm.heap.cells[i].items.len() / 2 }) }
+    if recv is .Range(i) && vm.heap.cells[i].items[0] is .String(a) && vm.heap.cells[i].items[1] is .String(b) {
+        let ascending = vm.heap.cells[a].text <= vm.heap.cells[b].text
+        let step: i64 = if name == "step" { int_or(arg_at(args, 0), 1) } else { 1 }
+        return .Some(Iteration { source: .Strings, id: i, count: if ascending { std.u64.MAX } else { 0 }, step })
+    }
+    if recv is .Range(i) && vm.heap.cells[i].items[0] is .Int(a) && vm.heap.cells[i].items[1] is .Int(b) {
+        let step: i64 = if name == "step" { int_or(arg_at(args, 0), 1) } else { 1 }
+        return .Some(integer_iter(a, b, step, vm.heap.cells[i].flag))
+    }
+    .None
+}
+
+priv fn iter_item(mut vm: Vm, it: Iteration, i: u64, name: str) -> Value {
+    match it.source {
+        .Array => item_at(vm.heap.cells[it.id].items, i),
+        .Hash => {
+            let k = item_at(vm.heap.cells[it.id].items, i * 2)
+            let v = item_at(vm.heap.cells[it.id].items, i * 2 + 1)
+            if name == "each_key" { return k }
+            if name == "each_value" { return v }
+            array_value(mut vm.heap, [k, v])
+        },
+        .Integers => .Int(it.first.wrapping_add(it.step.wrapping_mul(i.to_i64()))),
+        .Strings | .Forever => .Nil,
+    }
+}
+
+priv fn enumerable_name(name: str) -> bool {
+    match name {
+        "each" | "reverse_each" | "each_pair" | "each_with_index" | "each_with_object" |
+        "each_key" | "each_value" | "map" | "map!" | "collect" | "collect!" | "flat_map" |
+        "filter_map" | "select" | "filter" | "reject" | "find" | "detect" | "find_index" |
+        "any?" | "all?" | "none?" | "one?" | "count" | "reduce" | "inject" | "sum" |
+        "min" | "max" | "min_by" | "max_by" | "sort_by" | "group_by" | "partition" |
+        "take_while" | "drop_while" | "tally" | "to_a" | "entries" => true,
+        _ => false,
+    }
+}
+
+priv fn reduce_pair(mut vm: Vm, sym: u64, a: Value, b: Value) -> Value {
+    let name = vm.code.names[sym].clone()
+    let n = Node { k: .Binary, line: vm.line }
+    let op = binary_op(name, n) catch {
+        Syntax { .. } => { return send(mut vm, a, sym, [b], .Nil) },
+    }
+    binary(mut vm, op, a, b)
+}
+
+priv fn sorted(mut vm: Vm, items: Vec<Value>, keys: Vec<Value>) -> Value {
+    let indices: Vec<u64> = []
+    for i in 0..items.len() { indices.push(i) }
+    let bad = false
+    indices.sort_by { i, j =>
+        let cmp = compare_values(vm.heap, keys[i], keys[j], 0)
+        if cmp == 2 { bad = true }
+        if cmp < 0 { Ordering.Less } else if cmp > 0 { Ordering.Greater } else { i.cmp(j) }
+    }
+    if bad { return problem(mut vm, "ArgumentError", "values cannot be compared") }
+    let out: Vec<Value> = []
+    for i in indices { out.push(items[i]) }
+    array_value(mut vm.heap, out)
+}
+
+priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value {
+    let .Some(it) = iteration(vm, recv, name, args) else { return no_method(mut vm, recv, name) }
+    if it.step == 0 { return problem(mut vm, "ArgumentError", "step can't be 0") }
+    let first = arg_at(args, 0)
+    let reducing = name == "inject" || name == "reduce"
+    let grouping = name == "group_by" || name == "tally"
+    let transform = name == "map" || name == "collect" || name == "map!" || name == "collect!"
+    let mutate = name == "map!" || name == "collect!"
+    let selecting = name == "select" || name == "filter" || name == "reject"
+    let by_key = name == "min_by" || name == "max_by"
+    let compare = by_key || name == "min" || name == "max"
+    let was_hash = it.source == .Hash
+    let dict_result = grouping || (was_hash && selecting)
+    let output_array = transform || selecting || name == "flat_map" || name == "filter_map" ||
+        name == "take_while" || name == "drop_while" || name == "entries" || name == "to_a" ||
+        name == "partition" || name == "sort_by"
+    let count_arg = args.len() > 0
+    let has_block = block != .Nil
+    let symbol_reduce = reducing && !has_block && args.len() > 0
+    let reducer = if symbol_reduce { args[args.len() - 1] } else { Value.Nil }
+    let has_base = if symbol_reduce { args.len() > 1 } else { count_arg }
+    if symbol_reduce && !(reducer is .Symbol(_)) { return problem(mut vm, "TypeError", "expected a Symbol") }
+    if mutate && (it.source != .Array || vm.heap.cells[it.id].frozen) {
+        return problem(mut vm, "FrozenError", "can't map! this value")
+    }
+    if !has_block && (transform || selecting || name == "flat_map" || name == "filter_map" ||
+           name == "sort_by" || name == "partition" || by_key || name == "group_by" ||
+           name == "find" || name == "take_while" || name == "drop_while" || name == "loop") {
+        return enumerator(mut vm, recv, name, args)
+    }
+    if !has_block && name == "count" && !count_arg && it.count <= std.i64.MAX.to_u64() {
+        return .Int(it.count.to_i64())
+    }
+    if !has_block && (name == "times" || name == "upto" || name == "downto" || name == "step" || name == "each" ||
+        name == "each_with_index" || name == "each_with_object" || name == "each_key" || name == "each_value" || name == "reverse_each") {
+        return enumerator(mut vm, recv, name, args)
+    }
+    let out = if dict_result { Value.Hash(alloc(mut vm.heap, Cell {})) }
+        else if output_array { array_value(mut vm.heap, []) } else { Value.Nil }
+    let other = if name == "partition" { array_value(mut vm.heap, []) } else { Value.Nil }
+    vm.roots.push(out)
+    vm.roots.push(other)
+    let keys: Vec<Value> = []
+    let acc = if has_base { first } else if name == "sum" { Value.Int(0) } else { Value.Nil }
+    let best = Value.Nil
+    let count: i64 = 0
+    let dropping = name == "drop_while"
+    let root = vm.roots.len()
+    vm.roots.push(acc)
+    vm.roots.push(best)
+    vm.roots.push(.Nil)
+    let next_text = ""
+    let last_text = ""
+    let finished = false
+    if it.source == .Strings {
+        if it.step < 0 { return problem(mut vm, "ArgumentError", "negative string step") }
+        next_text = method_text(vm, vm.heap.cells[it.id].items[0])
+        last_text = method_text(vm, vm.heap.cells[it.id].items[1])
+    }
+    let i: u64 = 0
+    while i < it.count {
+        let pos = if name == "reverse_each" { it.count - i - 1 } else { i }
+        let item = iter_item(mut vm, it, pos, name)
+        if it.source == .Strings {
+            if finished || next_text.len() > last_text.len() || (next_text == last_text && vm.heap.cells[it.id].flag) { break }
+            item = string_value(mut vm.heap, next_text.clone())
+            for _ in 0..it.step.to_u64() {
+                if next_text.is_empty() || next_text == last_text || next_text.len() > last_text.len() { finished = true; break }
+                next_text = string_successor(next_text)
+            }
+        }
+        vm.roots[root + 2] = item
+        if reducing {
+            if i == 0 && !has_base {
+                acc = item
+            } else if reducer is .Symbol(sym) {
+                acc = reduce_pair(mut vm, sym, acc, item)
+            } else {
+                acc = call_block(mut vm, block, [acc, item])
+            }
+            if vm.signal.kind != .Normal { return .Nil }
+            vm.roots[root] = acc
+            i += 1
+            continue
+        }
+        let result = item
+        if has_block && !(name == "drop_while" && !dropping) {
+            if name == "each_with_index" {
+                result = call_block(mut vm, block, [item, .Int(i.to_i64())])
+            } else if name == "each_with_object" {
+                result = call_block(mut vm, block, [item, first])
+            } else if it.source == .Forever {
+                let none: Vec<Value> = []
+                result = call_block(mut vm, block, none)
+            } else if compare && !by_key {
+                if i != 0 { result = call_block(mut vm, block, [item, acc]) }
+            } else {
+                result = call_block(mut vm, block, [item])
+            }
+        } else if count_arg && (name == "count" || name == "find_index") {
+            result = boolean(value_equal(vm.heap, first, item, 0))
+        } else if count_arg && (name == "any?" || name == "all?" || name == "none?" || name == "one?") {
+            result = boolean(case_equal(vm, first, item))
+        }
+        if vm.signal.kind != .Normal { return .Nil }
+        let yes = truth(result)
+        if transform {
+            if mutate {
+                if i < vm.heap.cells[it.id].items.len() { vm.heap.cells[it.id].items[i] = result }
+            } else { vm.heap.cells[cell_id(out)].items.push(result) }
+        } else if selecting {
+            if yes != (name == "reject") {
+                if was_hash {
+                    let pair = cell_id(item)
+                    let key = vm.heap.cells[pair].items[0]
+                    let val = vm.heap.cells[pair].items[1]
+                    dict_put(mut vm.heap, cell_id(out), key, val)
+                } else { vm.heap.cells[cell_id(out)].items.push(item) }
+            }
+        } else if compare {
+            let cmp = if i == 0 { 0i64 } else if has_block && !by_key { int_or(result, 2) }
+                else { compare_values(vm.heap, result, best, 0) }
+            if cmp == 2 && (!has_block || by_key) { return problem(mut vm, "ArgumentError", "values cannot be compared") }
+            let smaller = name == "min" || name == "min_by"
+            if i == 0 || (smaller && cmp < 0) || (!smaller && cmp > 0) {
+                acc = item
+                best = result
+                vm.roots[root] = acc
+                vm.roots[root + 1] = best
+            }
+        } else {
+            match name {
+                "sum" => {
+                    acc = binary(mut vm, .Add, acc, result)
+                    if vm.signal.kind != .Normal { return .Nil }
+                    vm.roots[root] = acc
+                },
+                "any?" => { if yes { return .True } },
+                "all?" => { if !yes { return .False } },
+                "none?" => { if yes { return .False } },
+                "count" | "one?" => { if yes { count += 1 } },
+                "find" | "detect" => { if yes { return item } },
+                "find_index" => { if yes { return .Int(i.to_i64()) } },
+                "flat_map" => {
+                    if result is .Array(id) {
+                        let len = vm.heap.cells[id].items.len()
+                        for j in 0..len {
+                            let value = vm.heap.cells[id].items[j]
+                            vm.heap.cells[cell_id(out)].items.push(value)
+                        }
+                    } else { vm.heap.cells[cell_id(out)].items.push(result) }
+                },
+                "filter_map" => { if yes { vm.heap.cells[cell_id(out)].items.push(result) } },
+                "partition" => {
+                    let dest = if yes { out } else { other }
+                    vm.heap.cells[cell_id(dest)].items.push(item)
+                },
+                "take_while" => {
+                    if !yes { break }
+                    vm.heap.cells[cell_id(out)].items.push(item)
+                },
+                "drop_while" => {
+                    if !yes { dropping = false }
+                    if !dropping { vm.heap.cells[cell_id(out)].items.push(item) }
+                },
+                "group_by" => {
+                    let id = cell_id(out)
+                    let pos_key = dict_find(vm.heap, id, result)
+                    if pos_key == NO_SLOT {
+                        let values = array_value(mut vm.heap, [item])
+                        dict_put(mut vm.heap, id, result, values)
+                    } else {
+                        let values = vm.heap.cells[id].items[pos_key + 1]
+                        vm.heap.cells[cell_id(values)].items.push(item)
+                    }
+                },
+                "tally" => {
+                    let id = cell_id(out)
+                    let entry = dict_find(vm.heap, id, item)
+                    let old = if entry == NO_SLOT { 0i64 } else { int_or(vm.heap.cells[id].items[entry + 1], 0) }
+                    dict_put(mut vm.heap, id, item, .Int(old + 1))
+                },
+                "sort_by" => {
+                    keys.push(result)
+                    vm.roots.push(result)
+                    vm.heap.cells[cell_id(out)].items.push(item)
+                },
+                "to_a" | "entries" => vm.heap.cells[cell_id(out)].items.push(item),
+                _ => (),
+            }
+        }
+        i += 1
+    }
+    if reducing || compare || name == "sum" { return acc }
+    if name == "partition" { return array_value(mut vm.heap, [out, other]) }
+    if name == "sort_by" {
+        let items = vm.heap.cells[cell_id(out)].items.clone()
+        return sorted(mut vm, items, keys)
+    }
+    if out != .Nil && !mutate { return out }
+    match name {
+        "all?" | "none?" => .True,
+        "any?" => .False,
+        "one?" => boolean(count == 1),
+        "find" | "find_index" | "detect" => .Nil,
+        "count" => .Int(count),
+        "each_with_object" => first,
+        _ => recv,
+    }
+}
+test "nested block capture, reduction, short circuit and nonlocal exits" {
+    let r = eval("""
+        total = 0
+        4.times do |n|
+          next if n == 2
+          total += n
+        end
+        p total
+        p (1..6).select { |x| x % 2 == 0 }.map { |x| x*x }.reduce(0) { |a, b| a + b }
+        p [1, 2, 3].map { |x| break 10 if x == 2; x }
+        p [1, 2, 3].any? { |x| x > 2 }
+        p [3, 1, 2].sort_by { |x| -x }
+        p [1, 2, 3].reduce(:+)
+        """)?
+    assert r.err == ""
+    assert r.out == "4\n56\n10\ntrue\n[3, 2, 1]\n6\n"
+}
+
+test "iteration over ranges and hashes" {
+    let r = eval("""
+        h = {a: 1, b: 2}
+        p h.map { |k, v| "#{k}=#{v}" }
+        p (2...6).to_a
+        p [1, 2, 3, 4].group_by { |x| x % 2 }
+        """)?
+    assert r.err == ""
+    assert r.out == "[\"a=1\", \"b=2\"]\n[2, 3, 4, 5]\n{1 => [1, 3], 0 => [2, 4]}\n"
+}

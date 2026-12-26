@@ -1,0 +1,161 @@
+namespace blood_ruby
+
+priv fn check_ruby(code: str, expected: str) fails { Syntax } {
+    let r = eval(code)?
+    assert r.err == ""
+    assert r.status == 0
+    assert r.out == expected
+}
+
+test "method lookup, modules, singleton methods, super and accessors" {
+    check_ruby("""
+        module Named
+          def label
+            "pet: #{@name}"
+          end
+        end
+        class Pet
+          include Named
+          attr_accessor :name
+          def initialize(name)
+            @name = name
+          end
+          def speak
+            label
+          end
+        end
+        class Cat < Pet
+          def self.build
+            new("Puff")
+          end
+          def speak
+            super + " says meow"
+          end
+        end
+        cat = Cat.build
+        puts cat.name, cat.speak
+        cat.name = "Moss"
+        puts cat.speak
+        """, "Puff\npet: Puff says meow\npet: Moss says meow\n")?
+}
+
+test "word counter exercises hash defaults, string keys and ordering" {
+    check_ruby("""
+        counts = Hash.new(0)
+        "Red blue red green blue red".downcase.split.each do |word|
+          counts[word] += 1
+        end
+        puts counts.keys.sort.map { |k| "#{k}: #{counts[k]}" }.join(", ")
+        p counts.values.sum
+        """, "blue: 2, green: 1, red: 3\n6\n")?
+}
+
+test "closure shares a closed local after the declaring method returns" {
+    check_ruby("""
+        def counter(n)
+          ->(by) { n += by }
+        end
+        add = counter(10)
+        p add.call(2), add.call(5)
+        """, "12\n17\n")?
+}
+
+test "numeric and string conversions" {
+    check_ruby("""
+        p "  -17px".to_i, 255.to_s(16), 9.gcd(12), -8.div(3)
+        p "xyz".upcase.reverse, "a b".split, "hi!".chars.join("-")
+        p (Math.sqrt(2) * 100).round
+        """, "-17\n\"ff\"\n3\n-2\n\"ZYX\"\n[\"a\", \"b\"]\n\"h-i-!\"\n141\n")?
+}
+
+test "hash default block, nested array mutation, splats and optional args" {
+    check_ruby("""
+        h = Hash.new { |a, key| a[key] = [] }
+        h[:a] << 1
+        h[:b] << 2
+        h[:a] << 3
+        p h
+        def pack(tag = "ok", *values)
+          tag + ": " + values.join("/")
+        end
+        puts pack("x", *h[:a])
+        """, "{a: [1, 3], b: [2]}\nx: 1/3\n")?
+}
+
+test "loops, break results, conditional assignment and case" {
+    check_ruby("""
+        i = 0
+        answer = while true
+          i += 1
+          next if i % 2 == 0
+          break i if i > 7
+        end
+        a = [nil]
+        a[0] ||= answer
+        a[0] &&= 2 * a[0]
+        case a[0]
+        when 1, 2 then puts "small"
+        when 10..19 then puts "teen"
+        else puts "other"
+        end
+        """, "teen\n")?
+}
+
+test "aliased collections and escaped closures survive collection" {
+    check_ruby("""
+        def make
+          data = ["kept"]
+          -> { data[0] }
+        end
+        f = make
+        old = [f]
+        6000.times { |i| [i, "temporary #{i}"] }
+        GC.start
+        puts old[0].call
+        """, "kept\n")?
+}
+
+test "a subscript receiver and index are evaluated once per assignment" {
+    check_ruby("""
+        class Box
+          attr_reader :calls
+          def initialize
+            @calls = 0
+          end
+          def index
+            @calls += 1
+            0
+          end
+        end
+        box = Box.new
+        a = [1]
+        a[box.index] += 3
+        p [a, box.calls]
+        """, "[[4], 1]\n")?
+}
+test "implicit parameters and splatted element writer preserve Ruby values" {
+    check_ruby("""
+        p [[1, 2], [3, 4]].map { _1 + _2 }
+        p [2, 4].map { it * 2 }
+        class Grid
+          def []=(*args)
+            p args
+            :ignored
+          end
+        end
+        g = Grid.new
+        v = g[1, *[2, 3]] = 4
+        p v
+        """, "[3, 7]\n[4, 8]\n[1, 2, 3, 4]\n4\n")?
+}
+test "ObjectSpace visits a snapshot even if Ruby code invokes the collector" {
+    check_ruby("""
+        class Leaf
+          attr_accessor :value
+        end
+        live = Array.new(3) { |i| leaf = Leaf.new; leaf.value = i; leaf }
+        ids = []
+        total = ObjectSpace.each_object(Leaf) { |o| GC.start; ids << o.value }
+        p [total, ids.sort, live.size]
+        """, "[3, [0, 1, 2], 3]\n")?
+}

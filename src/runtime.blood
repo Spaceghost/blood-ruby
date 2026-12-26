@@ -1,0 +1,338 @@
+namespace blood_ruby
+
+@derive(Copy, Eq)
+priv enum MethodKind { Ruby, Reader, Writer, Closure }
+
+@derive(Copy, Eq)
+priv enum Visibility { Public, Private, Protected, ModuleFunction }
+
+@derive(Copy)
+priv struct Method {
+    owner: u64
+    id: u64
+    kind: MethodKind = .Ruby
+    visibility: Visibility = .Public
+    closure: Value = .Nil
+    called: u64 = 0
+}
+
+priv struct Klass {
+    name: str
+    parent: u64
+    is_module: bool = false
+    methods: Map<u64, Method> = Map.new()
+    eigen: u64 = NO_SLOT
+    attached: u64 = NO_SLOT
+    mixins: Vec<u64> = []
+    fields: Cell = Cell {}
+    members: Vec<Member> = []
+    keyword_init: Value = .Nil
+}
+
+@derive(Copy, Eq)
+priv enum Flow { Normal, Return, Break, Next, Raise, Exit, Throw, Jump, OuterBreak, OuterNext, OuterRedo }
+
+@derive(Copy)
+priv struct Signal {
+    kind: Flow = .Normal
+    value: Value = .Nil
+    target: u64 = 0
+    dest: u64 = NO_SLOT
+    line: u64 = 0
+}
+
+@derive(Copy)
+priv struct Handler {
+    frame: u64
+    start_pc: u64
+    end_pc: u64
+    rescue_pc: u64
+    ensure_pc: u64
+    rescuable: bool = true
+    ensuring: bool = false
+    saved: Signal = Signal {}
+    previous: Value = .Nil
+}
+
+@derive(Copy)
+priv struct Frame {
+    fun: u64
+    receiver: Value
+    owner: u64 = 0
+    given: Value = .Nil
+    outer: Value = .Nil
+    env: Value = .Nil
+    home: u64 = 0
+    serial: u64 = 0
+    pc: u64 = 0
+    base: u64 = 0
+    argc: u64 = 0
+    keywords: Value = .Nil
+    dest: u64 = 0
+    block: Value = .Nil
+    lambda: bool = false
+    called: u64 = 0
+    visibility: Visibility = .Public
+    saved_match: Value = .Nil
+    block_given: bool = false
+}
+
+priv struct Vm {
+    heap: Heap = Heap {}
+    regexp_class: u64 = 0
+    match_class: u64 = 0
+    enum_class: u64 = 0
+    enumerable: u64 = 0
+    method_class: u64 = 0
+    binding_class: u64 = 0
+    struct_class: u64 = 0
+    io_class: u64 = 0
+    stdout_id: u64 = 0
+    stderr_id: u64 = 0
+    traces: Map<u64, Value> = Map.new()
+    tracing: Vec<u64> = []
+    stress: bool = false
+    at_exit: Vec<Value> = []
+    matchers: Vec<regex.Matcher> = []
+    patterns: Map<str, u64> = Map.new()
+    last_match: Value = .Nil
+    code: Program
+    classes: Vec<Klass> = []
+    constants: Map<str, Value> = Map.new()
+    globals: Map<u64, Value> = Map.new()
+    regs: Vec<Value> = []
+    frames: Vec<Frame> = []
+    roots: Vec<Value> = []
+    catches: Vec<Value> = []
+    handlers: Vec<Handler> = []
+    signal: Signal = Signal {}
+    exception: Value = .Nil
+    serial: u64 = 0
+    line: u64 = 1
+    nested: u64 = 0
+    output: str = ""
+    errors: str = ""
+}
+
+priv fn symbol_id(mut vm: Vm, name: str) -> u64 {
+    intern(mut vm.code, name)
+}
+
+priv fn create_class(mut vm: Vm, name: str, parent: u64, is_module: bool) -> u64 {
+    let id = vm.classes.len()
+    vm.classes.push(Klass { name: name.clone(), parent, is_module })
+    vm.constants.insert(name.clone(), .Class(id))
+    id
+}
+
+priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
+    let vm = Vm { code: prog }
+    // Keep the order synchronized with class_of below.
+    let core: Vec<str> = [
+        "Object", "Class", "NilClass", "TrueClass", "FalseClass", "Integer", "Float",
+        "Symbol", "String", "Array", "Hash", "Range", "Proc", "Numeric", "Module",
+    ]
+    for name in core { let _ = create_class(mut vm, name, 0, false) }
+    vm.classes[5].parent = 13
+    vm.classes[6].parent = 13
+    vm.classes[1].parent = 14
+    let exc = create_class(mut vm, "Exception", 0, false)
+    let std_error = create_class(mut vm, "StandardError", exc, false)
+    let errors: Vec<str> = [
+        "RuntimeError", "ArgumentError", "TypeError", "ZeroDivisionError", "RangeError",
+        "NameError", "IndexError", "LocalJumpError", "FrozenError", "NoMethodError", "KeyError",
+    ]
+    for name in errors { let _ = create_class(mut vm, name, std_error, false) }
+    vm.classes[std_error + 10].parent = std_error + 6
+    vm.classes[std_error + 11].parent = std_error + 7
+    let _ = create_class(mut vm, "SystemStackError", exc, false)
+    let _ = create_class(mut vm, "Math", 0, true)
+    let _ = create_class(mut vm, "Kernel", 0, true)
+    let _ = create_class(mut vm, "GC", 0, true)
+    let enumerable = create_class(mut vm, "Enumerable", 0, true)
+    vm.enumerable = enumerable
+    vm.enum_class = create_class(mut vm, "Enumerator", 0, false)
+    vm.classes[vm.enum_class].mixins.push(enumerable)
+    vm.method_class = create_class(mut vm, "Method", 0, false)
+    vm.struct_class = create_class(mut vm, "Struct", 0, false)
+    vm.binding_class = create_class(mut vm, "Binding", 0, false)
+    let script_error = create_class(mut vm, "ScriptError", exc, false)
+    let _ = create_class(mut vm, "SyntaxError", script_error, false)
+    vm.classes[9].mixins.push(enumerable)
+    vm.classes[10].mixins.push(enumerable)
+    vm.classes[11].mixins.push(enumerable)
+    let _ = create_class(mut vm, "UncaughtThrowError", std_error + 2, false)
+    vm.regexp_class = create_class(mut vm, "Regexp", 0, false)
+    vm.match_class = create_class(mut vm, "MatchData", 0, false)
+    let _ = create_class(mut vm, "RegexpError", std_error, false)
+    vm.constants.insert("Regexp::IGNORECASE", .Int(1))
+    vm.constants.insert("Regexp::EXTENDED", .Int(2))
+    vm.constants.insert("Regexp::MULTILINE", .Int(4))
+    let _ = create_class(mut vm, "ObjectSpace", 0, true)
+    vm.io_class = create_class(mut vm, "IO", 0, false)
+    vm.stdout_id = symbol_id(mut vm, "$$stdout")
+    vm.stderr_id = symbol_id(mut vm, "$$stderr")
+    let stdout = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class }))
+    let stderr = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class, flag: true }))
+    vm.constants.insert("STDOUT", stdout)
+    vm.constants.insert("STDERR", stderr)
+    vm.globals.insert(vm.stdout_id, stdout)
+    vm.globals.insert(vm.stderr_id, stderr)
+    let argv: Vec<Value> = []
+    for arg in args { argv.push(string_value(mut vm.heap, arg.clone())) }
+    let vector = array_value(mut vm.heap, argv)
+    vm.constants.insert("ARGV", vector)
+    let engine = string_value(mut vm.heap, "blood-ruby")
+    vm.constants.insert("RUBY_ENGINE", engine)
+    let file = string_value(mut vm.heap, vm.code.file.clone())
+    let zero = symbol_id(mut vm, "$0")
+    vm.globals.insert(zero, file)
+    vm
+}
+
+priv fn class_of(vm: Vm, v: Value) -> u64 {
+    match v {
+        .Nil => 2, .True => 3, .False => 4, .Int(_) | .Big(_) => 5, .Float(_) => 6,
+        .Symbol(_) => 7, .String(_) => 8, .Array(_) => 9, .Hash(_) => 10,
+        .Range(_) => 11, .Proc(_) => 12, .Class(k) => if vm.classes[k].is_module { 14 } else { 1 },
+        .Object(i) => vm.heap.cells[i].klass, .Env(_) => 0,
+    }
+}
+
+priv fn class_name(vm: Vm, v: Value) -> str { vm.classes[class_of(vm, v)].name.clone() }
+
+priv fn inherits(vm: Vm, child: u64, ancestor: u64) -> bool {
+    let k = child
+    loop {
+        if k == ancestor || vm.classes[k].mixins.contains(ancestor) { return true }
+        if k == 0 { return false }
+        k = vm.classes[k].parent
+    }
+}
+
+priv fn lookup_method(vm: Vm, class_id: u64, name: u64, singleton: bool) -> Option<Method> {
+    let k = class_id
+    loop {
+        if singleton {
+            if vm.classes[k].eigen != NO_SLOT {
+                return lookup_method(vm, vm.classes[k].eigen, name, false)
+            }
+        } else {
+            if vm.classes[k].methods.lookup(name) is .Some(m) { return if m.id == NO_SLOT { .None } else { .Some(m) } }
+            let count = vm.classes[k].mixins.len()
+            for i in 0..count {
+                let mixin = vm.classes[k].mixins[count - i - 1]
+                if vm.classes[mixin].methods.lookup(name) is .Some(m) { return if m.id == NO_SLOT { .None } else { .Some(m) } }
+            }
+        }
+        if k == 0 { return .None }
+        k = vm.classes[k].parent
+    }
+}
+
+priv fn find_method(vm: Vm, recv: Value, name: u64) -> Option<Method> {
+    let obj = cell_id(recv)
+    if obj != NO_SLOT && vm.heap.cells[obj].singleton != NO_SLOT {
+        return lookup_method(vm, vm.heap.cells[obj].singleton, name, false)
+    }
+    if recv is .Class(k) {
+        if lookup_method(vm, k, name, true) is .Some(m) { return .Some(m) }
+    }
+    lookup_method(vm, class_of(vm, recv), name, false)
+}
+
+priv fn get_field(vm: Vm, obj: Value, key: u64) -> Value {
+    match obj {
+        .Object(i) => pair_lookup(vm.heap.cells[i], key),
+        .Class(k) => pair_lookup(vm.classes[k].fields, key),
+        _ => .Nil,
+    }
+}
+
+priv fn set_field(mut vm: Vm, obj: Value, key: u64, value: Value) -> Value {
+    match obj {
+        .Object(i) => {
+            if vm.heap.cells[i].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
+            pair_store(mut vm.heap.cells[i], key, value)
+        },
+        .Class(k) => pair_store(mut vm.classes[k].fields, key, value),
+        _ => { return problem(mut vm, "TypeError", "cannot set an instance variable on this value") },
+    }
+    value
+}
+
+priv fn raise_value(mut vm: Vm, value: Value) -> Value {
+    vm.signal = Signal { kind: .Raise, value, line: vm.line }
+    .Nil
+}
+
+priv fn problem(mut vm: Vm, name: str, move text: str) -> Value {
+    let cls = vm.constants.lookup(name) ?? Value.Class(0)
+    let klass: u64 = if cls is .Class(id) { id } else { 0 }
+    let error = Value.Object(alloc(mut vm.heap, Cell { klass, text }))
+    raise_value(mut vm, error)
+}
+
+priv fn wrong_count(mut vm: Vm, given: u64, want: u64) -> Value {
+    problem(mut vm, "ArgumentError", "wrong number of arguments (given $given, expected $want)")
+}
+
+priv fn no_method(mut vm: Vm, recv: Value, name: str) -> Value {
+    let klass = class_name(vm, recv)
+    problem(mut vm, "NoMethodError", "undefined method '$name' for $klass")
+}
+
+priv fn collect(mut vm: Vm) {
+    let _ = collect_live(mut vm, false)
+}
+
+priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> {
+    let work: Vec<Value> = []
+    for v in vm.regs { mark(mut work, v) }
+    for v in vm.roots { mark(mut work, v) }
+    for v in vm.catches { mark(mut work, v) }
+    for v in vm.at_exit { mark(mut work, v) }
+    for f in vm.frames {
+        mark(mut work, f.receiver)
+        mark(mut work, f.outer)
+        mark(mut work, f.env)
+        mark(mut work, f.given)
+        mark(mut work, f.block)
+        mark(mut work, f.saved_match)
+        mark(mut work, f.keywords)
+    }
+    for handler in vm.handlers {
+        mark(mut work, handler.saved.value)
+        mark(mut work, handler.previous)
+    }
+    for cls in vm.classes {
+        mark(mut work, cls.keyword_init)
+        for value in cls.fields.items { mark(mut work, value) }
+        cls.methods.for_each { _k, method => mark(mut work, method.closure) }
+    }
+    vm.globals.for_each { _k, v => mark(mut work, v) }
+    vm.traces.for_each { _k, v => mark(mut work, v) }
+    vm.constants.for_each { _k, v => mark(mut work, v) }
+    mark(mut work, vm.exception)
+    mark(mut work, vm.signal.value)
+    mark(mut work, vm.last_match)
+    let objects = sweep(mut vm.heap, work, snapshot)
+    if vm.matchers.len() > 32 { sweep_patterns(mut vm) }
+    objects
+}
+
+test "classes, fields and exception ancestry" {
+    let program = compile("", "-e")?
+    let vm = new_vm(program, [])
+    let id = create_class(mut vm, "Counter", 0, false)
+    let obj = Value.Object(alloc(mut vm.heap, Cell { klass: id }))
+    let _ = set_field(mut vm, obj, 2, .Int(12))
+    assert get_field(vm, obj, 2) == .Int(12)
+    assert class_name(vm, obj) == "Counter"
+    vm.roots.push(obj)
+    collect(mut vm)
+    assert class_name(vm, obj) == "Counter"
+    let _ = no_method(mut vm, obj, "other")
+    assert vm.signal.kind == .Raise
+    assert class_name(vm, vm.signal.value) == "NoMethodError"
+}
