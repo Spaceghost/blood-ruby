@@ -34,7 +34,8 @@ module BloodRuby
                when "blood-ruby"
                  (METHODS - %i[xml_name_escape json_escape html_escape_once]).freeze
                when "truffleruby"
-                 %i[pluralize singularize underscore camelize humanize titleize
+                 # On short model names the FFI call costs more than Rails' camelize.
+                 %i[pluralize singularize underscore humanize titleize
                     squish squish! indent indent! strip_heredoc truncate_words truncate_bytes].freeze
                else
                  %i[pluralize singularize underscore camelize humanize titleize parameterize

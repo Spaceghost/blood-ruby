@@ -7,7 +7,7 @@ const descriptions = {
   pluralize: 'Make Redmine model paths plural with the default English inflections.',
   singularize: 'Convert plural table names back to singular names.',
   tableize: 'Rails converts constants to table names. The adapter accelerates the calls to underscore and pluralize.',
-  classify: 'Rails derives model constants from table names. The adapter accelerates singularize and camelize.',
+  classify: 'Rails derives model constants from table names. The adapter accelerates singularize. CRuby and JRuby also use its camelize implementation.',
   dasherize: 'Replace underscores with dashes in model paths.',
   truncate: 'Shorten issue subjects to 20 characters including the omission.',
   remove: 'Remove spaces from each issue subject.',
