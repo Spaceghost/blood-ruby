@@ -1,0 +1,13 @@
+namespace blood_ruby
+
+@export("bru_underscore")
+pub fn bru_underscore(input: [u8], mut out: [u8]) -> i64 {
+    underscore_ascii(input, mut out)
+}
+
+@export("bru_camelize")
+pub fn bru_camelize(input: [u8], mut out: [u8], upper: u8) -> i64 {
+    camelize_ascii(input, mut out, upper != 0)
+}
+// The package entry is empty. The C ABI exports are the library's roots.
+pub fn main() {}

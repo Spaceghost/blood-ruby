@@ -1,0 +1,40 @@
+namespace blood_ruby
+
+priv fn require_inflector(mut vm: Vm) -> Value {
+    if vm.constants.lookup("BloodRuby::Inflector").is_some() { return .False }
+    if !vm.constants.lookup("BloodRuby").is_some() { let _ = create_class(mut vm, "BloodRuby", 0, true) }
+    let _ = create_class(mut vm, "BloodRuby::Inflector", 0, true)
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "blood_ruby/inflector.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}
+
+priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    if name != "underscore" && name != "camelize" { return no_method(mut vm, .Class(k), name) }
+    let n: u64 = if name == "underscore" { 1 } else { 2 }
+    if args.len() != n { return wrong_count(mut vm, args.len(), n) }
+    let .String(id) = args[0] else { return .Nil }
+    let input = vm.heap.cells[id].text
+    let out: Vec<u8> = []
+    out.resize_u8(input.len()*2, 0)
+    let size = if n == 1 { underscore_ascii(input, mut out) } else { camelize_ascii(input, mut out, truth(args[1])) }
+    if size < 0 { return .Nil }
+    out.truncate(size.to_u64())
+    let text = out.into_str() catch { std.Malformed { .. } => { return .Nil } }
+    string_value(mut vm.heap, text)
+}
+
+test "blood-ruby exposes the same inflector as its standalone component" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let run = drive(["-rblood_ruby/inflector", "-e", r#"
+          p require('blood_ruby/inflector')
+          p BloodRuby::Inflector.underscore('XMLHttpRequest')
+          p BloodRuby::Inflector.camelize('active_record/base', true)
+          p BloodRuby::Inflector.underscore('Montréal')
+        "#], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "false\n\"xml_http_request\"\n\"ActiveRecord::Base\"\nnil\n"
+    }
+}

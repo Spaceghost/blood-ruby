@@ -53,7 +53,7 @@ priv fn in_range(h: Heap, range: u64, v: Value) -> bool {
 
 priv fn case_equal(vm: Vm, a: Value, b: Value) -> bool {
     if a is .Range(i) { return in_range(vm.heap, i, b) }
-    if a is .Class(k) { return inherits(vm, class_of(vm, b), k) }
+    if a is .Class(k) { return object_is_a(vm, b, k) }
     value_equal(vm.heap, a, b, 0)
 }
 

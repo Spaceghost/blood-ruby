@@ -27,8 +27,8 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if vm.code.symbols.lookup(name) is .Some(id) && find_method(vm, obj, id).is_some() { return true }
     match name {
         "to_s" | "class" | "inspect" | "nil?" | "object_id" | "dup" | "respond_to?" | "freeze" |
-        "tap" | "then" | "send" | "is_a?" | "kind_of?" | "equal?" | "frozen?" => true,
-        "new" | "name" | "superclass" => obj is .Class(_),
+        "tap" | "then" | "extend" | "send" | "is_a?" | "kind_of?" | "equal?" | "frozen?" => true,
+        "new" | "name" | "superclass" | "ancestors" | "included_modules" | "include" => obj is .Class(_),
         "call" | "arity" | "lambda?" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_)),
@@ -126,7 +126,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         "is_a?" | "kind_of?" | "instance_of?" => {
             let .Class(k) = first else { return .Some(problem(mut vm, "TypeError", "class or module required")) }
             let actual = class_of(vm, recv)
-            .Some(boolean(if name == "instance_of?" { actual == k } else { inherits(vm, actual, k) }))
+            .Some(boolean(if name == "instance_of?" { actual == k } else { object_is_a(vm, recv, k) }))
         },
         "equal?" => .Some(boolean(recv == first)),
         "eql?" => .Some(boolean((numeric(recv) && numeric(first) && class_of(vm, recv) == class_of(vm, first) && value_equal(vm.heap, recv, first, 0)) ||

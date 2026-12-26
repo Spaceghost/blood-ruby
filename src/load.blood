@@ -4,12 +4,14 @@ priv struct SearchPaths {
     dirs: Vec<str> = []
     gems: Vec<str> = []
     preload: Vec<str> = []
+    env: Vec<(str, str)> = []
 }
 
 priv struct Features {
     load_path: u64 = 0
     loaded: u64 = 0
     loading: Map<str, bool> = Map.new()
+    catalog: GemCatalog = GemCatalog {}
     gems: Vec<str> = []
 }
 
@@ -21,7 +23,7 @@ priv fn append_paths(mut dirs: Vec<str>, text: str) {
 }
 
 priv fn environment_paths() -> SearchPaths needs { std.sys.Env } {
-    let paths = SearchPaths {}
+    let paths = SearchPaths { env: std.sys.Env.vars() }
     if std.sys.Env.var("RUBYLIB") is .Some(dirs) { append_paths(mut paths.dirs, dirs) }
     let home = gem_home()
     if !home.is_empty() { paths.gems.push(home) }
@@ -30,6 +32,13 @@ priv fn environment_paths() -> SearchPaths needs { std.sys.Env } {
 }
 
 priv fn install_paths(mut vm: Vm, paths: SearchPaths) {
+    let env = alloc(mut vm.heap, Cell {})
+    for pair in paths.env {
+        let key = alloc(mut vm.heap, Cell { text: pair.0.clone(), frozen: true })
+        let value = alloc(mut vm.heap, Cell { text: pair.1.clone(), frozen: true })
+        dict_put(mut vm.heap, env, .String(key), .String(value))
+    }
+    vm.constants.insert("ENV", .Hash(env))
     let dirs: Vec<Value> = []
     for dir in paths.dirs {
         let item = string_value(mut vm.heap, dir.clone())
@@ -63,7 +72,7 @@ priv fn candidate(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(std.path.resolve(path) ?? std.path.normalize(path))
 }
 
-priv fn find_feature(vm: Vm, feature: str, relative: bool, reload: bool) -> Option<str> needs { std.sys.Fs } {
+priv fn find_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Option<str> needs { std.sys.Fs } {
     let file = if !reload && !feature.ends_with(".rb") { "$feature.rb" } else { feature.clone() }
     if file.starts_with("/") { return candidate(file) }
     if relative { return candidate(std.path.join(source_directory(vm), file)) }
@@ -76,7 +85,12 @@ priv fn find_feature(vm: Vm, feature: str, relative: bool, reload: bool) -> Opti
         }
     }
     if reload { return candidate(file) }
-    gem_feature(vm.features.gems, file)
+    prepare_catalog(mut vm)
+    if gem_search(vm.features.catalog, file) is .Some(hit) {
+        let _ = use_gem(mut vm, hit.0)
+        return .Some(hit.1)
+    }
+    .None
 }
 
 priv fn compile_file(mut program: Program, file: str, source: str) -> u64 fails { Syntax } {
@@ -97,10 +111,16 @@ priv fn compile_file(mut program: Program, file: str, source: str) -> u64 fails 
 
 priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Value needs { std.sys.Fs } {
     if feature.contains("\0") { return problem(mut vm, "ArgumentError", "path name contains null byte") }
+    if !reload && !relative && (feature == "blood_ruby/inflector" || feature == "blood_ruby/inflector.rb") {
+        return require_inflector(mut vm)
+    }
     if !reload && !relative && (feature == "json" || feature == "json.rb") {
         return require_json(mut vm)
     }
-    let .Some(file) = find_feature(vm, feature, relative, reload) else {
+    if !reload && !relative && (feature == "bundler/setup" || feature == "bundler/setup.rb") {
+        return bundle_setup(mut vm)
+    }
+    let .Some(file) = find_feature(mut vm, feature, relative, reload) else {
         return problem(mut vm, "LoadError", "cannot load such file -- $feature")
     }
     if !reload {

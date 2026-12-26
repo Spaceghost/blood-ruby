@@ -292,11 +292,15 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
     if (ins.w & SUPER_CALL) != 0 {
         let name = f.called
         if block == .Nil { block = f.given }
-        if f.owner != 0 {
-            let parent = vm.classes[f.owner].parent
-            if lookup_method(vm, parent, name, false) is .Some(m) {
-                return invoke_method(mut vm, m, recv, args, block)
+        if super_method(vm, recv, f.owner, name) is .Some(m) {
+            return invoke_method(mut vm, m, recv, args, block)
+        }
+        if recv is .Class(k) {
+            let hook = vm.code.names[name].clone()
+            if hook == "append_features" || hook == "prepend_features" || hook == "extend_object" {
+                return attach_module(mut vm, k, hook, arg_at(args, 0))
             }
+            if hook == "included" || hook == "extended" || hook == "prepended" || hook == "inherited" { return .Nil }
         }
         if vm.code.names[name] == "initialize" && args.is_empty() { return .Nil }
         return no_method(mut vm, recv, "super")

@@ -69,6 +69,7 @@ priv fn enumerable_name(name: str) -> bool {
     match name {
         "each" | "reverse_each" | "each_pair" | "each_with_index" | "each_with_object" |
         "each_key" | "each_value" | "map" | "map!" | "collect" | "collect!" | "flat_map" |
+        "keep_if" | "delete_if" | "reject!" | "select!" | "filter!" |
         "filter_map" | "select" | "filter" | "reject" | "find" | "detect" | "find_index" |
         "any?" | "all?" | "none?" | "one?" | "count" | "reduce" | "inject" | "sum" |
         "min" | "max" | "min_by" | "max_by" | "sort_by" | "group_by" | "partition" |
@@ -109,7 +110,14 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     let grouping = name == "group_by" || name == "tally"
     let transform = name == "map" || name == "collect" || name == "map!" || name == "collect!"
     let mutate = name == "map!" || name == "collect!"
-    let selecting = name == "select" || name == "filter" || name == "reject"
+    let filtering = name == "select!" || name == "filter!" || name == "reject!" || name == "keep_if" || name == "delete_if"
+    let rejecting = name == "reject" || name == "reject!" || name == "delete_if"
+    let selecting = filtering || name == "select" || name == "filter" || rejecting
+    if filtering && !(recv is .Array(_) | .Hash(_)) { return no_method(mut vm, recv, name) }
+    if filtering && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if filtering && block != .Nil && vm.heap.cells[it.id].frozen {
+        return problem(mut vm, "FrozenError", "can't modify frozen collection")
+    }
     let by_key = name == "min_by" || name == "max_by"
     let compare = by_key || name == "min" || name == "max"
     let was_hash = it.source == .Hash
@@ -212,7 +220,7 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
                 if i < vm.heap.cells[it.id].items.len() { vm.heap.cells[it.id].items[i] = result }
             } else { vm.heap.cells[cell_id(out)].items.push(result) }
         } else if selecting {
-            if yes != (name == "reject") {
+            if yes != rejecting {
                 if was_hash {
                     let pair = cell_id(item)
                     let key = vm.heap.cells[pair].items[0]
@@ -299,6 +307,13 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     if name == "sort_by" {
         let items = vm.heap.cells[cell_id(out)].items.clone()
         return sorted(mut vm, items, keys)
+    }
+    if filtering {
+        let result = cell_id(out)
+        if vm.heap.cells[result].items.len() == vm.heap.cells[it.id].items.len() && name.ends_with("!") { return .Nil }
+        vm.heap.cells[it.id].items = vm.heap.cells[result].items.clone()
+        if was_hash { vm.heap.cells[it.id].bins = vm.heap.cells[result].bins.clone() }
+        return recv
     }
     if out != .Nil && !mutate { return out }
     match name {

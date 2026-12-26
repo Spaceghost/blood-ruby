@@ -76,38 +76,6 @@ priv fn gem_executable(homes: Vec<str>, executable: str) -> Option<str> needs { 
     .None
 }
 
-// Gems can expose multiple entry points unrelated to the package name, e.g.
-// tty-color provides tty/color.rb. Search the matching stem first, then aliases.
-priv fn gem_feature(homes: Vec<str>, name: str) -> Option<str> needs { std.sys.Fs } {
-    if !gem_path(name) { return .None }
-    let end = name.find("/") ?? name.len()
-    let head = name[..end]
-    let stem = if head.ends_with(".rb") { head[..head.len()-3].clone() } else { head.clone() }
-    for home in homes {
-        let dirs = gem_directories(home)
-        for pass in 0..2 {
-            let chosen = ""
-            let version = ""
-            for dir in dirs {
-                let (gem, v) = split_gem_dir(dir)
-                if v.is_empty() || ((gem == stem) != (pass == 0)) { continue }
-                if !chosen.is_empty() && !newer_version(v, version) { continue }
-                let root = std.path.join(std.path.join(home, "gems"), dir)
-                let paths: Vec<str> = if installed_gem(root) is .Some(info) { info.paths.clone() } else { ["lib"] }
-                for path in paths {
-                    if candidate(std.path.join(std.path.join(root, path), name)) is .Some(file) {
-                        chosen = file
-                        version = v.clone()
-                        break
-                    }
-                }
-            }
-            if !chosen.is_empty() { return .Some(chosen) }
-        }
-    }
-    .None
-}
-
 test "gem feature names can differ from their package and declare custom require paths" {
     provide { std.sys.MemFs } {
         let dir = "h/gems/tty-paint-0.1"

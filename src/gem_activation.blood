@@ -1,0 +1,241 @@
+namespace blood_ruby
+
+priv struct GemRoot {
+    name: str
+    version: str
+    home: u64
+    paths: Vec<str>
+}
+
+priv struct GemCatalog {
+    ready: bool = false
+    roots: Vec<GemRoot> = []
+    active: Map<str, str> = Map.new()
+    locked: Map<str, bool> = Map.new()
+    bundled: bool = false
+}
+
+// RubyGems has a machine-readable stub header on line two, including
+// NUL-separated require_paths. Read only literal paths. Never eval a gemspec.
+priv fn stub_paths(home: str, dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let spec = std.path.join(std.path.join(home, "specifications"), "$dir.gemspec")
+    let data = std.sys.Fs.read_regular_bounded_nofollow(spec, 8388608) catch {
+        std.sys.IoError { .. } => { return ["lib"] }
+    }
+    let text = data.into_str() catch { std.Malformed { .. } => { return ["lib"] } }
+    let first = text.find("\n") ?? text.len()
+    if first == text.len() { return ["lib"] }
+    let rest = text[first+1..]
+    let eol = rest.find("\n") ?? rest.len()
+    let header = rest[..eol].clone()
+    if !header.starts_with("# stub: ") { return ["lib"] }
+    let parts = header.split(" ")
+    if parts.len() != 6 { return ["lib"] }
+    let paths = parts[5].trim().clone().split("\0")
+    for path in paths {
+        if !metadata_path(path) { return ["lib"] }
+    }
+    paths
+}
+
+priv fn gem_catalog(homes: Vec<str>) -> GemCatalog needs { std.sys.Fs } {
+    let catalog = GemCatalog { ready: true }
+    for i in 0..homes.len() {
+        let dirs = gem_directories(homes[i])
+        for dir in dirs {
+            let (name, v) = split_gem_dir(dir)
+            if v.is_empty() { continue }
+            let base = std.path.join(std.path.join(homes[i], "gems"), dir)
+            let paths = if installed_gem(base) is .Some(info) { info.paths.clone() } else { stub_paths(homes[i], dir) }
+            let full: Vec<str> = []
+            for path in paths { full.push(std.path.join(base, path)) }
+            catalog.roots.push(GemRoot { name, version: v, home: i, paths: full })
+        }
+    }
+    catalog
+}
+
+priv fn allowed_gem(catalog: GemCatalog, root: GemRoot) -> bool {
+    if catalog.bundled && !catalog.locked.contains("${root.name} (${root.version})") { return false }
+    if catalog.active.lookup(root.name) is .Some(version) { return version == root.version }
+    true
+}
+
+priv fn prefer_gem(a: GemRoot, b: GemRoot) -> bool {
+    if a.home != b.home { return a.home < b.home }
+    if a.name != b.name { return false }
+    if prerelease(a.version) != prerelease(b.version) { return !prerelease(a.version) }
+    newer_version(a.version, b.version)
+}
+
+priv fn gem_search(catalog: GemCatalog, feature: str) -> Option<(u64, str)> needs { std.sys.Fs } {
+    if !gem_path(feature) { return .None }
+    let end = feature.find("/") ?? feature.len()
+    let head = feature[..end]
+    let stem = if head.ends_with(".rb") { head[..head.len()-3].clone() } else { head.clone() }
+    // Prefer a gem named after the feature, then search alternative names,
+    // e.g. tty-color provides tty/color.rb, railties provides rails.rb.
+    for pass in 0..2 {
+        let found = NO_SLOT
+        let file = ""
+        for i in 0..catalog.roots.len() {
+            let root = catalog.roots[i]
+            if (root.name == stem) != (pass == 0) || !allowed_gem(catalog, root) { continue }
+            if found != NO_SLOT && !prefer_gem(root, catalog.roots[found]) { continue }
+            for path in root.paths {
+                if candidate(std.path.join(path, feature)) is .Some(entry) {
+                    found = i
+                    file = entry
+                    break
+                }
+            }
+        }
+        if found != NO_SLOT { return .Some((found, file)) }
+    }
+    .None
+}
+
+priv fn gem_feature(homes: Vec<str>, name: str) -> Option<str> needs { std.sys.Fs } {
+    let catalog = gem_catalog(homes)
+    if gem_search(catalog, name) is .Some(hit) { return .Some(hit.1) }
+    .None
+}
+
+priv fn prepare_catalog(mut vm: Vm) needs { std.sys.Fs } {
+    if !vm.features.catalog.ready { vm.features.catalog = gem_catalog(vm.features.gems) }
+}
+
+priv fn use_gem(mut vm: Vm, index: u64) -> Value {
+    let root = vm.features.catalog.roots[index]
+    if vm.features.catalog.active.lookup(root.name).is_some() { return .False }
+    vm.features.catalog.active.insert(root.name.clone(), root.version.clone())
+    if vm.globals.lookup(vm.features.load_path) is .Some(.Array(id)) {
+        for dir in root.paths {
+            let path = string_value(mut vm.heap, dir.clone())
+            vm.heap.cells[id].items.push(path)
+        }
+    }
+    .True
+}
+
+priv fn activate_gem(mut vm: Vm, args: [Value]) -> Value needs { std.sys.Fs } {
+    if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a gem name") }
+    let name = vm.heap.cells[id].text.clone()
+    let rules: Vec<str> = []
+    for i in 1..args.len() {
+        let .String(key) = args[i] else { return problem(mut vm, "TypeError", "expected a version requirement") }
+        rules.push(vm.heap.cells[key].text.clone())
+    }
+    prepare_catalog(mut vm)
+    let chosen = NO_SLOT
+    for i in 0..vm.features.catalog.roots.len() {
+        let root = vm.features.catalog.roots[i]
+        if root.name != name || !allowed_gem(vm.features.catalog, root) || !gem_meets(root.version, rules, false) { continue }
+        if chosen == NO_SLOT || prefer_gem(root, vm.features.catalog.roots[chosen]) { chosen = i }
+    }
+    if chosen == NO_SLOT { return problem(mut vm, "LoadError", "no matching installed version of $name") }
+    use_gem(mut vm, chosen)
+}
+
+priv fn env_string(mut vm: Vm, key: str) -> Option<str> {
+    let .Some(.Hash(env)) = vm.constants.lookup("ENV") else { return .None }
+    let symbol = string_value(mut vm.heap, key.clone())
+    let pos = dict_find(vm.heap, env, symbol)
+    if pos == NO_SLOT { return .None }
+    if vm.heap.cells[env].items[pos+1] is .String(id) { return .Some(vm.heap.cells[id].text.clone()) }
+    .None
+}
+
+priv fn lockfile_entries(text: str) -> Map<str, bool> fails { GemError } {
+    let lines = text.split("\n")
+    let gems: Map<str, bool> = Map.new()
+    let specs = false
+    let section = ""
+    for line in lines {
+        if line.is_empty() { continue }
+        if !line.starts_with(" ") {
+            section = line.trim().clone()
+            specs = false
+            if section == "GIT" || section == "PATH" || section == "PLUGIN SOURCE" {
+                fail gem_error("unsupported Gemfile.lock source: $section")
+            }
+        } else if section == "GEM" && line.trim() == "specs:" { specs = true }
+        else if specs && line.starts_with("    ") && !line.starts_with("     ") {
+            let entry = line.trim()
+            let mark = entry.find(" (") ?? entry.len()
+            if mark + 3 >= entry.len() || !entry.ends_with(")") || !gem_token(entry[..mark]) ||
+               !gem_token(entry[mark+2..entry.len()-1]) {
+                fail gem_error("invalid gem entry in Gemfile.lock")
+            }
+            gems.insert(entry.clone(), true)
+        }
+    }
+    if gems.is_empty() { fail gem_error("no gem specifications in Gemfile.lock") }
+    gems
+}
+
+// This is the installed-package subset of bundler/setup. A lockfile narrows
+// the eligible roots. It never downloads code or evaluates a project's Gemfile.
+priv fn bundle_setup(mut vm: Vm) -> Value needs { std.sys.Fs } {
+    if vm.features.catalog.bundled { return .False }
+    let manifest = env_string(mut vm, "BUNDLE_GEMFILE") ?? "Gemfile"
+    let lock = if manifest.ends_with("gems.rb") { "${manifest[..manifest.len()-3]}.locked" } else { "$manifest.lock" }
+    let data = std.sys.Fs.read_regular_bounded(lock, 16777216) catch {
+        std.sys.IoError { kind, .. } => { return problem(mut vm, "LoadError", "$lock: ${kind.message()}") }
+    }
+    let text = data.into_str() catch { std.Malformed { .. } => { return problem(mut vm, "LoadError", "invalid lockfile encoding") } }
+    let entries = lockfile_entries(text) catch {
+        GemError { msg } => { return problem(mut vm, "LoadError", msg) }
+    }
+    if env_string(mut vm, "BUNDLE_PATH") is .Some(base) {
+        let dir = std.path.join(base, "ruby/$RUBY_TARGET")
+        if !vm.features.gems.contains(dir) { vm.features.gems.push(dir) }
+        vm.features.catalog.ready = false
+    }
+    if !vm.features.catalog.ready {
+        let roots = gem_catalog(vm.features.gems)
+        vm.features.catalog.roots = roots.roots
+        vm.features.catalog.ready = true
+    }
+    for root in vm.features.catalog.roots {
+        if vm.features.catalog.active.lookup(root.name) is .Some(active) &&
+            !entries.contains("${root.name} ($active)") {
+            return problem(mut vm, "LoadError", "already activated ${root.name} $active conflicts with $lock")
+        }
+    }
+    vm.features.catalog.locked = entries
+    vm.features.catalog.bundled = true
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "bundler/setup.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}
+
+test "Gemfile.lock filters versions, spec stubs expose alternate paths and gem pins an activation" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("home/specifications")?
+        for version in ["1.0.0", "1.10.0"] {
+            let root = "home/gems/planet-$version"
+            std.sys.Fs.make_dir_all("$root/lib/planet")?
+            std.sys.write_text("$root/lib/planet/orbit.rb", "puts '$version'")?
+            std.sys.write_text("home/specifications/planet-$version.gemspec", "# encoding: UTF-8\n# stub: planet $version ruby lib/planet\nraise 'must not run'\n")?
+        }
+        std.sys.write_text("deps.lock", "GEM\n  specs:\n    planet (1.0.0)\n      other (>= 2)\n\nDEPENDENCIES\n  planet\n")?
+        let paths = SearchPaths { gems: ["home"], env: [("BUNDLE_GEMFILE", "deps")] }
+        let run = drive(["-rbundler/setup", "-e", r##"
+          p require('bundler/setup')
+          p gem('planet', '~> 1.0')
+          p require('orbit')
+          p gem('planet', '= 1.0')
+          p ENV['BUNDLE_GEMFILE']
+          p File.expand_path('../boot', '/app/config/environment.rb')
+        "##], paths)
+        assert run.err == ""
+        assert run.out == "false\ntrue\n1.0.0\ntrue\nfalse\n\"deps\"\n\"/app/config/boot\"\n"
+        assert drive(["-rorbit", "-e", ""], paths).out == "1.10.0\n"
+        assert drive(["-rbundler/setup", "-e", "gem 'planet', '1.10'"], paths).err.contains("LoadError")
+        assert (try lockfile_entries("PATH\n  remote: ../lib")).is_err()
+    }
+}

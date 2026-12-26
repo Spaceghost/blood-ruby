@@ -62,13 +62,24 @@ sibling archives. Online installs use curl for HTTPS and the RubyGems compact
 index. `-v '~> 1.2'`, `--pre`, `--source`, `--install-dir`, and
 `--ignore-dependencies` are available. The resolver picks the latest compatible
 release at each step and reports conflicts. It lacks Bundler's backtracking,
-lockfile activation and native extension build system. Installation alone
+Gemfile evaluation and native extension build system. A limited
+`require "bundler/setup"` reads installed registry versions from
+`Gemfile.lock`. It does not evaluate groups, install missing dependencies,
+or enable Git and path sources. Installation alone
 doesn't guarantee a library runs. Run `tools/test-packages.sh --online` to
 test offline installs and the live Bloodshot release with both interpreters.
 
 `File.read` and `File.write` operate on UTF-8 text. `require "json"` provides
 single-argument `JSON.parse` and `JSON.generate` backed by Blood's JSON
 library. The browser uses a fresh in-memory filesystem on every run.
+
+## Use one component in a CRuby application
+
+[Two local gemspecs](docs/components.md) expose the same Blood inflection
+code used by the VM. Install the CRuby bridge, opt into `underscore` or
+`camelize`, and keep the rest of ActiveSupport. Requiring the adapter has
+no effect until you call `BloodRuby::ActiveSupport.install!`. The interpreter
+also provides `require "blood_ruby/inflector"` directly.
 
 ## Inside the VM
 

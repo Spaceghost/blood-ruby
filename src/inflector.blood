@@ -1,0 +1,77 @@
+namespace blood_ruby
+
+// Shared by the VM and the CRuby extension. The caller supplies the buffer.
+// A negative result asks the adapter to defer to ActiveSupport.
+priv fn inf_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+priv fn inf_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+priv fn inf_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn underscore_ascii(input: [u8], mut out: [u8]) -> i64 {
+    if out.len() / 2 < input.len() { return -1 }
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < input.len() {
+        let c = input[i]
+        if c >= 128 { return -1 }
+        if inf_upper(c) {
+            if i != 0 {
+                let prev = input[i-1]
+                if inf_lower(prev) || inf_digit(prev) ||
+                   (inf_upper(prev) && i+1 < input.len() && inf_lower(input[i+1])) {
+                    out[at] = '_'
+                    at += 1
+                }
+            }
+            out[at] = c + 32
+        } else if c == ':' && i+1 < input.len() && input[i+1] == ':' {
+            out[at] = '/'
+            i += 1
+        } else {
+            out[at] = if c == '-' { '_' } else { c }
+        }
+        at += 1
+        i += 1
+    }
+    at.to_i64()
+}
+
+priv fn camelize_ascii(input: [u8], mut out: [u8], upper: bool) -> i64 {
+    if out.len() / 2 < input.len() { return -1 }
+    let at: u64 = 0
+    let capitalize = false
+    let in_part = false
+    for i in 0..input.len() {
+        let c = input[i]
+        // ActiveSupport's lower-camel regexp is line anchored.
+        if c >= 128 || c == '\n' { return -1 }
+        if c == '_' || c == '/' {
+            if c == '/' {
+                out[at] = ':'
+                out[at+1] = ':'
+                at += 2
+            }
+            capitalize = true
+            in_part = true
+            continue
+        }
+        if in_part && !inf_upper(c) && !inf_lower(c) && !inf_digit(c) { in_part = false }
+        let up = (i == 0 && upper) || (in_part && capitalize)
+        let down = (i == 0 && !upper) || (in_part && !capitalize)
+        out[at] = if up && inf_lower(c) { c - 32 } else if down && inf_upper(c) { c + 32 } else { c }
+        capitalize = false
+        at += 1
+    }
+    at.to_i64()
+}
+
+test "inflector respects namespaces, digit boundaries, acronym runs and unsupported inputs" {
+    let out: Vec<u8> = []
+    out.resize_u8(96, 0)
+    let n = underscore_ascii("HTTP2::XMLParser-URL", mut out)
+    assert n > 0 && std.bytes.to_str(out[..n.to_u64()])? == "http2/xml_parser_url"
+    let m = camelize_ascii("trackers/issue_USER", mut out, false)
+    assert m > 0 && std.bytes.to_str(out[..m.to_u64()])? == "trackers::IssueUser"
+    assert underscore_ascii("Édition", mut out) < 0
+    assert camelize_ascii("a/b", mut out[..1], true) < 0
+    assert camelize_ascii("", mut out, true) == 0
+}

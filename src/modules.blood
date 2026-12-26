@@ -1,0 +1,126 @@
+namespace blood_ruby
+
+// Only rebuild chains when an ancestor changes. Ordinary method definitions
+// stay in their own tables, so later edits to a module remain visible.
+priv fn local_chain(vm: Vm, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let todo: Vec<(u64, bool)> = [(k, false)]
+    let seen: Map<u64, bool> = Map.new()
+    while !todo.is_empty() {
+        let (id, emit_self) = todo.pop() ?? (0, false)
+        if emit_self { out.push(id); continue }
+        if seen.contains(id) { continue }
+        seen.insert(id, true)
+        for m in vm.classes[id].mixins { todo.push((m, false)) }
+        todo.push((id, true))
+        for m in vm.classes[id].prepends { todo.push((m, false)) }
+    }
+    out
+}
+
+priv fn rebuild_chains(mut vm: Vm) {
+    for k in 0..vm.classes.len() {
+        if !vm.classes[k].mixins.is_empty() || !vm.classes[k].prepends.is_empty() {
+            let chain = local_chain(vm, k)
+            vm.classes[k].chain = chain
+        }
+    }
+}
+
+priv fn ancestors(vm: Vm, start: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let k = start
+    loop {
+        if vm.classes[k].chain.is_empty() { out.push(k) }
+        else {
+            for m in vm.classes[k].chain {
+                if !out.contains(m) { out.push(m) }
+            }
+        }
+        if k == 0 || vm.classes[k].is_module { break }
+        k = vm.classes[k].parent
+    }
+    out
+}
+
+priv fn dispatch_class(vm: Vm, obj: Value) -> u64 {
+    if obj is .Class(k) && vm.classes[k].eigen != NO_SLOT { return vm.classes[k].eigen }
+    let id = cell_id(obj)
+    if id != NO_SLOT && vm.heap.cells[id].singleton != NO_SLOT { return vm.heap.cells[id].singleton }
+    class_of(vm, obj)
+}
+
+priv fn object_is_a(vm: Vm, obj: Value, k: u64) -> bool {
+    inherits(vm, dispatch_class(vm, obj), k)
+}
+
+priv fn super_method(vm: Vm, recv: Value, owner: u64, name: u64) -> Option<Method> {
+    let order = ancestors(vm, dispatch_class(vm, recv))
+    let past = false
+    for k in order {
+        if past && vm.classes[k].methods.lookup(name) is .Some(m) {
+            return if m.id == NO_SLOT { .None } else { .Some(m) }
+        }
+        if k == owner { past = true }
+    }
+    // A singleton method can be inherited before its receiver has an eigenclass.
+    if !past && owner != 0 { return lookup_method(vm, vm.classes[owner].parent, name, false) }
+    .None
+}
+
+priv fn module_ancestors(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    let chain = ancestors(vm, k)
+    if name == "include?" {
+        let .Class(other) = arg_at(args, 0) else { return problem(mut vm, "TypeError", "expected a module") }
+        return boolean(other != k && chain.contains(other))
+    }
+    let out: Vec<Value> = []
+    for entry in chain {
+        if name == "ancestors" || (entry != k && vm.classes[entry].is_module) { out.push(.Class(entry)) }
+    }
+    array_value(mut vm.heap, out)
+}
+
+priv fn attach_module(mut vm: Vm, module_id: u64, name: str, target: Value) -> Value {
+    let k = if name == "extend_object" { singleton_owner(mut vm, target) }
+            else if target is .Class(id) { id }
+            else { return problem(mut vm, "TypeError", "expected a class or module") }
+    if k == NO_SLOT { return .Nil }
+    if module_id == k || vm.classes[module_id].chain.contains(k) {
+        return problem(mut vm, "ArgumentError", "cyclic module inclusion")
+    }
+    if !vm.classes[k].chain.contains(module_id) {
+        if name == "prepend_features" { vm.classes[k].prepends.push(module_id) }
+        else { vm.classes[k].mixins.push(module_id) }
+        rebuild_chains(mut vm)
+    }
+    .Class(module_id)
+}
+
+priv fn mix_modules(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { std.sys.Fs } {
+    if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+    for arg in args {
+        let .Class(id) = arg else { return problem(mut vm, "TypeError", "expected a module") }
+        if !vm.classes[id].is_module {
+            return problem(mut vm, "TypeError", "expected a module")
+        }
+    }
+    let hook = if name == "extend" { "extend_object" } else if name == "prepend" { "prepend_features" } else { "append_features" }
+    let callback = if name == "extend" { "extended" } else if name == "prepend" { "prepended" } else { "included" }
+    let before = symbol_id(mut vm, hook)
+    let after = symbol_id(mut vm, callback)
+    for index in 0..args.len() {
+        let .Class(k) = args[args.len()-1-index] else { continue }
+        if find_method(vm, .Class(k), before) is .Some(m) {
+            let _ = invoke_method(mut vm, m, .Class(k), [recv], .Nil)
+        } else {
+            let _ = attach_module(mut vm, k, hook, recv)
+        }
+        if vm.signal.kind != .Normal { return .Nil }
+        if find_method(vm, .Class(k), after) is .Some(m) {
+            let _ = invoke_method(mut vm, m, .Class(k), [recv], .Nil)
+        }
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    recv
+}

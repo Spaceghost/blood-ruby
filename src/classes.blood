@@ -144,15 +144,15 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if name == "attr_reader" || name == "attr_writer" || name == "attr_accessor" {
         return define_attributes(mut vm, k, name, args)
     }
-    if name == "include" {
-        for v in args {
-            let .Class(m) = v else { return problem(mut vm, "TypeError", "expected a module") }
-            if !vm.classes[m].is_module { return problem(mut vm, "TypeError", "expected a module") }
-            vm.classes[k].mixins.push(m)
-        }
-        return .Class(k)
+    if name == "include" || name == "prepend" { return mix_modules(mut vm, .Class(k), name, args) }
+    if name == "append_features" || name == "prepend_features" || name == "extend_object" {
+        return attach_module(mut vm, k, name, arg_at(args, 0))
+    }
+    if name == "ancestors" || name == "included_modules" || name == "include?" {
+        return module_ancestors(mut vm, k, name, args)
     }
     if vm.classes[k].name == "File" { return file_method(mut vm, k, name, args) }
+    if vm.classes[k].name == "BloodRuby::Inflector" { return inflector_method(mut vm, k, name, args) }
     if vm.classes[k].name == "JSON" { return json_method(mut vm, k, name, args) }
     if vm.classes[k].name == "Math" { return math_call(mut vm, k, name, args) }
     if vm.classes[k].name == "ObjectSpace" && name == "each_object" {

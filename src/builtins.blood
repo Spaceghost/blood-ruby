@@ -28,6 +28,8 @@ priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value n
 
 priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     let first = arg_at(args, 0)
+    if name == "extend" { return mix_modules(mut vm, recv, name, args) }
+    if name == "gem" { return activate_gem(mut vm, args) }
     if name == "require" || name == "require_relative" || name == "load" {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         let .String(i) = first else { return problem(mut vm, "TypeError", "expected a file name") }

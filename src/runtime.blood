@@ -24,6 +24,8 @@ priv struct Klass {
     eigen: u64 = NO_SLOT
     attached: u64 = NO_SLOT
     mixins: Vec<u64> = []
+    prepends: Vec<u64> = []
+    chain: Vec<u64> = []
     fields: Cell = Cell {}
     members: Vec<Member> = []
     keyword_init: Value = .Nil
@@ -125,6 +127,13 @@ priv fn create_class(mut vm: Vm, name: str, parent: u64, is_module: bool) -> u64
     id
 }
 
+priv fn platform_name() -> str {
+    let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
+    match std.os.target() {
+        .Linux => "$arch-linux", .MacOs => "$arch-darwin", .Windows => "$arch-windows", .Wasm => "wasm32-wasi",
+    }
+}
+
 priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let vm = Vm { code: prog }
     // Keep the order synchronized with class_of below.
@@ -147,7 +156,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.classes[std_error + 11].parent = std_error + 7
     let _ = create_class(mut vm, "SystemStackError", exc, false)
     let _ = create_class(mut vm, "Math", 0, true)
-    let _ = create_class(mut vm, "Kernel", 0, true)
+    let kernel = create_class(mut vm, "Kernel", 0, true)
+    vm.classes[0].mixins.push(kernel)
     let _ = create_class(mut vm, "GC", 0, true)
     let enumerable = create_class(mut vm, "Enumerable", 0, true)
     vm.enumerable = enumerable
@@ -162,6 +172,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.classes[9].mixins.push(enumerable)
     vm.classes[10].mixins.push(enumerable)
     vm.classes[11].mixins.push(enumerable)
+    rebuild_chains(mut vm)
     let _ = create_class(mut vm, "UncaughtThrowError", std_error + 2, false)
     vm.regexp_class = create_class(mut vm, "Regexp", 0, false)
     vm.match_class = create_class(mut vm, "MatchData", 0, false)
@@ -195,6 +206,13 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("RUBY_ENGINE", engine)
     let version = string_value(mut vm.heap, "0.1.0")
     vm.constants.insert("RUBY_ENGINE_VERSION", version)
+    let ruby = string_value(mut vm.heap, RUBY_TARGET.clone())
+    let platform = string_value(mut vm.heap, platform_name())
+    let desc = string_value(mut vm.heap, VERSION.clone())
+    vm.constants.insert("RUBY_VERSION", ruby)
+    vm.constants.insert("RUBY_PLATFORM", platform)
+    vm.constants.insert("RUBY_DESCRIPTION", desc)
+    vm.constants.insert("RUBY_PATCHLEVEL", .Int(0))
     let file = string_value(mut vm.heap, vm.code.file.clone())
     let zero = symbol_id(mut vm, "$0")
     vm.globals.insert(zero, file)
@@ -215,7 +233,7 @@ priv fn class_name(vm: Vm, v: Value) -> str { vm.classes[class_of(vm, v)].name.c
 priv fn inherits(vm: Vm, child: u64, ancestor: u64) -> bool {
     let k = child
     loop {
-        if k == ancestor || vm.classes[k].mixins.contains(ancestor) { return true }
+        if k == ancestor || vm.classes[k].chain.contains(ancestor) { return true }
         if k == 0 { return false }
         k = vm.classes[k].parent
     }
@@ -229,11 +247,14 @@ priv fn lookup_method(vm: Vm, class_id: u64, name: u64, singleton: bool) -> Opti
                 return lookup_method(vm, vm.classes[k].eigen, name, false)
             }
         } else {
-            if vm.classes[k].methods.lookup(name) is .Some(m) { return if m.id == NO_SLOT { .None } else { .Some(m) } }
-            let count = vm.classes[k].mixins.len()
-            for i in 0..count {
-                let mixin = vm.classes[k].mixins[count - i - 1]
-                if vm.classes[mixin].methods.lookup(name) is .Some(m) { return if m.id == NO_SLOT { .None } else { .Some(m) } }
+            if vm.classes[k].chain.is_empty() {
+                if vm.classes[k].methods.lookup(name) is .Some(m) { return if m.id == NO_SLOT { .None } else { .Some(m) } }
+            } else {
+                for owner in vm.classes[k].chain {
+                    if vm.classes[owner].methods.lookup(name) is .Some(m) {
+                        return if m.id == NO_SLOT { .None } else { .Some(m) }
+                    }
+                }
             }
         }
         if k == 0 { return .None }
