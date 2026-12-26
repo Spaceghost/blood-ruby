@@ -7,6 +7,7 @@ priv enum RegexEngine { Linear(regex.Matcher), Extended(regex.PcreMatcher) }
 
 priv struct Pattern {
     engine: RegexEngine
+    anchor: str = ""
     names: Vec<str> = []
     calls: Vec<Subcall> = []
 }

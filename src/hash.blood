@@ -57,6 +57,7 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
                               flag: vm.heap.cells[id].flag, extra: vm.heap.cells[id].extra, identity: vm.heap.cells[id].identity }
             .Hash(alloc(mut vm.heap, cell))
         },
+        "deconstruct_keys" => if args.len() == 1 { recv } else { wrong_count(mut vm, args.len(), 1) },
         "to_h" | "to_hash" => recv,
         "default" => {
             if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }

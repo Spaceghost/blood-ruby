@@ -1,0 +1,44 @@
+namespace blood_ruby
+
+// Objects may override both the test for protocol support and the
+// conversion itself, including on singleton classes of arrays and hashes.
+priv fn pattern_parts(mut vm: Vm, value: Value, hash: bool, keys: Value) -> Value needs { RubyRuntime } {
+    let name = if hash { "deconstruct_keys" } else { "deconstruct" }
+    let sym = symbol_id(mut vm, name)
+    let respond = symbol_id(mut vm, "respond_to?")
+    let supported = if find_method(vm, value, respond).is_some() {
+        truth(send(mut vm, value, respond, [.Symbol(sym)], .Nil))
+    } else { responds(vm, value, name) }
+    if vm.signal.kind != .Normal || !supported { return .False }
+    let parts = if hash { send(mut vm, value, sym, [keys], .Nil) }
+                else { send(mut vm, value, sym, [], .Nil) }
+    if vm.signal.kind != .Normal { return .Nil }
+    if hash && !(parts is .Hash(_)) { return problem(mut vm, "TypeError", "deconstruct_keys must return Hash") }
+    if !hash && !(parts is .Array(_)) { return problem(mut vm, "TypeError", "deconstruct must return Array") }
+    parts
+}
+
+priv fn pattern_failure(mut vm: Vm, subject: Value, object: Value, key: Value) -> Value {
+    let text = show_value(vm, subject, true)
+    if key is .Symbol(_) {
+        let label = show_value(vm, key, true)
+        let _ = problem(mut vm, "NoMatchingPatternKeyError", "$text: key not found: $label")
+        let error = vm.signal.value
+        let name = symbol_id(mut vm, "@key")
+        let _ = set_field(mut vm, error, name, key)
+        let name2 = symbol_id(mut vm, "@matchee")
+        let _ = set_field(mut vm, error, name2, object)
+        return .Nil
+    }
+    problem(mut vm, "NoMatchingPatternError", text)
+}
+
+priv fn pattern_errors(mut vm: Vm, standard_error: u64) {
+    let base = create_class(mut vm, "NoMatchingPatternError", standard_error, false)
+    let missing = create_class(mut vm, "NoMatchingPatternKeyError", base, false)
+    for field in ["key", "matchee"] {
+        let method = symbol_id(mut vm, field)
+        let attr = symbol_id(mut vm, "@$field")
+        install_method(mut vm, missing, method, Method { kind: .Reader, owner: missing, id: attr })
+    }
+}

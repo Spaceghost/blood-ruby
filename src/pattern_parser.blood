@@ -1,0 +1,228 @@
+namespace blood_ruby
+
+// Ruby's "in" and rightward assignment share a pattern grammar. Keep it
+// separate from expressions. A bare name binds a local and a pin reads one.
+priv fn capture_name(mut p: Parser, move text: str, line: u64) -> u64 fails { Syntax } {
+    if text.is_empty() || is_const(text) || text.ends_with("!") || text.ends_with("?") ||
+       (text is "nil" | "false" | "true" | "self") {
+        fail unexpected(p, "local variable in pattern")
+    }
+    let a = add_node(mut p, Node { k: .Name, line, text })
+    add_node(mut p, Node { k: .Capture, line, a })
+}
+
+priv fn capture_token(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    if kind(p) != .Word { fail unexpected(p, "local variable in pattern") }
+    let name = token_text(mut p)
+    capture_name(mut p, name, line)?
+}
+
+priv fn pattern_end(p: Parser, close: str) -> bool {
+    if close != "" { return at(p, close) }
+    separator(p) || body_end(p) || at(p, "then") || at(p, "if") || at(p, "unless") ||
+    at(p, "and") || at(p, "or") || at(p, "]")
+}
+
+priv fn hash_pattern(mut p: Parser, cls: u64, close: str, line: u64) -> u64 fails { Syntax } {
+    let list: Vec<u64> = []
+    let rest: u64 = 0
+    let mode = ""
+    let keys: Map<str, bool> = Map.new()
+    while !pattern_end(p, close) {
+        let start = here(p)
+        if accept(mut p, "**") {
+            mode = "any"
+            if accept(mut p, "nil") { mode = "exact" }
+            else if !pattern_end(p, close) && !at(p, ",") {
+                rest = capture_token(mut p)?
+                mode = "rest"
+            }
+            break
+        }
+        if !label(p) { fail pattern_syntax(p, "expected a label as the key in the hash pattern") }
+        let quoted = kind(p) == .Text
+        let key = token_text(mut p)
+        if keys.contains(key) { fail pattern_syntax(p, "duplicated key name: $key") }
+        keys.insert(key.clone(), true)
+        p.pos += 1
+        if close != "" { newlines(mut p) }
+        let a: u64 = 0
+        if pattern_end(p, close) || at(p, ",") {
+            if quoted { fail unexpected(p, "pattern after quoted label") }
+            a = capture_name(mut p, key.clone(), start)?
+        } else { a = pattern_expr(mut p)? }
+        list.push(add_node(mut p, Node { k: .Pair, text: key, line: start, a }))
+        if !accept(mut p, ",") { break }
+        newlines(mut p)
+    }
+    if mode == "" && list.is_empty() { mode = "exact" }
+    if close != "" { newlines(mut p); expect(mut p, close)? }
+    add_node(mut p, Node { k: .HashPattern, line, a: cls, b: rest, list, text: mode })
+}
+
+priv fn array_pattern(mut p: Parser, cls: u64, close: str, line: u64, first: u64) -> u64 fails { Syntax } {
+    let list: Vec<u64> = []
+    if first != 0 { list.push(first) }
+    let splats: u64 = 0
+    let trailing = false
+    loop {
+        if pattern_end(p, close) { break }
+        let start = here(p)
+        if accept(mut p, "*") {
+            let a = if at(p, ",") || pattern_end(p, close) { 0 } else { capture_token(mut p)? }
+            list.push(add_node(mut p, Node { k: .Splat, line: start, a }))
+            splats += 1
+        } else { list.push(pattern_expr(mut p)?) }
+        if !accept(mut p, ",") { break }
+        newlines(mut p)
+        if pattern_end(p, close) { trailing = true; break }
+    }
+    if close != "" { newlines(mut p); expect(mut p, close)? }
+    if splats > 1 {
+        if splats != 2 || list.len() < 3 || p.nodes[list[0]].k != .Splat ||
+           p.nodes[list[list.len()-1]].k != .Splat { fail unexpected(p, "find pattern with two outer splats") }
+        return add_node(mut p, Node { k: .FindPattern, line, a: cls, list })
+    }
+    if splats == 0 && (trailing || (first != 0 && list.len() == 1)) {
+        list.push(add_node(mut p, Node { k: .Splat, line }))
+    }
+    add_node(mut p, Node { k: .ArrayPattern, line, a: cls, list })
+}
+
+priv fn pattern_atom(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    if accept(mut p, "^") {
+        let a = if accept(mut p, "(") {
+            let inner = statement_list(mut p)?
+            expect(mut p, ")")?
+            inner
+        } else { variable(mut p)? }
+        if p.nodes[a].k == .Const { fail unexpected(p, "variable after ^") }
+        return add_node(mut p, Node { k: .Pinned, line, a })
+    }
+    if accept(mut p, "(") {
+        newlines(mut p)
+        let id = pattern_expr(mut p)?
+        newlines(mut p)
+        expect(mut p, ")")?
+        return id
+    }
+    if accept(mut p, "{") {
+        newlines(mut p)
+        return hash_pattern(mut p, 0, "}", line)?
+    }
+    let cls: u64 = 0
+    if at(p, "::") || (kind(p) == .Word && is_const(p.tokens[p.pos].s)) {
+        cls = if at(p, "::") { primary(mut p, false)? } else { variable(mut p)? }
+        while accept(mut p, "::") {
+            if kind(p) != .Word || !is_const(p.tokens[p.pos].s) { fail unexpected(p, "constant") }
+            let name = token_text(mut p)
+            cls = add_node(mut p, Node { k: .Const, line, text: name, a: cls })
+        }
+    }
+    if at(p, "[") || (cls != 0 && at(p, "(")) {
+        let close = if at(p, "[") { "]" } else { ")" }
+        p.pos += 1
+        newlines(mut p)
+        if label(p) || at(p, "**") { return hash_pattern(mut p, cls, close, line)? }
+        return array_pattern(mut p, cls, close, line, 0)?
+    }
+    if cls != 0 { return cls }
+    if kind(p) == .Word && !(p.tokens[p.pos].s is "true" | "false" | "nil" | "self") {
+        return capture_token(mut p)?
+    }
+    primary(mut p, false)?
+}
+
+priv fn pattern_value(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let a = pattern_atom(mut p)?
+    if !at(p, "..") && !at(p, "...") { return a }
+    let text = token_text(mut p)
+    let b = if pattern_end(p, "") || at(p, ",") || at(p, "|") || at(p, "=>") {
+        add_node(mut p, Node { k: .Nil, line })
+    } else { pattern_atom(mut p)? }
+    add_node(mut p, Node { k: .Range, text, line, a, b })
+}
+
+priv fn pattern_expr(mut p: Parser) -> u64 fails { Syntax } {
+    if p.depth >= 128 { fail unexpected(p, "a less deeply nested pattern") }
+    p.depth += 1
+    let line = here(p)
+    let id = pattern_value(mut p)?
+    if at(p, "|") {
+        let list: Vec<u64> = [id]
+        while accept(mut p, "|") {
+            newlines(mut p)
+            list.push(pattern_value(mut p)?)
+        }
+        id = add_node(mut p, Node { k: .Alternatives, line, list })
+    }
+    if accept(mut p, "=>") {
+        let name = capture_token(mut p)?
+        id = add_node(mut p, Node { k: .MatchAs, line, a: id, b: name })
+    }
+    p.depth -= 1
+    id
+}
+
+priv fn check_pattern(nodes: Vec<Node>, id: u64, mut names: Map<str, bool>, choice: bool) fails { Syntax } {
+    if id == 0 { return }
+    let n = nodes[id]
+    match n.k {
+        .Capture => {
+            let name = nodes[n.a].text
+            if name.starts_with("_") { return }
+            if choice { fail syntax(n, "illegal variable in alternative pattern ($name)") }
+            if names.contains(name) { fail syntax(n, "duplicated variable name") }
+            names.insert(name.clone(), true)
+        },
+        .MatchAs | .Pair | .Splat => {
+            check_pattern(nodes, n.a, mut names, choice)?
+            check_pattern(nodes, n.b, mut names, choice)?
+        },
+        .Alternatives | .ArrayPattern | .FindPattern | .HashPattern => {
+            for item in n.list { check_pattern(nodes, item, mut names, choice || n.k == .Alternatives)? }
+            check_pattern(nodes, n.b, mut names, choice)?
+        },
+        _ => (),
+    }
+}
+
+priv fn pattern_root(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let id = if label(p) || at(p, "**") { hash_pattern(mut p, 0, "", line)? }
+        else if at(p, "*") { array_pattern(mut p, 0, "", line, 0)? }
+        else {
+            let first = pattern_expr(mut p)?
+            if accept(mut p, ",") {
+                newlines(mut p)
+                array_pattern(mut p, 0, "", line, first)?
+            } else { first }
+        }
+    let names: Map<str, bool> = Map.new()
+    check_pattern(p.nodes, id, mut names, false)?
+    id
+}
+
+priv fn pattern_syntax(p: Parser, move msg: str) -> Syntax {
+    Syntax { line: here(p), col: p.tokens[p.pos].col, msg }
+}
+
+priv fn match_arm(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let a = pattern_root(mut p)?
+    let guard = ""
+    let b: u64 = 0
+    if at(p, "if") || at(p, "unless") {
+        guard = token_text(mut p)
+        b = expression(mut p, 1, true)?
+    }
+    if !separator(p) && !at(p, "then") {
+        fail pattern_syntax(p, "unexpected '${p.tokens[p.pos].s}' after pattern")
+    }
+    header_end(mut p, "then")?
+    let c = statement_list(mut p)?
+    add_node(mut p, Node { k: .When, line, text: guard, a, b, c })
+}

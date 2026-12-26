@@ -39,16 +39,16 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              is_a? kind_of? instance_of? method public_method public_send itself eql? hash
              singleton_class methods public_methods private_methods protected_methods singleton_methods
             """,
-        "Struct" => " [] []= members size length to_a to_h each each_pair values ",
+        "Struct" => " [] []= deconstruct deconstruct_keys members size length to_a to_h each each_pair values ",
         "String" => """
              unpack unpack1 + * delete delete! count tr! tr_s tr_s! squeeze squeeze! length size empty? == === [] []= encoding bytesize getbyte valid_encoding?
-             force_encoding encode encode! byteslice setbyte ascii_only? scrub scrub! to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub
+             index rindex byteindex byterindex force_encoding encode encode! byteslice setbyte ascii_only? scrub scrub! to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub
              sub match? start_with? end_with? strip replace to_sym intern succ tr << concat dump prepend append_as_bytes
              insert slice! gsub! sub! clear slice b reverse swapcase strip! downcase! upcase! capitalize
              capitalize! swapcase! casecmp casecmp? center ljust rjust to_r
             """,
         "Array" => """
-             pack product sort_by! length size empty? [] []= to_a to_ary each map select push pop join shift unshift
+             pack product sort_by! length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
              delete include? first last clear sort reverse replace concat <<
             """,
         "File" => """
@@ -59,7 +59,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
             """,
         "KeyError" => " key receiver ",
         "Hash" => """
-             compare_by_identity compare_by_identity? rehash length size empty? [] []= to_a to_h to_hash
+             compare_by_identity compare_by_identity? rehash length size empty? [] []= deconstruct_keys to_a to_h to_hash
              each each_pair keys values key? has_key? include? delete fetch clear merge update default
              default= default_proc default_proc= values_at fetch_values compact compact! except slice
             """,
@@ -309,6 +309,10 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
         }
         if a.kind == .Native && a.owner == 7 {
             return symbol_operation(vm.code.names[a.id]) == symbol_operation(vm.code.names[b.id])
+        }
+        if a.kind == .Native && a.owner == vm.struct_class {
+            return (vm.code.names[a.id] is "to_a" | "deconstruct" | "values") &&
+                   (vm.code.names[b.id] is "to_a" | "deconstruct" | "values")
         }
         if a.kind == .Native && a.owner == vm.match_class {
             let first = vm.code.names[a.id]

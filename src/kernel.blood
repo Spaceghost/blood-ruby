@@ -87,6 +87,8 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     }
     if obj is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) { return true }
     if name == "path" && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.load_error_class) { return true }
+    if obj is .Object(id) && vm.classes[vm.heap.cells[id].klass].parent == vm.struct_class &&
+       (name is "deconstruct" | "deconstruct_keys") { return true }
     if obj == .Class(7) && name == "all_symbols" { return true }
     if obj == .Class(vm.file_class) && name == "for_fd" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }

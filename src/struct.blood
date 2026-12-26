@@ -106,7 +106,32 @@ priv fn struct_method(mut vm: Vm, obj: Value, k: u64, name: str, args: [Value], 
         if name == "members" { values.push(.Symbol(member.name)) }
         else { values.push(get_field(vm, obj, member.field)) }
     }
-    if name == "to_h" {
+    if name == "deconstruct" && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if name == "deconstruct_keys" && args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    if name == "deconstruct_keys" && args[0] != .Nil {
+        let .Array(keys) = args[0] else {
+            return problem(mut vm, "TypeError", "wrong argument type ${class_name(vm, args[0])} (expected Array or nil)")
+        }
+        let out = alloc(mut vm.heap, Cell {})
+        if vm.heap.cells[keys].items.len() <= n {
+            let top = vm.roots.len()
+            vm.roots.push(.Hash(out))
+            for i in 0..vm.heap.cells[keys].items.len() {
+                if i >= vm.heap.cells[keys].items.len() { break }
+                let key = vm.heap.cells[keys].items[i]
+                vm.roots.push(key)
+                let lookup = if key is .String(_) | .Symbol(_) { key } else { implicit_int(mut vm, key) }
+                if vm.signal.kind != .Normal { break }
+                let index = member_index(vm, k, lookup)
+                if index >= n { break }
+                hash_put(mut vm, out, key, values[index])
+                if vm.signal.kind != .Normal { break }
+            }
+            vm.roots.truncate(top)
+        }
+        return .Hash(out)
+    }
+    if name == "to_h" || name == "deconstruct_keys" {
         let id = alloc(mut vm.heap, Cell {})
         for i in 0..n {
             let key = vm.classes[k].members[i].name

@@ -8,7 +8,8 @@ priv enum Form {
     Name, Defined, Ivar, Global, Const, Array, Hash, Pair, Range, Send, SafeSend,
     Unary, Binary, Assign, Parallel, Seq, If, While, For, Case, When,
     Return, Break, Next, Redo, Def, Class, Module, Block, Param, Yield, Super,
-    Begin, Rescue, Splat, KwSplat, BlockArg, AtEnd
+    Begin, Rescue, Splat, KwSplat, BlockArg, AtEnd,
+    PatternCase, Capture, Pinned, Alternatives, MatchAs, ArrayPattern, FindPattern, HashPattern
 }
 
 priv struct Node {
@@ -86,7 +87,7 @@ priv fn separators(mut p: Parser) {
 
 priv fn body_end(p: Parser) -> bool {
     (kind(p) is .Eof | .Middle | .Tail) || at(p, "end") || at(p, "else") ||
-    at(p, "elsif") || at(p, "when") || at(p, "rescue") || at(p, "ensure") ||
+    at(p, "elsif") || at(p, "when") || at(p, "in") || at(p, "rescue") || at(p, "ensure") ||
     at(p, "}") || at(p, ")")
 }
 
@@ -487,6 +488,17 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
     let first = primary(mut p, allow_do)?
     let left = postfix(mut p, first, allow_do)?
     loop {
+        // Hash entries, keyword arguments and rescue bindings own their =>.
+        // At statement precedence it instead requires a successful match.
+        if min_bp < 3 && (at(p, "in") || at(p, "=>")) {
+            let line = here(p)
+            let text = token_text(mut p)
+            newlines(mut p)
+            let pattern = pattern_root(mut p)?
+            let arm = add_node(mut p, Node { k: .When, line, a: pattern })
+            left = add_node(mut p, Node { k: .PatternCase, line, text, a: left, list: [arm] })
+            continue
+        }
         let bp = precedence(p)
         if p.depth == p.block_default && at(p, "|") { break }
         if bp == 0 || (bp < min_bp && !(bp == 4 && (p.nodes[left].k is .Name | .Ivar | .Global | .Const | .Send))) { break }

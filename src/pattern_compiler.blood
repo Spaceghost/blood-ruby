@@ -1,0 +1,180 @@
+namespace blood_ruby
+
+// During a match the subject, cached top-level array, last missing-key
+// receiver and its key occupy four slots. Nested tests use later scratch
+// slots, so a capture or guard never reevaluates the subject.
+priv fn gen_match_case(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    reserve_slots(mut b, dst + 5)
+    generate(mut b, mut prog, nodes, n.a, dst)?
+    simple(mut b, .Nil, dst+1, 0, n.line)
+    let exits: Vec<u64> = []
+    for item in n.list {
+        let arm = nodes[item]
+        let misses: Vec<u64> = []
+        simple(mut b, .Nil, dst+3, 0, arm.line)
+        gen_match_test(mut b, mut prog, nodes, arm.a, dst, dst+4, dst, mut misses)?
+        if arm.b != 0 {
+            generate(mut b, mut prog, nodes, arm.b, dst+4)?
+            misses.push(branch(mut b, if arm.text == "unless" { .If } else { .Unless }, dst+4, arm.line))
+        }
+        if n.text == "case" { generate(mut b, mut prog, nodes, arm.c, dst)? }
+        else { simple(mut b, if n.text == "in" { .True } else { .Nil }, dst, 0, arm.line) }
+        exits.push(branch(mut b, .Jump, 0, arm.line))
+        for miss in misses { patch(mut b, miss) }
+    }
+    if n.text == "in" { simple(mut b, .False, dst, 0, n.line) }
+    else if n.b != 0 { generate(mut b, mut prog, nodes, n.b, dst)? }
+    else { simple(mut b, .PatternFail, dst, n.list.len(), n.line) }
+    for pc in exits { patch(mut b, pc) }
+}
+
+priv fn gen_match_test(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, src: u64,
+                       temp: u64, root: u64, mut misses: Vec<u64>) fails { Syntax } {
+    if id == 0 { return }
+    let n = nodes[id]
+    let line = n.line
+    reserve_slots(mut b, temp + 1)
+    match n.k {
+        .Capture => write_var(mut b, mut prog, nodes[n.a], src)?,
+        .MatchAs => {
+            gen_match_test(mut b, mut prog, nodes, n.a, src, temp, root, mut misses)?
+            gen_match_test(mut b, mut prog, nodes, n.b, src, temp, root, mut misses)?
+        },
+        .Alternatives => {
+            let matched: Vec<u64> = []
+            for i in 0..n.list.len() {
+                if i+1 == n.list.len() {
+                    gen_match_test(mut b, mut prog, nodes, n.list[i], src, temp, root, mut misses)?
+                } else {
+                    let retry: Vec<u64> = []
+                    gen_match_test(mut b, mut prog, nodes, n.list[i], src, temp, root, mut retry)?
+                    matched.push(branch(mut b, .Jump, 0, line))
+                    for pc in retry { patch(mut b, pc) }
+                    simple(mut b, .Nil, root+3, 0, line)
+                }
+            }
+            for pc in matched { patch(mut b, pc) }
+        },
+        .ArrayPattern | .FindPattern | .HashPattern => {
+            // A qualified pattern checks its class before the protocol call.
+            if n.a != 0 { gen_match_test(mut b, mut prog, nodes, n.a, src, temp, root, mut misses)? }
+            if n.k == .HashPattern {
+                gen_match_keys(mut b, mut prog, nodes, n, src, temp, root, mut misses)?
+            } else {
+                let cache = if src == root { root+1 } else { NO_SLOT }
+                emit(mut b, .PatternArray, temp, src, cache, 0, line)
+                misses.push(branch(mut b, .Unless, temp, line))
+                if n.k == .FindPattern {
+                    gen_find_items(mut b, mut prog, nodes, n, temp, root, mut misses)?
+                } else {
+                    gen_match_items(mut b, mut prog, nodes, n, temp, root, mut misses)?
+                }
+            }
+        },
+        _ => {
+            let test_id = if n.k == .Pinned { n.a } else { id }
+            generate(mut b, mut prog, nodes, test_id, temp)?
+            let name = intern(mut prog, "===")
+            emit(mut b, .CaseEq, temp, temp, src, name, line)
+            misses.push(branch(mut b, .Unless, temp, line))
+        },
+    }
+}
+
+priv fn gen_match_items(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, base: u64,
+                        root: u64, mut misses: Vec<u64>) fails { Syntax } {
+    reserve_slots(mut b, base + 2)
+    let rest = NO_SLOT
+    for i in 0..n.list.len() { if nodes[n.list[i]].k == .Splat { rest = i } }
+    let has_rest: u64 = if rest != NO_SLOT { 1 } else { 0 }
+    emit(mut b, .PatternSize, base+1, base, n.list.len()-has_rest, has_rest, n.line)
+    misses.push(branch(mut b, .Unless, base+1, n.line))
+    for i in 0..n.list.len() {
+        let id = n.list[i]
+        let item = nodes[id]
+        if i == rest {
+            if item.a == 0 { continue }
+            emit(mut b, .Rest, base+1, base, i, n.list.len()-i-1, item.line)
+            id = item.a
+        } else {
+            let pos = if i > rest { i-1 } else { i }
+            let back = if i > rest { n.list.len()-i } else { 0 }
+            emit(mut b, .Destructure, base+1, base, pos, back, item.line)
+        }
+        gen_match_test(mut b, mut prog, nodes, id, base+1, base+2, root, mut misses)?
+    }
+}
+
+// Find patterns slide a window across one deconstructed array. Prefix
+// and suffix captures are materialized only after all interior tests hit.
+priv fn gen_find_items(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, base: u64,
+                       root: u64, mut misses: Vec<u64>) fails { Syntax } {
+    reserve_slots(mut b, base + 4)
+    let width = n.list.len()-2
+    simple(mut b, .Int, base+1, 0, n.line)
+    let start = b.fun.code.len()
+    emit(mut b, .PatternSize, base+2, base, width, base+1, n.line)
+    misses.push(branch(mut b, .Unless, base+2, n.line))
+    let retry: Vec<u64> = []
+    for i in 0..width {
+        emit(mut b, .WindowItem, base+2, base, base+1, i, n.line)
+        gen_match_test(mut b, mut prog, nodes, n.list[i+1], base+2, base+3, root, mut retry)?
+    }
+    let sides: Vec<u64> = [0, width+1]
+    for i in sides {
+        let capture = nodes[n.list[i]].a
+        if capture == 0 { continue }
+        emit(mut b, .WindowRest, base+2, base, base+1, i, n.line)
+        gen_match_test(mut b, mut prog, nodes, capture, base+2, base+3, root, mut misses)?
+    }
+    let done = branch(mut b, .Jump, 0, n.line)
+    for pc in retry { patch(mut b, pc) }
+    simple(mut b, .Nil, root+3, 0, n.line)
+    simple(mut b, .Int, base+2, 1, n.line)
+    emit(mut b, .Add, base+1, base+1, base+2, 0, n.line)
+    simple(mut b, .Jump, 0, start, n.line)
+    patch(mut b, done)
+}
+
+priv fn gen_match_keys(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, src: u64,
+                       base: u64, root: u64, mut misses: Vec<u64>) fails { Syntax } {
+    let count = n.list.len()
+    reserve_slots(mut b, base + count + 3)
+    if n.text == "rest" || n.text == "exact" {
+        simple(mut b, .Nil, base+1, 0, n.line)
+    } else {
+        for i in 0..count {
+            let key = intern(mut prog, nodes[n.list[i]].text)
+            simple(mut b, .Symbol, base+1+i, key, n.line)
+        }
+        simple(mut b, .Array, base+1, count, n.line)
+    }
+    emit(mut b, .PatternHash, base, src, base+1, 0, n.line)
+    misses.push(branch(mut b, .Unless, base, n.line))
+    for pair in n.list {
+        let key = intern(mut prog, nodes[pair].text)
+        emit(mut b, .PatternKey, base+1, base, key, root+2, n.line)
+        misses.push(branch(mut b, .Unless, base+1, n.line))
+    }
+    let get = intern(mut prog, "[]")
+    for pair in n.list {
+        let key = intern(mut prog, nodes[pair].text)
+        simple(mut b, .Symbol, base+1, key, n.line)
+        emit(mut b, .Get, base+1, base, base+1, get, n.line)
+        gen_match_test(mut b, mut prog, nodes, nodes[pair].a, base+1, base+2, root, mut misses)?
+    }
+    if n.text == "exact" {
+        emit(mut b, .PatternSize, base+1, base, count, 0, n.line)
+        misses.push(branch(mut b, .Unless, base+1, n.line))
+    }
+    if n.b != 0 {
+        let except = intern(mut prog, "except")
+        copy_reg(mut b, base+1, base, n.line)
+        for i in 0..count {
+            let key = intern(mut prog, nodes[n.list[i]].text)
+            simple(mut b, .Symbol, base+2+i, key, n.line)
+        }
+        emit(mut b, .Call, base+1, except, count, EXPLICIT_CALL, n.line)
+        gen_match_test(mut b, mut prog, nodes, n.b, base+1, base+2, root, mut misses)?
+    }
+}

@@ -60,6 +60,13 @@ priv fn parse_case(mut p: Parser) -> u64 fails { Syntax } {
     let subject: u64 = if separator(p) || at(p, "when") { 0 } else { expression(mut p, 1, true)? }
     separators(mut p)
     let arms: Vec<u64> = []
+    if subject != 0 && at(p, "in") {
+        while accept(mut p, "in") { arms.push(match_arm(mut p)?) }
+        if at(p, "when") { fail pattern_syntax(p, "unexpected 'when' after 'in'") }
+        let other = if accept(mut p, "else") { statement_list(mut p)? } else { 0 }
+        expect(mut p, "end")?
+        return add_node(mut p, Node { k: .PatternCase, line, text: "case", a: subject, b: other, list: arms })
+    }
     while accept(mut p, "when") {
         let at_line = here(p)
         let matches: Vec<u64> = []
@@ -75,6 +82,7 @@ priv fn parse_case(mut p: Parser) -> u64 fails { Syntax } {
         let body = statement_list(mut p)?
         arms.push(add_node(mut p, Node { k: .When, line: at_line, list: matches, a: body }))
     }
+    if at(p, "in") { fail pattern_syntax(p, "unexpected 'in' after 'when'") }
     if arms.is_empty() { fail unexpected(p, "'when'") }
     let other: u64 = if accept(mut p, "else") { statement_list(mut p)? } else { 0 }
     expect(mut p, "end")?

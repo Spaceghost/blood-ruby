@@ -11,6 +11,7 @@ priv enum Op {
     BitAnd, BitOr, Xor, Shl, Shr, CaseEq, CaseSplat, Match, NotMatch, Neg, Pos, Not, Invert,
     Jump, Transfer, Unless, If, IfNil, HasArg, HasKeyword, Call, Proc, AtEnd, Define, OpenClass,
     Return, Break, Next, Redo, Finish, Protect, Rescue, RescueMatch, ClearError, Reraise,
+    PatternArray, PatternHash, PatternKey, PatternSize, PatternFail, WindowItem, WindowRest,
     Ensure, EndEnsure
 }
 
@@ -157,7 +158,13 @@ priv fn gather(mut b: Builder, nodes: Vec<Node>, id: u64, depth: u64) fails { Sy
                 b.implicit = std.num.max(b.implicit, n.text.byte(1).to_u64() - 48)
             }
         },
-        .Assign => declare(mut b, nodes[n.a]),
+        .Assign | .Capture => declare(mut b, nodes[n.a]),
+        .Pinned => {
+            let var = nodes[n.a]
+            if var.k == .Name && resolve(b, var.text).1 == NO_SLOT {
+                fail syntax(var, "${var.text}: no such local variable")
+            }
+        },
         .Parallel => {
             declare_pattern(mut b, nodes, id, false)
             gather(mut b, nodes, n.a, depth + 1)?

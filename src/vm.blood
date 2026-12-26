@@ -438,6 +438,8 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 } else if ins.w != 0 && (a is .Object(_) | .Class(_)) && (find_method(vm, a, ins.w).is_some() ||
                           (a is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
                     send(mut vm, a, ins.w, [b], .Nil)
+                } else if ins.op == .CaseEq && a is .Proc(_) {
+                    call_block(mut vm, a, [b])
                 } else if ins.op is .Match | .NotMatch {
                     regexp_op(mut vm, ins.op, a, b)
                 } else {
@@ -560,6 +562,59 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .Finish => { return .Leave(vm.regs[x]) },
             .Protect => {
                 vm.handlers.push(Handler { frame: f.serial, start_pc: pc, end_pc: ins.w, rescue_pc: y, ensure_pc: z, previous: vm.exception })
+            },
+            .PatternArray => {
+                let cached = if z == NO_SLOT { Value.Nil } else { vm.regs[base+z] }
+                if cached != .Nil { vm.regs[x] = cached }
+                else {
+                    let value = vm.regs[base+y]
+                    let parts = pattern_parts(mut vm, value, false, .Nil)
+                    if z != NO_SLOT { vm.regs[base+z] = parts }
+                    vm.regs[x] = parts
+                }
+            },
+            .PatternHash => {
+                let value = vm.regs[base+y]
+                let keys = vm.regs[base+z]
+                let parts = pattern_parts(mut vm, value, true, keys)
+                vm.regs[x] = parts
+            },
+            .PatternSize => {
+                let value = vm.regs[base+y]
+                let len = vm.heap.cells[cell_id(value)].items.len()
+                if value is .Hash(_) { len /= 2 }
+                let start = if ins.w > 1 { int_or(vm.regs[base+ins.w], 0).to_u64() } else { 0 }
+                vm.regs[x] = boolean(if ins.w == 0 { len == z } else { len >= start + z })
+            },
+            .PatternKey => {
+                let value = vm.regs[base+y]
+                let key = symbol_id(mut vm, "key?")
+                let found = if find_method(vm, value, key).is_some() {
+                    truth(send(mut vm, value, key, [.Symbol(z)], .Nil))
+                } else { dict_find(vm.heap, cell_id(value), .Symbol(z)) != NO_SLOT }
+                if !found {
+                    vm.regs[base+ins.w] = value
+                    vm.regs[base+ins.w+1] = .Symbol(z)
+                }
+                vm.regs[x] = boolean(found)
+            },
+            .WindowItem | .WindowRest => {
+                let id = cell_id(vm.regs[base+y])
+                let pos = int_or(vm.regs[base+z], 0).to_u64()
+                if ins.op == .WindowItem { vm.regs[x] = item_at(vm.heap.cells[id].items, pos+ins.w) }
+                else {
+                    let len = vm.heap.cells[id].items.len()
+                    let start = if ins.w == 0 { 0 } else { std.num.min(len, pos+ins.w-1) }
+                    let stop = if ins.w == 0 { std.num.min(len, pos) } else { len }
+                    let values = vm.heap.cells[id].items.slice(start, stop)
+                    vm.regs[x] = array_value(mut vm.heap, values)
+                }
+            },
+            .PatternFail => {
+                let subject = vm.regs[x]
+                let object = vm.regs[x+2]
+                let key = if y == 1 { vm.regs[x+3] } else { Value.Nil }
+                let _ = pattern_failure(mut vm, subject, object, key)
             },
             .CaseSplat => {
                 let item = vm.regs[base + y]

@@ -105,7 +105,8 @@ priv fn regexp_build(mut vm: Vm, id: u64, bits: u64) -> Value {
             }
         }
         index = vm.matchers.len()
-        vm.matchers.push(Pattern { engine, names, calls })
+        let anchor = if expr.contains("\\G") { expr } else { "" }
+        vm.matchers.push(Pattern { engine, names, calls, anchor })
         vm.patterns.insert(key, index)
     }
     .Object(alloc(mut vm.heap, Cell { klass: vm.regexp_class, regexp: true, text, meta: index, home: options, encoding: enc, octets }))

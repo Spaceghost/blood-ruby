@@ -228,6 +228,9 @@ priv fn text_matches(a: Cell, b: Cell, method: str) -> bool {
 priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.String(id)
     let first = arg_at(args, 0)
+    if name is "index" | "rindex" | "byteindex" | "byterindex" {
+        return string_search(mut vm, id, args, name is "rindex" | "byterindex", name is "byteindex" | "byterindex")
+    }
     if (name is "strip" | "strip!" | "lstrip" | "lstrip!" | "rstrip" | "rstrip!") &&
        vm.heap.cells[id].octets && vm.heap.cells[id].encoding == .Utf8 {
         let bytes = string_bytes(vm.heap.cells[id])
@@ -345,10 +348,6 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                 if text_matches(vm.heap.cells[id], vm.heap.cells[i], name) { return .True }
             }
             .False
-        },
-        "index" | "rindex" => {
-            let idx = if name == "index" { s.find(needle) ?? NO_SLOT } else { s.rfind(needle) ?? NO_SLOT }
-            if idx == NO_SLOT { .Nil } else { .Int(s[..idx].char_count().to_i64()) }
         },
         "ord" => {
             if s.is_empty() { return problem(mut vm, "ArgumentError", "empty string") }

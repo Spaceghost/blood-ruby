@@ -61,6 +61,7 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
     match name {
         "length" | "size" => .Int(n.to_i64()),
         "empty?" => boolean(n == 0),
+        "deconstruct" => if args.is_empty() { recv } else { wrong_count(mut vm, args.len(), 0) },
         "to_a" | "to_ary" => recv,
         "replace" => {
             if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }

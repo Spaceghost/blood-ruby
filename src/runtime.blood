@@ -318,6 +318,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.dir_class = create_class(mut vm, "Dir", 0, false)
     vm.classes[vm.dir_class].mixins.push(vm.enumerable)
     rebuild_chains(mut vm)
+    pattern_errors(mut vm, std_error)
     let io_error = create_class(mut vm, "IOError", std_error, false)
     let _ = create_class(mut vm, "EOFError", io_error, false)
     let system_error = create_class(mut vm, "SystemCallError", std_error, false)

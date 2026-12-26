@@ -532,6 +532,7 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
         .Send | .SafeSend | .Yield | .Super => gen_call(mut b, mut prog, nodes, n, dst)?,
         .If => gen_if(mut b, mut prog, nodes, n, dst)?,
         .Case => gen_case(mut b, mut prog, nodes, n, dst)?,
+        .PatternCase => gen_match_case(mut b, mut prog, nodes, n, dst)?,
         .While => gen_while(mut b, mut prog, nodes, n, dst)?,
         .For => {
             generate(mut b, mut prog, nodes, n.a, dst)?
