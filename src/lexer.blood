@@ -9,7 +9,7 @@ pub struct Syntax {
 
 @derive(Copy, Eq, Show)
 priv enum Tk {
-    Word, Ivar, Global, Integer, Real, Text, Head, Middle, Tail, Regexp, Flags, Op, Newline, Eof
+    Word, Ivar, Global, Integer, Real, Rational, Text, Head, Middle, Tail, Regexp, Flags, Op, Newline, Eof
 }
 
 priv struct Token {
@@ -249,6 +249,7 @@ priv fn read_number(mut l: Scanner, s: str) -> Tk {
     l.pos += 1
     if s.byte(start) == '0' && byte_at(s, l.pos) is 'x' | 'X' | 'b' | 'B' | 'o' | 'O' | 'd' | 'D' {
         while ident(byte_at(s, l.pos)) { l.pos += 1 }
+        if s.byte(l.pos-1) == 'r' { return .Rational }
         return .Integer
     }
     let kind = Tk.Integer
@@ -257,6 +258,10 @@ priv fn read_number(mut l: Scanner, s: str) -> Tk {
         kind = .Real
         l.pos += 1
         while digit(byte_at(s, l.pos)) || byte_at(s, l.pos) == '_' { l.pos += 1 }
+    }
+    if byte_at(s, l.pos) == 'r' && !ident(byte_at(s, l.pos + 1)) {
+        l.pos += 1
+        return .Rational
     }
     if byte_at(s, l.pos) is 'e' | 'E' {
         kind = .Real

@@ -408,6 +408,14 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
         .False => simple(mut b, .False, dst, 0, ln),
         .Receiver => simple(mut b, .Receiver, dst, 0, ln),
         .Int => integer_literal(mut b, mut prog, n, dst)?,
+        .Rational => {
+            let text = n.text[..n.text.len()-1].clone().replace("_", "")
+            let .Some(value) = decimal_ratio(text, true) else { fail syntax(n, "invalid rational literal") }
+            let idx = prog.integers.len()
+            prog.integers.push(value.n)
+            prog.integers.push(value.d)
+            simple(mut b, .Rational, dst, idx, ln)
+        },
         .Float => {
             let v = std.num.parse_f64(n.text.replace("_", "")) catch {
                 std.Malformed { .. } => { fail syntax(n, "invalid floating-point literal") }

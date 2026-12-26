@@ -66,6 +66,11 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
         .Int(i) => "$i",
         .Big(i) => vm.heap.cells[i].large.to_str(),
         .Float(f) => format_float(f),
+        .Rational(i) => {
+            let n = format_value(vm, vm.heap.cells[i].items[0], false, mut path)
+            let d = format_value(vm, vm.heap.cells[i].items[1], false, mut path)
+            if inspect { "($n/$d)" } else { "$n/$d" }
+        },
         .String(i) => if inspect { quoted_text(vm.heap.cells[i].text) } else { vm.heap.cells[i].text.clone() },
         .Symbol(i) => if inspect { ":${symbol_text(vm.code.names[i])}" } else { vm.code.names[i].clone() },
         .Class(k) => vm.classes[k].name.clone(),

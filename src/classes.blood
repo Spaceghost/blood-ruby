@@ -79,7 +79,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
             if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
             return block
         },
-        "Binding" | "Method" | "Enumerator" | "MatchData" | "Integer" | "Float" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
+        "Binding" | "Method" | "Enumerator" | "MatchData" | "Integer" | "Float" | "Rational" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
             return no_method(mut vm, .Class(k), "new")
         },
         _ => (),

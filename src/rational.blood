@@ -1,0 +1,221 @@
+namespace blood_ruby
+
+// A Rational owns two normalized Integers. Keep them as ordinary Ruby
+// values, so the GC traces large numerators and denominators normally.
+priv struct Ratio {
+    n: std.bigint.BigInt
+    d: std.bigint.BigInt = std.bigint.BigInt.one()
+}
+
+priv fn ratio_parts(h: Heap, v: Value) -> Ratio {
+    if v is .Rational(id) {
+        return Ratio { n: wide(h, h.cells[id].items[0]), d: wide(h, h.cells[id].items[1]) }
+    }
+    Ratio { n: wide(h, v) }
+}
+
+priv fn integer_gcd(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    let x = a.abs()
+    let y = b.abs()
+    while !y.is_zero() {
+        let r = x.rem(y) ?? std.bigint.BigInt.zero()
+        x = y
+        y = r
+    }
+    x
+}
+
+priv fn ratio_value(mut vm: Vm, move n: std.bigint.BigInt, move d: std.bigint.BigInt) -> Value {
+    if d.is_zero() { return zero_division(mut vm) }
+    if d.is_neg() { n = n.neg(); d = d.neg() }
+    if d.bit_len() > 1 {
+        let gcd = integer_gcd(n, d)
+        if gcd.bit_len() > 1 {
+            n = n.div(gcd) ?? std.bigint.BigInt.zero()
+            d = d.div(gcd) ?? std.bigint.BigInt.one()
+        }
+    }
+    let top = large_value(mut vm.heap, n)
+    let bottom = large_value(mut vm.heap, d)
+    .Rational(alloc(mut vm.heap, Cell { items: [top, bottom], frozen: true }))
+}
+
+priv fn ten_power(e: u64) -> std.bigint.BigInt {
+    std.bigint.BigInt.from_i64(10).pow(e.to_u32())
+}
+
+// Parse the decimal digits directly, without an intervening binary float.
+priv fn decimal_ratio(text: str, literal: bool) -> Option<Ratio> {
+    let radix: u32 = 10
+    let skip: u64 = 0
+    if literal && text.len() > 1 && text.byte(0) == '0' && !text.contains(".") {
+        skip = 2
+        radix = match text.byte(1) {
+            'x' | 'X' => 16, 'o' | 'O' => 8, 'b' | 'B' => 2, 'd' | 'D' => 10,
+            _ => { skip = 1; 8 },
+        }
+    }
+    let exp: i64 = 0
+    let end = text.len()
+    if !literal {
+        end = std.num.min(text.find("e") ?? end, text.find("E") ?? end)
+        if end < text.len() {
+            exp = std.num.parse_i64(text[end+1..]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
+            if exp < -100000 || exp > 100000 { return .None }
+        }
+    }
+    let s = text[skip..end].clone()
+    if (try s.find(".")) is .Ok(i) {
+        if s[i+1..].contains(".") { return .None }
+        exp -= (s.len() - i - 1).to_i64()
+    }
+    let digits = s.replace(".", "")
+    let n = std.bigint.BigInt.parse_radix(digits, radix) catch { std.Malformed { .. } => { return .None } }
+    if exp > 0 { return .Some(Ratio { n: n.mul(ten_power(exp.to_u64())) }) }
+    if exp < 0 { return .Some(Ratio { n, d: ten_power((-exp).to_u64()) }) }
+    .Some(Ratio { n })
+}
+
+priv fn text_rational(mut vm: Vm, text: str) -> Value {
+    let s = text.trim().replace("_", "")
+    let slash = s.find("/") ?? s.len()
+    let .Some(top) = decimal_ratio(s[..slash], false) else { return problem(mut vm, "ArgumentError", "invalid value for Rational") }
+    if slash == s.len() { return ratio_value(mut vm, top.n, top.d) }
+    let bottom = std.bigint.BigInt.parse(s[slash+1..]) catch {
+        std.Malformed { .. } => { return problem(mut vm, "ArgumentError", "invalid value for Rational") }
+    }
+    ratio_value(mut vm, top.n, top.d.mul(bottom))
+}
+
+priv fn to_ratio(mut vm: Vm, v: Value) -> Value {
+    if v is .Rational(_) { return v }
+    if v is .Int(_) | .Big(_) {
+        let n = wide(vm.heap, v)
+        return ratio_value(mut vm, n, std.bigint.BigInt.one())
+    }
+    if v is .String(id) {
+        let text = vm.heap.cells[id].text.clone()
+        return text_rational(mut vm, text)
+    }
+    if v is .Float(f) {
+        if !f.is_finite() { return problem(mut vm, "FloatDomainError", "non-finite float") }
+        let bits = f.to_bits()
+        let e = (bits >> 52) & 2047
+        let mantissa = bits & 0xfffffffffffff
+        if e != 0 { mantissa += 1 << 52 }
+        let n = std.bigint.BigInt.from_u64(mantissa)
+        if f < 0.0 { n = n.neg() }
+        let d = std.bigint.BigInt.one()
+        if e >= 1075 { n = n.shl(e - 1075) } else { d = d.shl(1075 - std.num.max(e, 1)) }
+        return ratio_value(mut vm, n, d)
+    }
+    problem(mut vm, "TypeError", "can't convert to Rational")
+}
+
+priv fn make_rational(mut vm: Vm, args: [Value]) -> Value {
+    if args.is_empty() || args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
+    let top = to_ratio(mut vm, args[0])
+    if args.len() == 1 || vm.signal.kind != .Normal { return top }
+    let bottom = to_ratio(mut vm, args[1])
+    if vm.signal.kind != .Normal { return .Nil }
+    ratio_op(mut vm, .Div, top, bottom)
+}
+
+priv fn ratio_compare(h: Heap, a: Value, b: Value) -> i64 {
+    let x = ratio_parts(h, a)
+    let y = ratio_parts(h, b)
+    let left = x.n.mul(y.d)
+    let right = y.n.mul(x.d)
+    if left < right { -1 } else if left > right { 1 } else { 0 }
+}
+
+priv fn ratio_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
+    if op is .Eq | .Ne | .CaseEq | .Lt | .Le | .Gt | .Ge | .Cmp {
+        let cmp = ratio_compare(vm.heap, a, b)
+        return int_op(mut vm, op, cmp, 0)
+    }
+    let x = ratio_parts(vm.heap, a)
+    let y = ratio_parts(vm.heap, b)
+    if op == .Pow {
+        if y.d.bit_len() > 1 { return .Float(floating(vm.heap, a).pow(floating(vm.heap, b))) }
+        let power = y.n.abs().to_u64_checked() ?? NO_SLOT
+        let limit = std.bigint.MAX_LIMBS * 64
+        if power > limit / std.num.max(x.n.bit_len(), x.d.bit_len()) { return too_large(mut vm) }
+        let n = x.n.pow(power.to_u32())
+        let d = x.d.pow(power.to_u32())
+        if y.n.is_neg() { return ratio_value(mut vm, d, n) }
+        return ratio_value(mut vm, n, d)
+    }
+    if std.num.max(x.n.bit_len(), x.d.bit_len()) + std.num.max(y.n.bit_len(), y.d.bit_len()) >= std.bigint.MAX_LIMBS * 64 {
+        return too_large(mut vm)
+    }
+    if op == .Mul { return ratio_value(mut vm, x.n.mul(y.n), x.d.mul(y.d)) }
+    let left = x.n.mul(y.d)
+    let right = y.n.mul(x.d)
+    if op == .Div { return ratio_value(mut vm, left, right) }
+    let bottom = x.d.mul(y.d)
+    match op {
+        .Add => ratio_value(mut vm, left.add(right), bottom),
+        .Sub => ratio_value(mut vm, left.sub(right), bottom),
+        .Mod => {
+            let r = left.rem(right) catch { std.DivByZero { .. } => { return zero_division(mut vm) } }
+            if !r.is_zero() && r.is_neg() != right.is_neg() { r = r.add(right) }
+            ratio_value(mut vm, r, bottom)
+        },
+        _ => problem(mut vm, "TypeError", "invalid Rational operation"),
+    }
+}
+
+priv fn ratio_round(mut vm: Vm, v: Value, name: str, places: i64) -> Value {
+    if places > 100000 || places < -100000 { return too_large(mut vm) }
+    let x = ratio_parts(vm.heap, v)
+    if places > 0 { x.n = x.n.mul(ten_power(places.to_u64())) }
+    if places < 0 { x.d = x.d.mul(ten_power((-places).to_u64())) }
+    let qr = x.n.div_rem(x.d) catch { std.DivByZero { .. } => { return zero_division(mut vm) } }
+    let n = qr.0.clone()
+    if !qr.1.is_zero() {
+        let neg = x.n.is_neg()
+        if (name == "floor" && neg) || (name == "ceil" && !neg) ||
+           (name == "round" && qr.1.abs().shl(1) >= x.d) {
+            n = n.add(std.bigint.BigInt.from_i64(if neg { -1 } else { 1 }))
+        }
+    }
+    if places > 0 { return ratio_value(mut vm, n, ten_power(places.to_u64())) }
+    if places < 0 { n = n.mul(ten_power((-places).to_u64())) }
+    large_value(mut vm.heap, n)
+}
+
+priv fn rational_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Option<Value> {
+    let first = arg_at(args, 0)
+    if name == "to_r" { return .Some(to_ratio(mut vm, recv)) }
+    if name == "gcd" || name == "lcm" {
+        if !(recv is .Int(_) | .Big(_)) || !(first is .Int(_) | .Big(_)) {
+            return .Some(problem(mut vm, "TypeError", "expected an integer"))
+        }
+        let x = wide(vm.heap, recv)
+        let y = wide(vm.heap, first)
+        let n = integer_gcd(x, y)
+        if name == "lcm" && !n.is_zero() { n = (x.div(n) ?? std.bigint.BigInt.zero()).mul(y).abs() }
+        return .Some(large_value(mut vm.heap, n))
+    }
+    if name == "numerator" || name == "denominator" {
+        if recv is .Int(_) | .Big(_) { return .Some(if name == "numerator" { recv } else { .Int(1) }) }
+        let ratio = to_ratio(mut vm, recv)
+        let .Rational(i) = ratio else { return .Some(.Nil) }
+        return .Some(vm.heap.cells[i].items[if name == "numerator" { 0u64 } else { 1u64 }])
+    }
+    if name == "quo" && numeric(first) {
+        if recv is .Float(_) || first is .Float(_) { return .Some(binary(mut vm, .Div, recv, first)) }
+        return .Some(ratio_op(mut vm, .Div, recv, first))
+    }
+    if name == "div" && numeric(first) && (recv is .Rational(_) || first is .Rational(_)) &&
+       !(recv is .Float(_)) && !(first is .Float(_)) {
+        let q = ratio_op(mut vm, .Div, recv, first)
+        if vm.signal.kind != .Normal { return .Some(.Nil) }
+        return .Some(ratio_round(mut vm, q, "floor", 0))
+    }
+    if recv is .Rational(_) && name is "floor" | "ceil" | "round" | "truncate" | "to_i" | "to_int" {
+        return .Some(ratio_round(mut vm, recv, name, int_or(first, 0)))
+    }
+    .None
+}

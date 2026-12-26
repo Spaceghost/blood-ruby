@@ -83,6 +83,7 @@ priv struct Vm {
     features: Features = Features {}
     regexp_class: u64 = 0
     match_class: u64 = 0
+    rational_class: u64 = 0
     enum_class: u64 = 0
     enumerable: u64 = 0
     method_class: u64 = 0
@@ -154,6 +155,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     for name in errors { let _ = create_class(mut vm, name, std_error, false) }
     vm.classes[std_error + 10].parent = std_error + 6
     vm.classes[std_error + 11].parent = std_error + 7
+    let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
     let _ = create_class(mut vm, "SystemStackError", exc, false)
     let _ = create_class(mut vm, "Math", 0, true)
     let kernel = create_class(mut vm, "Kernel", 0, true)
@@ -161,6 +163,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let _ = create_class(mut vm, "GC", 0, true)
     let enumerable = create_class(mut vm, "Enumerable", 0, true)
     vm.enumerable = enumerable
+    vm.rational_class = create_class(mut vm, "Rational", 13, false)
     vm.enum_class = create_class(mut vm, "Enumerator", 0, false)
     vm.classes[vm.enum_class].mixins.push(enumerable)
     vm.method_class = create_class(mut vm, "Method", 0, false)
@@ -222,7 +225,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
 priv fn class_of(vm: Vm, v: Value) -> u64 {
     match v {
         .Nil => 2, .True => 3, .False => 4, .Int(_) | .Big(_) => 5, .Float(_) => 6,
-        .Symbol(_) => 7, .String(_) => 8, .Array(_) => 9, .Hash(_) => 10,
+        .Rational(_) => vm.rational_class, .Symbol(_) => 7, .String(_) => 8, .Array(_) => 9, .Hash(_) => 10,
         .Range(_) => 11, .Proc(_) => 12, .Class(k) => if vm.classes[k].is_module { 14 } else { 1 },
         .Object(i) => vm.heap.cells[i].klass, .Env(_) => 0,
     }

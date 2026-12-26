@@ -308,3 +308,19 @@ test "prepend, extend, and transitive mixins honor hooks, super and changes afte
         puts D.new.value
     "##, "B\n\"cdba\"\n[C, D, B, A]\n\"ba\"\ntrue\ncdbz\n")?
 }
+test "rational literals preserve exact decimal hours and negative division" {
+    check_ruby("""
+        p [(0.38333333333333336 * 60).round / 60r, (0.9919444444444444 * 60).round / 60r]
+        p [0.034r, 0xffr, 010r, 2**-3, 2r**-2, 0.1.to_r, 8.quo(24)]
+        n = Rational(14,-24)
+        p [n.class, n.numerator, n.denominator, n.to_s, n.frozen?, n.is_a?(Numeric)]
+        p [n+2, n*12, n%2, 2%n, 2/n, n.to_i, n.floor, n.ceil, n.round(3)]
+        p [(-3r/2).divmod(1), (2r/3)**-2, Rational("3.1416"), Rational("-1.2e3/2")]
+        p [1r == 1, 1r.eql?(1), {1r => 2, 1 => 0}[2r/2], 12.gcd(-8), 12.lcm(-8)]
+        begin
+          1/0r
+        rescue ZeroDivisionError => e
+          p e.class
+        end
+        """, "[(23/60), (1/1)]\n[(17/500), (255/1), (8/1), (1/8), (1/4), (3602879701896397/36028797018963968), (1/3)]\n[Rational, -7, 12, \"-7/12\", true, true]\n[(17/12), (-7/1), (17/12), (-1/3), (-24/7), 0, -1, 0, (-583/1000)]\n[[-2, (1/2)], (9/4), (3927/1250), (-600/1)]\n[true, false, 2, 4, 24]\nZeroDivisionError\n")?
+}

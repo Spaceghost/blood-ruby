@@ -99,6 +99,11 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs } {
             .False => vm.regs[x] = .False,
             .Int => vm.regs[x] = .Int(y.to_i64()),
             .Big => vm.regs[x] = large_value(mut vm.heap, vm.code.integers[y].clone()),
+            .Rational => {
+                let n = vm.code.integers[y].clone()
+                let d = vm.code.integers[y+1].clone()
+                vm.regs[x] = ratio_value(mut vm, n, d)
+            },
             .Float => vm.regs[x] = .Float(std.f64.from_bits(y)),
             .Text => vm.regs[x] = string_value(mut vm.heap, vm.code.names[y].clone()),
             .Symbol => vm.regs[x] = .Symbol(y),

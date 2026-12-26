@@ -4,7 +4,7 @@ namespace blood_ruby
 // optionally x+z+1 (block). Local variables use the first nlocals registers.
 @derive(Copy, Eq, Show)
 priv enum Op {
-    Nil, True, False, Int, Big, Float, Text, Symbol, Receiver, Move,
+    Nil, True, False, Int, Big, Float, Rational, Text, Symbol, Receiver, Move,
     Up, SetUp, Global, SetGlobal, Const, SetConst, Ivar, SetIvar,
     Array, Append, Extend, Hash, HashPut, HashMerge, Range, Join, Get, Set, Destructure, Rest,
     Add, Sub, Mul, Div, Mod, Pow, Eq, Ne, Lt, Le, Gt, Ge, Cmp,

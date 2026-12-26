@@ -31,7 +31,7 @@ priv fn wide_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
         .Pow => {
             if y.is_neg() {
                 if x.is_zero() { return zero_division(mut vm) }
-                return .Float(x.to_f64().pow(y.to_f64()))
+                return ratio_op(mut vm, .Pow, a, b)
             }
             if y.is_zero() { return .Int(1) }
             if x.is_zero() { return .Int(0) }

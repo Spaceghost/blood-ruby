@@ -1,7 +1,7 @@
 namespace blood_ruby
 
 priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
-    if v is .Big(_) { return v }
+    if v is .Big(_) | .Rational(_) { return v }
     if v is .Class(k) {
         let klass = vm.classes[k].clone()
         let id = vm.classes.len()
@@ -57,6 +57,7 @@ priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value {
     let first = arg_at(args, 0)
     if name == "Integer" {
         if first is .Int(_) | .Big(_) { return first }
+        if first is .Rational(_) { return ratio_round(mut vm, first, "truncate", 0) }
         if first is .Float(f) { return .Int(f.to_i64()) }
         if first is .String(i) {
             let s = vm.heap.cells[i].text.clone()
@@ -122,6 +123,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             if class_of(vm, env) != vm.binding_class { return .Some(problem(mut vm, "TypeError", "expected a Binding")) }
             .Some(eval_in(mut vm, cell_id(env), first))
         },
+        "Rational" => .Some(make_rational(mut vm, args)),
         "Integer" | "Float" | "String" | "Array" | "Hash" => .Some(convert(mut vm, name, args)),
         "is_a?" | "kind_of?" | "instance_of?" => {
             let .Class(k) = first else { return .Some(problem(mut vm, "TypeError", "class or module required")) }
