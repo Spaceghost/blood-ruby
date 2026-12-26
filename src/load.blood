@@ -116,6 +116,9 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     if feature.contains("\0") { return problem(mut vm, "ArgumentError", "path name contains null byte") }
     if !reload && !relative && (feature is "stringio" | "stringio.rb") { return require_stringio(mut vm) }
     if !reload && !relative && (feature is "monitor" | "monitor.rb") { return require_monitor(mut vm) }
+    if !reload && !relative && (feature is "yaml" | "yaml.rb" | "psych" | "psych.rb") {
+        return require_yaml(mut vm, feature.starts_with("yaml"))
+    }
     if !reload && !relative && (feature is "random/formatter" | "random/formatter.rb") { return require_formatter(mut vm) }
     if !reload && !relative && (feature is "pathname" | "pathname.rb") { return require_pathname(mut vm) }
     if !reload && !relative && (feature is "rbconfig" | "rbconfig.rb") { return .False }

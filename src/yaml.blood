@@ -1,0 +1,223 @@
+namespace blood_ruby
+
+// Decode the data model directly from Blood's YAML tape. Materialize each
+// anchor once, even for recursive documents. Loading a Ruby object tag never
+// runs a user constructor or attempts constant lookup from untrusted input.
+priv struct YamlRead {
+    anchors: Map<u64, Value> = Map.new()
+    aliases: bool = false
+    symbol_keys: bool = false
+    symbols: bool = false
+    parse_symbols: bool = true
+    allowed_symbols: Value = .Nil
+    frozen: bool = false
+    alias_budget: u64 = 10000
+    pairs_left: u64 = 1000000
+}
+
+priv fn yaml_tag(doc: yaml.Doc, node: yaml.NodeId) -> str {
+    if doc.tag(node) is .Some(bytes) { return std.text.from_utf8_slice(bytes) ?? "" }
+    ""
+}
+
+priv fn yaml_number(mut vm: Vm, doc: yaml.Doc, node: yaml.NodeId, text: str) -> Option<Value> {
+    let start: u64 = if text.starts_with("-") || text.starts_with("+") { 1 } else { 0 }
+    let head = byte_at(text, start)
+    if !digit(head) && head != '.' { return .None }
+    if text.contains(".") {
+        if doc.as_f64(node) is .Some(f) { return .Some(.Float(f)) }
+        return .None
+    }
+    // Psych treats legacy leading-zero integers as octal.
+    let base: u8 = 10
+    let i = start
+    if head == '0' && text.len() > start+1 {
+        base = match byte_at(text, start+1) { 'x' => 16, 'b' => 2, 'o' => 8, _ => 8 }
+        if byte_at(text, start+1) is 'x' | 'b' | 'o' { i += 2 }
+    }
+    if i == text.len() { return .None }
+    while i < text.len() {
+        let c = text.byte(i)
+        if c != '_' && digit_value(c) >= base { return .None }
+        i += 1
+    }
+    .Some(string_integer(mut vm, text, 0, true))
+}
+
+priv fn yaml_symbol(mut vm: Vm, read: YamlRead, name: str) -> Value {
+    if !read.symbols { return problem(mut vm, "Psych::DisallowedClass", "Tried to load unspecified class: Symbol") }
+    if read.allowed_symbols is .Array(id) && !vm.heap.cells[id].items.is_empty() {
+        let accept = for entry in vm.heap.cells[id].items {
+            if method_text(vm, entry) == name { break true }
+        } else { false }
+        if !accept { return problem(mut vm, "Psych::DisallowedClass", "Tried to load unspecified class: Symbol") }
+    }
+    .Symbol(symbol_id(mut vm, name))
+}
+
+priv fn yaml_scalar(mut vm: Vm, doc: yaml.Doc, node: yaml.NodeId, read: YamlRead, tag: str) -> Value {
+    let text = doc.as_str(node) ?? ""
+    if tag is "!!binary" | "tag:yaml.org,2002:binary" {
+        let data = text.replace("\n", "").replace("\r", "").replace(" ", "").replace("\t", "")
+        let bytes = std.enc.base64_decode_vec(data, .Standard) catch {
+            std.Malformed { .. } => { return problem(mut vm, "Psych::SyntaxError", "invalid binary value") }
+        }
+        return encoded_value(mut vm.heap, bytes, .Binary)
+    }
+    if tag is "!ruby/symbol" | "!ruby/sym" { return yaml_symbol(mut vm, read, text) }
+    if (tag.is_empty() && doc.scalar_style(node) == .Plain) ||
+       (tag is "!!int" | "!!float" | "!!bool" | "!!null") {
+        if text.is_empty() || (text is "~" | "null" | "Null" | "NULL") { return .Nil }
+        if text is "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" { return .True }
+        if text is "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" { return .False }
+        if read.parse_symbols && text.starts_with(":") && text.len() > 1 && text.byte(1) != ' ' {
+            return yaml_symbol(mut vm, read, text[1..].clone())
+        }
+        if yaml_number(mut vm, doc, node, text) is .Some(number) { return number }
+    }
+    string_value(mut vm.heap, text)
+}
+
+priv fn yaml_merge(mut vm: Vm, mut read: YamlRead, into: u64, source: Value) -> bool {
+    if source is .Hash(other) {
+        let n = vm.heap.cells[other].items.len()
+        if n / 2 > read.pairs_left {
+            let _ = problem(mut vm, "Psych::BadAlias", "YAML merge limit exceeded")
+            return false
+        }
+        read.pairs_left -= n/2
+        let i: u64 = 0
+        while i < n {
+            let key = vm.heap.cells[other].items[i]
+            let val = vm.heap.cells[other].items[i+1]
+            dict_put(mut vm.heap, into, key, val)
+            i += 2
+        }
+        return true
+    }
+    if source is .Array(items) {
+        let n = vm.heap.cells[items].items.len()
+        for entry in vm.heap.cells[items].items {
+            if !(entry is .Hash(_)) { return false }
+        }
+        // YAML gives earlier entries in a merge sequence higher precedence.
+        while n > 0 {
+            n -= 1
+            let entry = vm.heap.cells[items].items[n]
+            if !yaml_merge(mut vm, mut read, into, entry) { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn yaml_value(mut vm: Vm, doc: yaml.Doc, mut read: YamlRead, node: yaml.NodeId) -> Value {
+    let slot = node.idx.to_u64()
+    let kind = doc.kind(node)
+    if kind == .Alias {
+        if !read.aliases {
+            return problem(mut vm, "Psych::AliasesNotEnabled", "Alias parsing was not enabled. Pass aliases: true to enable it.")
+        }
+        if doc.resolve_with_budget(node, mut read.alias_budget) is .Some(target) &&
+           read.anchors.lookup(target.idx.to_u64()) is .Some(value) { return value }
+        return problem(mut vm, "Psych::AnchorNotDefined", "Unknown alias")
+    }
+    let tag = yaml_tag(doc, node)
+    if tag.starts_with("!ruby") && !(tag is "!ruby/sym" | "!ruby/symbol") {
+        return problem(mut vm, "Psych::DisallowedClass", "Unsupported Ruby object tag $tag")
+    }
+    let value = if kind == .Seq { array_value(mut vm.heap, []) }
+        else if kind == .Map { Value.Hash(alloc(mut vm.heap, Cell {})) }
+        else { yaml_scalar(mut vm, doc, node, read, tag) }
+    if vm.signal.kind != .Normal { return .Nil }
+    if doc.anchor(node).is_some() { read.anchors.insert(slot, value) }
+    if kind == .Map || kind == .Seq {
+        let id = cell_id(value)
+        let next = doc.first_child(node)
+        while next is .Some(child) {
+            let entry = yaml_value(mut vm, doc, mut read, child)
+            if vm.signal.kind != .Normal { return .Nil }
+            next = doc.next_child(node, child)
+            if kind == .Seq {
+                vm.heap.cells[id].items.push(entry)
+                continue
+            }
+            let .Some(target) = next else { return problem(mut vm, "Psych::SyntaxError", "Expected mapping value") }
+            let field = yaml_value(mut vm, doc, mut read, target)
+            if vm.signal.kind != .Normal { return .Nil }
+            next = doc.next_child(node, target)
+            if entry is .String(key) {
+                if vm.heap.cells[key].text == "<<" && doc.scalar_style(child) == .Plain &&
+                   yaml_merge(mut vm, mut read, id, field) { continue }
+                if vm.signal.kind != .Normal { return .Nil }
+                if read.symbol_keys {
+                    let text = vm.heap.cells[key].text.clone()
+                    entry = .Symbol(symbol_id(mut vm, text))
+                } else {
+                    vm.heap.cells[key].frozen = true
+                }
+            }
+            dict_put(mut vm.heap, id, entry, field)
+        }
+    }
+    if read.frozen && cell_id(value) != NO_SLOT { vm.heap.cells[cell_id(value)].frozen = true }
+    value
+}
+
+priv fn decode_yaml(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 4 { return wrong_count(mut vm, args.len(), 4) }
+    let .String(id) = implicit_string(mut vm, args[0]) else { return .Nil }
+    let options = args[1]
+    let many = truth(args[2])
+    let symbols = truth(args[3])
+    let opts = yaml.Options {
+        max_depth: 96, max_nodes: 400000, max_input_bytes: 16777216, max_decoded_bytes: 16777216,
+        max_alias_expansions: 10000, ..yaml.Options.default()
+    }
+    let file = pack_option(vm, options, "filename")
+    let source = if vm.heap.cells[id].octets {
+        let bytes = string_bytes(vm.heap.cells[id])
+        std.text.from_utf8_slice(bytes) catch {
+            std.Malformed { .. } => { return problem(mut vm, "Psych::SyntaxError", "Invalid UTF-8 in YAML") }
+        }
+    } else { vm.heap.cells[id].text.clone() }
+    let doc = yaml.parse_all_with(source, opts) catch {
+        e => {
+            let path = if file == .Nil { "<unknown>" } else { show_value(vm, file, false) }
+            return problem(mut vm, "Psych::SyntaxError", "($path): ${e.msg} at line ${e.line} column ${e.col}")
+        }
+    }
+    if args[3] == .Nil { return yaml_tree(mut vm, doc, id) }
+    let read = YamlRead {
+        aliases: truth(pack_option(vm, options, "aliases")),
+        frozen: truth(pack_option(vm, options, "freeze")),
+        symbol_keys: truth(pack_option(vm, options, "symbolize_names")),
+        allowed_symbols: pack_option(vm, options, "permitted_symbols"),
+        parse_symbols: pack_option(vm, options, "parse_symbols") != .False,
+        symbols,
+    }
+    if args[3] is .Int(index) {
+        if index < 0 || index.to_u64() >= doc.node_count() {
+            return problem(mut vm, "ArgumentError", "invalid YAML node")
+        }
+        let node = yaml.NodeId { idx: index.to_u32() }
+        if doc.kind(node) == .Doc {
+            let .Some(child) = doc.first_child(node) else { return .Nil }
+            node = child
+        }
+        if doc.kind(node) == .Alias {
+            let .Some(target) = doc.resolve(node) else { return problem(mut vm, "Psych::AnchorNotDefined", "Unknown alias") }
+            node = target
+        }
+        return yaml_value(mut vm, doc, mut read, node)
+    }
+    let out: Vec<Value> = []
+    for i in 0..doc.doc_count() {
+        let value = if doc.doc_root(i) is .Some(root) { yaml_value(mut vm, doc, mut read, root) } else { Value.Nil }
+        if vm.signal.kind != .Normal { return .Nil }
+        if !many { return value }
+        out.push(value)
+    }
+    if many { return array_value(mut vm.heap, out) }
+    pack_option(vm, options, "fallback")
+}

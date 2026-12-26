@@ -124,7 +124,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
     }
     if recv is .Object(i) && vm.classes[vm.heap.cells[i].klass].parent == vm.struct_class &&
        (name == "[]" || name == "[]=" || name == "members" || name == "length" || name == "size" ||
-        name == "to_a" || name == "values" || name == "to_h" || name == "each") {
+        name == "to_a" || name == "values" || name == "to_h" || name == "each" || name == "each_pair") {
         let k = vm.heap.cells[i].klass
         return struct_method(mut vm, recv, k, name, args, block)
     }

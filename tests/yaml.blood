@@ -1,0 +1,83 @@
+namespace blood_ruby
+
+test "YAML streams, scalar types, frozen values and key conversion" {
+    check_ruby(r##"
+        require 'yaml'
+        p YAML == Psych
+        p YAML.load("a: 2\nb: [0x1f, true, 1.25, hi, ~, \"yes\", '3.25']\nc: off\n")
+        p YAML.load("---\n:user name: Hello\n:answer: 42\n")
+        p YAML.load_stream("--- foo\n--- :bar\n---\n- one\n- two\n")
+        p [YAML.safe_load(""), YAML.load(""), YAML.unsafe_load(""), YAML.load("", fallback: false)]
+        p YAML.safe_load("auth:\n  api: true\n", symbolize_names: true)
+        r = YAML.load("key: [1, abc]\n", freeze: true)
+        p [r.frozen?, r.keys[0].frozen?, r['key'].frozen?,r['key'][1].frozen?]
+        "##, "true\n{\"a\" => 2, \"b\" => [31, true, 1.25, \"hi\", nil, \"yes\", \"3.25\"], \"c\" => false}\n{\"user name\": \"Hello\", answer: 42}\n[\"foo\", :bar, [\"one\", \"two\"]]\n[nil, nil, false, false]\n{auth: {api: true}}\n[true, true, true, true]\n")?
+}
+
+test "YAML aliases keep identity and the safe loader enforces type and symbol policies" {
+    check_ruby(r##"
+        require 'yaml'
+        s = "base: &base\n  retries: 2\n  name: b\ncopy: *base\nprod:\n  <<: *base\n  name: prod\n"
+        r = YAML.unsafe_load(s)
+        p r
+        p r['base'].equal?(r['copy'])
+        begin; YAML.load(s); rescue Psych::BadAlias; puts "blocked"; end
+        p YAML.safe_load(s, aliases: true, symbolize_names: true).fetch(:prod)
+        r = YAML.unsafe_load("--- &a [*a]")
+        p r[0].equal?(r)
+        begin; YAML.safe_load("--- *missing", aliases: true); rescue Psych::BadAlias; puts "missing"; end
+        begin; YAML.safe_load("--- :raw"); rescue Psych::DisallowedClass; puts "symbols off"; end
+        p YAML.safe_load("--- :raw", permitted_classes: [Symbol], permitted_symbols: [:raw])
+        begin; YAML.safe_load("--- !ruby/object:Object {}"); rescue Psych::DisallowedClass; puts "objects off"; end
+        begin; YAML.safe_load("x: [foo"); rescue Psych::SyntaxError; puts "syntax"; end
+        "##, "{\"base\" => {\"retries\" => 2, \"name\" => \"b\"}, \"copy\" => {\"retries\" => 2, \"name\" => \"b\"}, \"prod\" => {\"retries\" => 2, \"name\" => \"prod\"}}\ntrue\nblocked\n{retries: 2, name: \"prod\"}\ntrue\nmissing\nsymbols off\n:raw\nobjects off\nsyntax\n")?
+}
+
+test "Psych accepts files and IO, unbounded integer values and folded blocks" {
+    check_ruby(r##"
+        require 'yaml'
+        File.write("sample.yml", "test:\n  adapter: sqlite3\n  enabled: yes\n  names:\n    - abc\n    - 'Off'\n")
+        p YAML.load_file("sample.yml")
+        p YAML.safe_load_file("sample.yml", symbolize_names:true)
+        p File.open("sample.yml") { |f| YAML.load(f) }
+        p YAML.load("1234567890123456789012345678901234567890")
+        p YAML.safe_load("--- >-\n  hello\n  world\n")
+        "##, "{\"test\" => {\"adapter\" => \"sqlite3\", \"enabled\" => true, \"names\" => [\"abc\", \"Off\"]}}\n{test: {adapter: \"sqlite3\", enabled: true, names: [\"abc\", \"Off\"]}}\n{\"test\" => {\"adapter\" => \"sqlite3\", \"enabled\" => true, \"names\" => [\"abc\", \"Off\"]}}\n1234567890123456789012345678901234567890\n\"hello world\"\n")?
+}
+
+test "YAML dumps preserve scalar types and repeated objects including recursive arrays" {
+    check_ruby(r##"
+        require 'yaml'
+        list = [1, 2, true, false, nil, "yes", "007", "plain", ":key", "   spaced  ", "it is: here", "ab\ncd", "a'b", "☃"]
+        doc = {"base" => list, "copy" => list, :nested => {"more" => [1,2]}}
+        out = YAML.dump(doc)
+        d = YAML.load(out, aliases:true)
+        p [doc == d, d["base"].equal?(d["copy"]), d["base"].last]
+        p YAML.safe_load(YAML.safe_dump({"base"=>list})) == {"base"=>list}
+        p YAML.dump(["a", "b", "c"])
+        p YAML.dump({"nested"=>{"a"=>[1,2],"b"=>true}})
+        p Struct.new(:a,:b).new(1,2).each_pair.to_a
+        begin; YAML.safe_dump(doc); rescue Psych::Exception; puts "protected"; end
+        ary=[]
+        ary << ary
+        ref = YAML.unsafe_load(ary.to_yaml)
+        p ref.equal?(ref.first)
+        "##, "[true, true, \"☃\"]\ntrue\n\"---\\n- a\\n- b\\n- c\\n\"\n\"---\\nnested:\\n  a:\\n  - 1\\n  - 2\\n  b: true\\n\"\n[[:a, 1], [:b, 2]]\nprotected\ntrue\n")?
+}
+
+test "YAML syntax trees retain style and anchors independently from loaded objects" {
+    check_ruby(r##"
+        require 'yaml'
+        s = "---\na: &x [1, 'yes']\nb: *x\n--- thing\n"
+        stream = YAML.parse_stream(s)
+        p stream.children.size
+        p stream.children.first.root.class.name
+        p stream.children.first.root.children.map {|n| n.class.name }
+        p stream.children.first.root.children[1].anchor
+        p stream.children.first.root.children[1].children[1].style
+        p stream.children.first.to_ruby
+        p stream.children.last.root.value
+        p YAML.parse("")
+        p YAML.parse("--- ✔").to_ruby
+        "##, "2\n\"Psych::Nodes::Mapping\"\n[\"Psych::Nodes::Scalar\", \"Psych::Nodes::Sequence\", \"Psych::Nodes::Scalar\", \"Psych::Nodes::Alias\"]\n\"x\"\n2\n{\"a\" => [1, \"yes\"], \"b\" => [1, \"yes\"]}\n\"thing\"\nfalse\n\"✔\"\n")?
+}

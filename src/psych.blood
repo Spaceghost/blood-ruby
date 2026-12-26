@@ -1,0 +1,359 @@
+namespace blood_ruby
+
+// Keep Psych's stream/file API in Ruby. The parser, scalar conversions and
+// alias bookkeeping use Blood's YAML package and the VM's own object graph.
+priv fn require_yaml(mut vm: Vm, yaml_name: bool) -> Value needs { RubyRuntime } {
+    let loaded = vm.constants.contains("Psych::BadAlias")
+    if loaded && (!yaml_name || vm.constants.contains("YAML")) { return .False }
+    if !loaded {
+        eval_library(mut vm, "<internal:psych>", r##"
+module Psych
+  # Psych 4 introduced safe-by-default load alongside unsafe_load.
+  # The suffix identifies this interpreter's data-only implementation.
+  VERSION = "4.0.0.blood.#{RUBY_ENGINE_VERSION}".freeze
+
+  class Exception < RuntimeError; end
+  class SyntaxError < Exception; end
+  class DisallowedClass < Exception; end
+  class BadAlias < Exception; end
+  class AliasesNotEnabled < BadAlias; end
+  class AnchorNotDefined < BadAlias; end
+
+  def self.load_tags
+    @load_tags ||= {}
+  end
+  def self.dump_tags
+    @dump_tags ||= {}
+  end
+
+  def self.safe_load(source, permitted_classes: [], **options)
+    source = source.read if source.respond_to?(:read)
+    __decode_yaml(source, options, false, permitted_classes.include?(Symbol))
+  end
+
+  def self.load(source, permitted_classes: [Symbol], **options)
+    source = source.read if source.respond_to?(:read)
+    __decode_yaml(source, options, false, permitted_classes.include?(Symbol))
+  end
+
+  def self.unsafe_load(source, **options)
+    source = source.read if source.respond_to?(:read)
+    options[:aliases] = true
+    options[:fallback] = false unless options.key?(:fallback)
+    __decode_yaml(source, options, false, true)
+  end
+
+  def self.load_stream(source, **options)
+    source = source.read if source.respond_to?(:read)
+    options[:aliases] = true
+    docs = __decode_yaml(source, options, true, true)
+    return options.fetch(:fallback, []) if docs.empty?
+    return docs unless block_given?
+    docs.each { |doc| yield doc }
+  end
+
+  def self.load_file(path, **options)
+    options[:filename] ||= path
+    load(File.read(path), **options)
+  end
+
+  def self.safe_load_file(path, **options)
+    options[:filename] ||= path
+    safe_load(File.read(path), **options)
+  end
+
+  def self.unsafe_load_file(path, **options)
+    options[:filename] ||= path
+    unsafe_load(File.read(path), **options)
+  end
+end
+module Psych
+  class Writer
+    def initialize(safe, options)
+      @safe = safe
+      @allowed = options[:permitted_classes] || []
+      @symbols = options[:permitted_symbols] || []
+      @aliases = !safe || options[:aliases]
+      @anchors = {}
+      @done = {}
+      @serial = 0
+      @data = {}
+    end
+
+    def dump(value)
+      visit(value, 0)
+      head, body = emit(value, 0)
+      document = "---"
+      document << " " << head unless head.nil?
+      document << "\n" << body if body
+      document << "\n"
+    end
+
+    private
+    def check(value)
+      return unless @safe
+      return if value.nil? || value.is_a?(Integer) || value.is_a?(Float) ||
+        value.is_a?(String) || value.is_a?(Array) || value.is_a?(Hash) ||
+        value.is_a?(TrueClass) || value.is_a?(FalseClass)
+      if @allowed.include?(value.class)
+        return unless value.is_a?(Symbol)
+        return if @symbols.empty? || @symbols.include?(value) || @symbols.include?(value.to_s)
+      end
+      raise DisallowedClass, "Tried to dump unspecified class: #{value.class}"
+    end
+
+    def visit(value, depth)
+      raise ArgumentError, "YAML nesting exceeds 96 levels" if depth > 96
+      check(value)
+      case value
+      when NilClass, TrueClass, FalseClass, Numeric, String, Symbol, Class, Module, Regexp
+        return
+      end
+      id = value.object_id
+      if @data.key?(id)
+        raise BadAlias, "Tried to dump an aliased object" unless @aliases
+        @anchors[id] = true
+        return
+      end
+      tag = nil
+      if value.is_a?(Array) || value.is_a?(Hash)
+        fields = value
+      elsif value.is_a?(Range)
+        tag = "!ruby/range"
+        fields = {"begin" => value.begin, "end" => value.end, "excl" => value.exclude_end?}
+      elsif value.is_a?(Struct)
+        tag = "!ruby/struct"
+        tag += ":#{value.class.name}" if value.class.name
+        fields = {}
+        value.each_pair { |k, v| fields[k.to_s] = v }
+      elsif value.is_a?(::Exception)
+        tag = "!ruby/exception:#{value.class.name}"
+        fields = {"message" => value.message, "backtrace" => value.backtrace}
+      else
+        tag = "!ruby/object:#{value.class.name}"
+        fields = {}
+        value.instance_variables.each do |key|
+          fields[key.to_s[1..-1]] = value.instance_variable_get(key)
+        end
+      end
+      @data[id] = [tag, fields]
+      if fields.is_a?(Array)
+        fields.each { |item| visit(item, depth + 1) }
+      else
+        fields.each { |key, item| visit(key, depth + 1); visit(item, depth + 1) }
+      end
+    end
+
+    def string(value)
+      if value.encoding == Encoding::BINARY && !value.ascii_only?
+        return "!!binary " + [value].pack("m0")
+      end
+      if value.match?(/[\x00-\x1f\x7f]/)
+        return '"' + value.gsub(/[\x00-\x1f\x7f"\\]/) { |char| "\\x%02X" % char.ord } + '"'
+      end
+      if value.empty? || value.strip != value || value.include?(": ") || value.include?(" #") ||
+         value.end_with?(":") || value.start_with?("---", "...") ||
+         value.match?(/\A(?:null|true|false|yes|no|on|off|~|[-+]?\.inf|\.nan)\z/i) ||
+         value.match?(/\A[-+?:,\[\]{}#&*!|>'"%@`0-9.]/)
+        return "'" + value.gsub("'","''") + "'"
+      end
+      value
+    end
+
+    def scalar(value)
+      case value
+      when NilClass
+        ""
+      when String
+        string(value)
+      when Float
+        return ".nan" if value.nan?
+        return (value < 0 ? "-.inf" : ".inf") if value.infinite?
+        value.to_s
+      when Symbol
+        ":" + value.to_s
+      when Class
+        "!ruby/class '#{value.name}'"
+      when Module
+        "!ruby/module '#{value.name}'"
+      when Regexp
+        "!ruby/regexp #{value.inspect}"
+      else
+        value.to_s
+      end
+    end
+
+    def emit(value, indent)
+      id = value.object_id
+      return [scalar(value), nil] unless @data.key?(id)
+      return ["*#{@done[id]}", nil] if @done.key?(id)
+      tag, fields = @data[id]
+      head = []
+      if @anchors[id]
+        @serial += 1
+        @done[id] = @serial
+        head << "&#{@serial}"
+      end
+      head << tag if tag
+      array = fields.is_a?(Array)
+      if fields.empty?
+        head << (array ? "[]" : "{}")
+        return [head.join(" "), nil]
+      end
+      lines = []
+      prefix = " " * indent
+      if array
+        fields.each do |item|
+          name, body = emit(item, indent + 2)
+          line = prefix + "-"
+          line << " " << name if name && !name.empty?
+          if body
+            if name
+              line << "\n" << body
+            else
+              line << " " << body[indent+2..-1]
+            end
+          end
+          lines << line
+        end
+      else
+        fields.each do |key, item|
+          if @data.key?(key.object_id)
+            label, nested = emit(key, indent + 2)
+            lines << prefix + "?" + (label ? " " + label : "") + (nested ? "\n" + nested : "")
+            line = prefix + ":"
+          else
+            line = prefix + scalar(key) + ":"
+          end
+          offset = item.is_a?(Array) ? indent : indent + 2
+          name, body = emit(item, offset)
+          line << " " << name if name && !name.empty?
+          line << "\n" << body if body
+          lines << line
+        end
+      end
+      [head.empty? ? nil : head.join(" "), lines.join("\n")]
+    end
+  end
+
+  def self.dump(object, io = nil, options = {})
+    if io.is_a?(Hash)
+      options = io
+      io = nil
+    end
+    text = Writer.new(false, options).dump(object)
+    return text unless io
+    io.write(text)
+    io
+  end
+
+  def self.safe_dump(object, io = nil, options = {})
+    if io.is_a?(Hash)
+      options = io
+      io = nil
+    end
+    text = Writer.new(true, options).dump(object)
+    return text unless io
+    io.write(text)
+    io
+  end
+
+  def self.dump_stream(*objects)
+    objects.map { |item| dump(item) }.join
+  end
+end
+
+class Object
+  def to_yaml(options = {})
+    Psych.dump(self, options)
+  end
+end
+module Psych
+  module Nodes
+    class Node
+      include Enumerable
+      attr_reader :children, :tag, :anchor
+      def each(&block)
+        return enum_for(:each) unless block
+        @children.each { |child| child.each(&block) } if @children
+        block.call(self)
+      end
+      def to_ruby(**options)
+        options[:aliases] = true
+        Psych.__decode_yaml(@source, options, false, @index)
+      end
+      def scalar?; is_a?(Scalar); end
+      def mapping?; is_a?(Mapping); end
+      def sequence?; is_a?(Sequence); end
+      def alias?; is_a?(Alias); end
+      def document?; is_a?(Document); end
+      def stream?; is_a?(Stream); end
+    end
+    class Document < Node
+      def root; children.first; end
+    end
+    class Stream < Node
+      def to_ruby(**options)
+        children.map { |doc| doc.to_ruby(**options) }
+      end
+    end
+    class Scalar < Node
+      ANY = 0
+      PLAIN = 1
+      SINGLE_QUOTED = 2
+      DOUBLE_QUOTED = 3
+      LITERAL = 4
+      FOLDED = 5
+      attr_reader :style, :value
+      def plain; style == PLAIN; end
+      def quoted; !plain; end
+    end
+    class Sequence < Node
+      ANY = 0
+      BLOCK = 1
+      FLOW = 2
+      attr_reader :style
+    end
+    class Mapping < Node
+      ANY = 0
+      BLOCK = 1
+      FLOW = 2
+      attr_reader :style
+    end
+    class Alias < Node; end
+  end
+
+  def self.parse_stream(source, filename: nil)
+    source = source.read if source.respond_to?(:read)
+    stream = __decode_yaml(source, {filename: filename}, true, nil)
+    return stream unless block_given?
+    stream.children.each { |doc| yield doc }
+  end
+
+  def self.parse(source, filename: nil)
+    parse_stream(source, filename: filename).children.first || false
+  end
+
+  def self.parse_file(path, fallback: false)
+    parse(File.read(path), filename: path) || fallback
+  end
+end
+        "##)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    if yaml_name {
+        let psych = vm.constants.lookup("Psych") ?? Value.Nil
+        vm.constants.insert("YAML", psych)
+    }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        if !loaded {
+            let entry = string_value(mut vm.heap, "psych.rb")
+            vm.heap.cells[id].items.push(entry)
+        }
+        if yaml_name {
+            let entry = string_value(mut vm.heap, "yaml.rb")
+            vm.heap.cells[id].items.push(entry)
+        }
+    }
+    .True
+}

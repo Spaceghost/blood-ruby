@@ -1,0 +1,67 @@
+namespace blood_ruby
+
+priv fn yaml_object(mut vm: Vm, name: str) -> Value {
+    let key = "Psych::Nodes::$name"
+    let .Some(.Class(klass)) = vm.constants.lookup(key) else { return problem(mut vm, "NameError", "Missing $key") }
+    .Object(alloc(mut vm.heap, Cell { klass }))
+}
+
+priv fn node_field(mut vm: Vm, node: Value, name: str, value: Value) {
+    let key = symbol_id(mut vm, name)
+    let _ = set_field(mut vm, node, key, value)
+}
+
+priv fn node_text(mut vm: Vm, node: Value, key: str, text: str) {
+    let value = string_value(mut vm.heap, text.clone())
+    node_field(mut vm, node, key, value)
+}
+
+priv fn syntax_node(mut vm: Vm, doc: yaml.Doc, at: yaml.NodeId, source: Value) -> Value {
+    let kind = doc.kind(at)
+    let name = match kind {
+        .Scalar => "Scalar", .Alias => "Alias", .Seq => "Sequence", .Map => "Mapping", .Doc => "Document"
+    }
+    let obj = yaml_object(mut vm, name)
+    if vm.signal.kind != .Normal { return .Nil }
+    node_field(mut vm, obj, "@source", source)
+    node_field(mut vm, obj, "@index", .Int(at.idx.to_i64()))
+    let tag = yaml_tag(doc, at)
+    if !tag.is_empty() { node_text(mut vm, obj, "@tag", tag) }
+    let anchor = if kind == .Alias { doc.alias_name(at) } else { doc.anchor(at) }
+    if anchor is .Some(bytes) { node_text(mut vm, obj, "@anchor", std.text.from_utf8_slice(bytes) ?? "") }
+    if kind == .Scalar {
+        let style: i64 = match doc.scalar_style(at) {
+            .Plain => 1, .Single => 2, .Double => 3, .Literal => 4, .Folded => 5
+        }
+        node_field(mut vm, obj, "@style", .Int(style))
+        node_text(mut vm, obj, "@value", doc.as_str(at) ?? "")
+    } else if kind != .Alias {
+        if kind != .Doc {
+            node_field(mut vm, obj, "@style", if doc.is_flow(at) { .Int(2) } else { .Int(1) })
+        }
+        let nodes: Vec<Value> = []
+        let next = doc.first_child(at)
+        while next is .Some(child) {
+            nodes.push(syntax_node(mut vm, doc, child, source))
+            if vm.signal.kind != .Normal { return .Nil }
+            next = doc.next_child(at, child)
+        }
+        let children = array_value(mut vm.heap, nodes)
+        node_field(mut vm, obj, "@children", children)
+    }
+    obj
+}
+
+priv fn yaml_tree(mut vm: Vm, doc: yaml.Doc, id: u64) -> Value {
+    let source = string_copy(mut vm.heap, id)
+    vm.heap.cells[cell_id(source)].frozen = true
+    let stream = yaml_object(mut vm, "Stream")
+    let docs: Vec<Value> = []
+    for i in 0..doc.doc_count() {
+        if doc.doc_id(i) is .Some(node) { docs.push(syntax_node(mut vm, doc, node, source)) }
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let children = array_value(mut vm.heap, docs)
+    node_field(mut vm, stream, "@children", children)
+    stream
+}

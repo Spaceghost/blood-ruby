@@ -89,6 +89,18 @@ priv fn struct_method(mut vm: Vm, obj: Value, k: u64, name: str, args: [Value], 
         if name == "[]=" { return set_field(mut vm, obj, field, arg_at(args, 1)) }
         return get_field(vm, obj, field)
     }
+    if name == "each_pair" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if block == .Nil { return enumerator(mut vm, obj, name, args) }
+        for i in 0..n {
+            let member = vm.classes[k].members[i]
+            let value = get_field(vm, obj, member.field)
+            let entry = array_value(mut vm.heap, [.Symbol(member.name), value])
+            let _ = call_block(mut vm, block, [entry])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        return obj
+    }
     let values: Vec<Value> = []
     for member in vm.classes[k].members {
         if name == "members" { values.push(.Symbol(member.name)) }

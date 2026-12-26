@@ -31,6 +31,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              is_a? kind_of? instance_of? method public_method public_send itself eql? hash
              singleton_class methods public_methods private_methods protected_methods singleton_methods
             """,
+        "Struct" => " [] []= members size length to_a to_h each each_pair values ",
         "String" => """
              unpack unpack1 length size empty? [] []= encoding bytesize getbyte valid_encoding?
              force_encoding to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub

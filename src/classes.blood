@@ -278,6 +278,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     }
     if k == vm.file_class { return file_method(mut vm, k, name, args) }
     if vm.classes[k].name == "BloodRuby::Inflector" { return inflector_method(mut vm, k, name, args) }
+    if name == "__decode_yaml" && vm.classes[k].name == "Psych" { return decode_yaml(mut vm, args) }
     if vm.classes[k].name == "JSON" { return json_method(mut vm, k, name, args) }
     if vm.classes[k].name == "Math" { return math_call(mut vm, k, name, args) }
     if vm.classes[k].name == "ObjectSpace" && name == "each_object" {
