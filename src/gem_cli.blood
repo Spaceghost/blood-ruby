@@ -50,7 +50,7 @@ priv fn gem_output(move text: str) -> Output {
     Output { out: text, err: "", status: 0 }
 }
 
-priv fn gem_cli(args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, GemError } {
+priv fn gem_cli(args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, GemError } {
     let home = if paths.gems.is_empty() { "" } else { paths.gems[0].clone() }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" || args[0] == "-h" {
         return gem_output("$GEM_HELP\n")
@@ -101,7 +101,7 @@ priv fn gem_cli(args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs
     fail gem_error("unknown gem command '$sub'. See blood-ruby gem help")
 }
 
-priv fn native_drive(args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn native_drive(args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let at: u64 = if !args.is_empty() && args[0] == "-S" { 1 } else { 0 }
     if at < args.len() && args[at] == "gem" {
         return gem_cli(args.slice(at+1, args.len()), paths) catch {

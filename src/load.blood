@@ -1,6 +1,7 @@
 namespace blood_ruby
 
 priv struct SearchPaths {
+    pid: i64 = 0
     dirs: Vec<str> = []
     gems: Vec<str> = []
     preload: Vec<str> = []
@@ -22,8 +23,8 @@ priv fn append_paths(mut dirs: Vec<str>, text: str) {
     }
 }
 
-priv fn environment_paths() -> SearchPaths needs { std.sys.Env } {
-    let paths = SearchPaths { env: std.sys.Env.vars() }
+priv fn environment_paths() -> SearchPaths needs { std.sys.Env, std.sys.Process } {
+    let paths = SearchPaths { env: std.sys.Env.vars(), pid: std.sys.Process.pid().to_i64() }
     if std.sys.Env.var("RUBYLIB") is .Some(dirs) { append_paths(mut paths.dirs, dirs) }
     let home = gem_home()
     if !home.is_empty() { paths.gems.push(home) }
@@ -32,6 +33,7 @@ priv fn environment_paths() -> SearchPaths needs { std.sys.Env } {
 }
 
 priv fn install_paths(mut vm: Vm, paths: SearchPaths) {
+    vm.pid = paths.pid
     let env = alloc(mut vm.heap, Cell {})
     for pair in paths.env {
         let key = alloc(mut vm.heap, Cell { text: pair.0.clone(), frozen: true })
@@ -109,7 +111,7 @@ priv fn compile_file(mut program: Program, file: str, source: str) -> u64 fails 
     fun
 }
 
-priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Value needs { std.sys.Fs } {
+priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Value needs { std.sys.Fs, std.sys.Clock } {
     if feature.contains("\0") { return problem(mut vm, "ArgumentError", "path name contains null byte") }
     if !reload && !relative && (feature == "blood_ruby/inflector" || feature == "blood_ruby/inflector.rb") {
         return require_inflector(mut vm)
@@ -151,7 +153,7 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     .True
 }
 test "require shares globals, preserves source paths and loads only once" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("src/more")?
         std.sys.write_text("src/demo.rb", r##"
             $loads = ($loads || 0) + 1
@@ -182,7 +184,7 @@ test "require shares globals, preserves source paths and loads only once" {
 }
 
 test "nested require, cycles, errors and retry" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         std.sys.write_text("a.rb", r##"p require_relative 'b'"##)?
         std.sys.write_text("b.rb", r##"p require_relative 'a'"##)?
         std.sys.write_text("retry.rb", r##"raise 'retry' unless $ok"##)?
@@ -206,7 +208,7 @@ test "nested require, cycles, errors and retry" {
 }
 
 test "pure Ruby gem search prefers newer versions and explicit load paths" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("home/gems/demo-0.9.0/lib")?
         std.sys.Fs.make_dir_all("home/gems/demo-0.10.0/lib")?
         std.sys.write_text("home/gems/demo-0.9.0/lib/demo.rb", "def demo; 9; end")?
@@ -220,7 +222,7 @@ test "pure Ruby gem search prefers newer versions and explicit load paths" {
     }
 }
 test "the loaded file remains the diagnostic source for its methods" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         std.sys.write_text("error.rb", "def crash\n  raise 'bad'\nend\n")?
         let run = drive(["-I.", "-rerror", "-e", "crash"], SearchPaths {})
         assert run.err.contains("error.rb:2: bad (RuntimeError)")

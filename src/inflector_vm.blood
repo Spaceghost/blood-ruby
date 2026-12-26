@@ -27,7 +27,7 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
 }
 
 test "blood-ruby exposes the same inflector as its standalone component" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         let run = drive(["-rblood_ruby/inflector", "-e", r#"
           p require('blood_ruby/inflector')
           p BloodRuby::Inflector.underscore('XMLHttpRequest')

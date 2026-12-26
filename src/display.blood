@@ -142,7 +142,7 @@ priv fn show_value(vm: Vm, v: Value, inspect: bool) -> str {
     format_value(vm, v, inspect, mut path)
 }
 
-priv fn output_text(mut vm: Vm, v: Value, inspect: bool) -> str needs { std.sys.Fs } {
+priv fn output_text(mut vm: Vm, v: Value, inspect: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
     let name = if inspect { "inspect" } else { "to_s" }
     if v is .Object(_) && vm.code.symbols.lookup(name) is .Some(sym) && find_method(vm, v, sym) is .Some(m) {
         let result = invoke_method(mut vm, m, v, [], .Nil)
@@ -156,7 +156,7 @@ priv fn emit_output(mut vm: Vm, err: bool, s: str) {
     if err { vm.errors.push(s) } else { vm.output.push(s) }
 }
 
-priv fn puts_value(mut vm: Vm, v: Value, err: bool, mut path: Vec<u64>) needs { std.sys.Fs } {
+priv fn puts_value(mut vm: Vm, v: Value, err: bool, mut path: Vec<u64>) needs { std.sys.Fs, std.sys.Clock } {
     if v is .Array(id) {
         if path.contains(id) || path.len() >= 96 {
             emit_output(mut vm, err, "[...]\n")
@@ -184,7 +184,7 @@ test "Ruby inspection and line output" {
     let ary = array_value(mut vm.heap, [words, .Nil, .Float(1.5)])
     assert show_value(vm, ary, true) == "[\"a\\nb\", nil, 1.5]"
     let path: Vec<u64> = []
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         puts_value(mut vm, ary, false, mut path)
     }
     assert vm.output == "a\nb\n\n1.5\n"

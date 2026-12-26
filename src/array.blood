@@ -29,7 +29,7 @@ priv fn flatten_array(vm: Vm, id: u64, depth: i64, mut path: Vec<u64>, mut out: 
     true
 }
 
-priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
+priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
     let recv = Value.Array(id)
     let n = vm.heap.cells[id].items.len()
     let first = arg_at(args, 0)

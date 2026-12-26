@@ -425,3 +425,13 @@ test "positive assertions keep Ruby positions and capture numbering" {
         p "3cats4cats".gsub(/(\d)(?=(cats))/, '\2:\1')
         "##, "[\"  \", \"  \", \"    \"]\n[[\"a\", \"a\"], [\"a\", \"b\"], [\"b\", \"b\"], [\"b\", \"c\"], [\"c\", \"c\"]]\n[\"parts\", \"parts\"]\n\"_foo _foo\"\n\"foo_Bar_XXY_Thing\"\n[\"o\", \"o\"]\n[\"b\"]\n1\n[true, false]\n\"cats:3catscats:4cats\"\n")?
 }
+
+test "return with a trailing bare keyword hash" {
+    check_ruby(r##"
+        def parse_type(t)
+          return t, size: :normal, precision: 3
+        end
+        name, flags = parse_type(:decimal)
+        p [name, flags[:size], flags[:precision]]
+        "##, "[:decimal, :normal, 3]\n")?
+}

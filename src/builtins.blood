@@ -2,7 +2,7 @@ namespace blood_ruby
 
 priv fn arg_at(args: [Value], i: u64) -> Value { if i < args.len() { args[i] } else { .Nil } }
 
-priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { std.sys.Fs } {
+priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { std.sys.Fs, std.sys.Clock } {
     let stream = if class_of(vm, recv) == vm.io_class { recv }
                  else { vm.globals.lookup(if name == "warn" { vm.stderr_id } else { vm.stdout_id }) ?? Value.Nil }
     let err = if stream is .Object(i) && vm.heap.cells[i].klass == vm.io_class { vm.heap.cells[i].flag } else { name == "warn" }
@@ -26,7 +26,7 @@ priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value n
     array_value(mut vm.heap, args.to_vec())
 }
 
-priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
+priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
     let first = arg_at(args, 0)
     if name == "extend" { return mix_modules(mut vm, recv, name, args) }
     if name == "gem" { return activate_gem(mut vm, args) }

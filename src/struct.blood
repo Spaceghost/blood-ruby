@@ -6,7 +6,7 @@ priv struct Member {
     field: u64
 }
 
-priv fn new_struct(mut vm: Vm, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
+priv fn new_struct(mut vm: Vm, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
     let start: u64 = 0
     let name = ""
     if arg_at(args, 0) is .String(i) {
@@ -79,7 +79,7 @@ priv fn struct_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
     obj
 }
 
-priv fn struct_method(mut vm: Vm, obj: Value, k: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
+priv fn struct_method(mut vm: Vm, obj: Value, k: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
     let n = vm.classes[k].members.len()
     if name == "length" || name == "size" { return .Int(n.to_i64()) }
     if name == "[]" || name == "[]=" {

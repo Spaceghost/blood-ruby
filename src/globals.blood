@@ -19,7 +19,7 @@ priv fn variable_trace(mut vm: Vm, name: str, args: [Value], block: Value) -> Va
     .Nil
 }
 
-priv fn trace_assignment(mut vm: Vm, sym: u64, value: Value) needs { std.sys.Fs } {
+priv fn trace_assignment(mut vm: Vm, sym: u64, value: Value) needs { std.sys.Fs, std.sys.Clock } {
     if vm.tracing.contains(sym) { return }
     let .Some(.Array(id)) = vm.traces.lookup(sym) else { return }
     vm.tracing.push(sym)

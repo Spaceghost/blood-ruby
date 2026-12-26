@@ -1,0 +1,42 @@
+namespace blood_ruby
+
+priv fn monotonic_ns() -> u64 needs { std.sys.Clock } {
+    if std.os.target() is .Wasm { return 0 }
+    std.sys.Clock.now()
+}
+
+priv fn realtime_ns() -> i64 needs { std.sys.Clock } {
+    if std.os.target() is .Wasm { return 0 }
+    std.sys.Clock.wall().ns
+}
+
+priv fn clock_in_unit(mut vm: Vm, ns: i64, unit: Value) -> Value {
+    if unit == .Nil { return .Float(ns.to_f64() / 1000000000.0) }
+    let name = method_text(vm, unit)
+    match name {
+        "second" => .Int(ns / 1000000000),
+        "millisecond" => .Int(ns / 1000000),
+        "microsecond" => .Int(ns / 1000),
+        "nanosecond" => .Int(ns),
+        "float_second" => .Float(ns.to_f64() / 1000000000.0),
+        "float_millisecond" => .Float(ns.to_f64() / 1000000.0),
+        "float_microsecond" => .Float(ns.to_f64() / 1000.0),
+        _ => problem(mut vm, "ArgumentError", "unexpected unit"),
+    }
+}
+
+priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { std.sys.Clock } {
+    if std.os.target() is .Wasm { return no_method(mut vm, .Class(k), name) }
+    if name == "pid" {
+        return .Int(vm.pid)
+    }
+    if name == "clock_gettime" {
+        if args.is_empty() || args.len() > 2 { return problem(mut vm, "ArgumentError", "expected a clock and optional unit") }
+        let clock = args[0]
+        let ns = if clock == .Int(1) { monotonic_ns().to_i64() }
+            else if clock == .Int(0) || method_text(vm, clock) == "GETTIMEOFDAY_BASED_CLOCK_REALTIME" { realtime_ns() }
+            else { return problem(mut vm, "ArgumentError", "unsupported clock") }
+        return clock_in_unit(mut vm, ns, arg_at(args, 1))
+    }
+    no_method(mut vm, .Class(k), name)
+}

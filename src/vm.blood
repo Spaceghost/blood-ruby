@@ -1,6 +1,6 @@
 namespace blood_ruby
 
-priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs { std.sys.Fs } {
+priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
     let owner = vm.frames[vm.frames.len()-1].owner
     if ins.z == 2 {
         let cls = singleton_owner(mut vm, parent)
@@ -33,7 +33,7 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     call_frame(mut vm, frame, none)
 }
 
-priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) -> Value needs { std.sys.Fs } {
+priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
     let name = vm.code.names[ins.y]
     if ins.z != 0 && !(recv is .Class(_)) { return problem(mut vm, "TypeError", "expected a class or module") }
     let owner = if ins.z != 0 && recv is .Class(k) { k } else { frame.owner }
@@ -72,7 +72,7 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
     problem(mut vm, "NameError", "uninitialized constant $name")
 }
 
-priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs } {
+priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock } {
     let f = vm.frames[fi]
     let base = f.base
     let pc = f.pc
@@ -420,12 +420,12 @@ pub struct Output {
 }
 
 pub fn execute(move prog: Program, args: Vec<str>) -> Output {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         run_program(prog, args, SearchPaths {})
     }
 }
 
-priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs } {
+priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Clock } {
     let vm = new_vm(prog, args)
     install_paths(mut vm, paths)
     let main_obj = Value.Object(alloc(mut vm.heap, Cell { flag: true }))

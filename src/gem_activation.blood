@@ -214,7 +214,7 @@ priv fn bundle_setup(mut vm: Vm) -> Value needs { std.sys.Fs } {
 }
 
 test "Gemfile.lock filters versions, spec stubs expose alternate paths and gem pins an activation" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("home/specifications")?
         for version in ["1.0.0", "1.10.0"] {
             let root = "home/gems/planet-$version"

@@ -226,14 +226,32 @@ priv fn rhs_item(mut p: Parser) -> u64 fails { Syntax } {
 priv fn comma_values(mut p: Parser) -> u64 fails { Syntax } {
     newlines(mut p)
     let line = here(p)
+    if label(p) { return trailing_hash(mut p)? }
     let first = rhs_item(mut p)?
     if !at(p, ",") && p.nodes[first].k != .Splat { return first }
     let list: Vec<u64> = [first]
     while accept(mut p, ",") {
         newlines(mut p)
+        if label(p) {
+            list.push(trailing_hash(mut p)?)
+            break
+        }
         list.push(rhs_item(mut p)?)
     }
     add_node(mut p, Node { k: .Array, list, line })
+}
+
+priv fn trailing_hash(mut p: Parser) -> u64 fails { Syntax } {
+    let line = here(p)
+    let list: Vec<u64> = []
+    loop {
+        let arg = argument(mut p, true)?
+        if !(p.nodes[arg].k is .Pair | .KwSplat) { fail unexpected(p, "hash entry") }
+        list.push(arg)
+        if !accept(mut p, ",") { break }
+        newlines(mut p)
+    }
+    add_node(mut p, Node { k: .Hash, list, line })
 }
 
 priv fn modifier(mut p: Parser, body: u64) -> u64 fails { Syntax } {

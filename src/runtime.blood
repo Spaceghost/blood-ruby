@@ -80,6 +80,7 @@ priv struct Frame {
 }
 
 priv struct Vm {
+    pid: i64 = 0
     heap: Heap = Heap {}
     features: Features = Features {}
     regexp_class: u64 = 0
@@ -160,6 +161,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
     let _ = create_class(mut vm, "SystemStackError", exc, false)
     let _ = create_class(mut vm, "Math", 0, true)
+    vm.constants.insert("Math::PI", .Float(std.f64.PI))
+    vm.constants.insert("Math::E", .Float(std.f64.E))
     let kernel = create_class(mut vm, "Kernel", 0, true)
     vm.classes[0].mixins.push(kernel)
     let _ = create_class(mut vm, "GC", 0, true)
@@ -187,6 +190,11 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("Regexp::MULTILINE", .Int(4))
     init_encodings(mut vm, std_error)
     let _ = create_class(mut vm, "ObjectSpace", 0, true)
+    if !(std.os.target() is .Wasm) {
+        let _ = create_class(mut vm, "Process", 0, true)
+        vm.constants.insert("Process::CLOCK_REALTIME", .Int(0))
+        vm.constants.insert("Process::CLOCK_MONOTONIC", .Int(1))
+    }
     vm.io_class = create_class(mut vm, "IO", 0, false)
     let io = vm.io_class
     let _ = create_class(mut vm, "File", io, false)
