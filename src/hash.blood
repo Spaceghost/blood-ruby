@@ -15,7 +15,7 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
     let recv = Value.Hash(id)
     let len = vm.heap.cells[id].items.len()
     let key = arg_at(args, 0)
-    if (name.ends_with("!") || name == "clear" || name == "delete" || name == "store" || name == "update" || name == "default=" ||
+    if (name.ends_with("!") || name == "clear" || name == "delete" || name == "store" || name == "update" || name == "default=" || name == "default_proc=" ||
         name == "compare_by_identity" || name == "rehash") &&
        vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
     match name {
@@ -26,6 +26,18 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             rebuild_hash(mut vm, id)
         },
         "empty?" => boolean(len == 0),
+        "compact" | "compact!" | "slice" | "except" => filter_pairs(mut vm, id, name, args),
+        "fetch_values" | "values_at" => {
+            let out = array_value(mut vm.heap, [])
+            vm.roots.push(out)
+            for item in args {
+                let result = if name == "values_at" { hash_read(mut vm, id, item) }
+                    else { hash_method(mut vm, id, "fetch", [item], block) }
+                if vm.signal.kind != .Normal { return .Nil }
+                vm.heap.cells[cell_id(out)].items.push(result)
+            }
+            out
+        },
         "to_h" if block != .Nil => {
             let out = alloc(mut vm.heap, Cell {})
             vm.roots.push(.Hash(out))
@@ -46,7 +58,35 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             .Hash(alloc(mut vm.heap, cell))
         },
         "to_h" | "to_hash" => recv,
-        "default" => if vm.heap.cells[id].flag { .Nil } else { vm.heap.cells[id].extra },
+        "default" => {
+            if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
+            if !vm.heap.cells[id].flag { return vm.heap.cells[id].extra }
+            if args.is_empty() { return .Nil }
+            let provider = vm.heap.cells[id].extra
+            call_block(mut vm, provider, [recv, key])
+        },
+        "default_proc" => {
+            if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+            if vm.heap.cells[id].flag { vm.heap.cells[id].extra } else { .Nil }
+        },
+        "default_proc=" => {
+            if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+            let proc = key
+            if !(key is .Proc(_) | .Nil) {
+                proc = conversion(mut vm, key, "to_proc") ?? Value.Nil
+                if vm.signal.kind != .Normal { return .Nil }
+                if !(proc is .Proc(_)) { return problem(mut vm, "TypeError", "wrong default_proc type") }
+            }
+            if proc is .Proc(p) && vm.heap.cells[p].flag && vm.heap.cells[p].callback == .Ruby {
+                let fun = vm.code.functions[vm.heap.cells[p].meta]
+                if fun.required + fun.post > 2 || (fun.rest == NO_SLOT && fun.positional + fun.post < 2) {
+                    return problem(mut vm, "TypeError", "default_proc takes two arguments")
+                }
+            }
+            vm.heap.cells[id].extra = proc
+            vm.heap.cells[id].flag = proc != .Nil
+            key
+        },
         "default=" => {
             vm.heap.cells[id].extra = key
             vm.heap.cells[id].flag = false
@@ -69,7 +109,9 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             if block != .Nil { return call_block(mut vm, block, [key]) }
             if args.len() > 1 || name == "delete" { return arg_at(args, 1) }
             let shown = show_value(vm, key, true)
-            problem(mut vm, "KeyError", "key not found: $shown")
+            let _ = problem(mut vm, "KeyError", "key not found: $shown")
+            if vm.signal.value is .Object(error) { vm.heap.cells[error].items = [recv, key] }
+            .Nil
         },
         "key?" | "has_key?" | "member?" | "include?" => boolean(hash_find(mut vm, id, key) != NO_SLOT),
         "value?" | "has_value?" => {
@@ -220,4 +262,46 @@ priv fn hash_pair(mut vm: Vm, out: u64, pair: Value, index: u64) needs { RubyRun
     let key = vm.heap.cells[id].items[0]
     let entry = vm.heap.cells[id].items[1]
     hash_put(mut vm, out, key, entry)
+}
+// Copy stored key hashes, including the value cached when a Ruby key was
+// inserted. A filtering operation must not implicitly rehash arbitrary keys.
+priv fn filter_pairs(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let compact = name == "compact" || name == "compact!"
+    if compact && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    let out = Cell { identity: vm.heap.cells[id].identity }
+    if compact {
+        out.flag = vm.heap.cells[id].flag
+        out.extra = vm.heap.cells[id].extra
+    }
+    let dest = alloc(mut vm.heap, out)
+    vm.roots.push(.Hash(dest))
+    let selected: Map<u64, bool> = Map.new()
+    for key in args {
+        let pos = hash_find(mut vm, id, key)
+        if vm.signal.kind != .Normal { return .Nil }
+        if pos == NO_SLOT || selected.contains(pos) { continue }
+        selected.insert(pos, true)
+        if name == "slice" { copy_pair(mut vm.heap, id, pos, dest) }
+    }
+    if name != "slice" {
+        for i in 0..vm.heap.cells[id].items.len()/2 {
+            let pos = i*2
+            if compact && vm.heap.cells[id].items[pos+1] == .Nil { continue }
+            if !selected.contains(pos) { copy_pair(mut vm.heap, id, pos, dest) }
+        }
+    }
+    if name == "compact!" {
+        if vm.heap.cells[id].items.len() == vm.heap.cells[dest].items.len() { return .Nil }
+        copy_hash_table(mut vm.heap, id, dest)
+        return .Hash(id)
+    }
+    .Hash(dest)
+}
+
+priv fn copy_pair(mut h: Heap, id: u64, pos: u64, dest: u64) {
+    if pos + 1 >= h.cells[id].items.len() { return }
+    let key = h.cells[id].items[pos]
+    let val = h.cells[id].items[pos+1]
+    let code: Option<u64> = if h.cells[id].hashes.is_empty() { .None } else { .Some(stored_hash(h, id, pos)) }
+    dict_store(mut h, dest, key, val, HashSlot { pos: NO_SLOT, code })
 }

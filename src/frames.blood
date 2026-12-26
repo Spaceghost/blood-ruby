@@ -362,17 +362,18 @@ priv fn bind_keywords(mut vm: Vm, fun: Function, base: u64, keywords: Value) -> 
     let rest = fun.keyword_rest
     let extra = if rest != NO_SLOT { alloc(mut vm.heap, Cell {}) } else { NO_SLOT }
     if rest != NO_SLOT { vm.regs[base + rest] = .Hash(extra) }
+    let missing: Vec<str> = []
     for param in fun.keywords {
         let pos = if keywords is .Hash(id) { dict_find(vm.heap, id, .Symbol(param.symbol)) } else { NO_SLOT }
         if pos != NO_SLOT {
             vm.regs[base + param.slot] = vm.heap.cells[cell_id(keywords)].items[pos + 1]
         } else if param.required {
-            let msg = "missing keyword: :${vm.code.names[param.symbol]}"
-            let _ = problem(mut vm, "ArgumentError", msg)
-            return false
+            missing.push(show_value(vm, .Symbol(param.symbol), true))
         }
     }
+    if !missing.is_empty() { return invalid_keywords(mut vm, "missing", missing) }
     if keywords is .Hash(id) {
+        let unknown: Vec<str> = []
         let i: u64 = 0
         while i < vm.heap.cells[id].items.len() {
             let key = vm.heap.cells[id].items[i]
@@ -381,17 +382,28 @@ priv fn bind_keywords(mut vm: Vm, fun: Function, base: u64, keywords: Value) -> 
             } else { false }
             if !matched {
                 if rest == NO_SLOT {
-                    let msg = "unknown keyword: ${show_value(vm, key, true)}"
-                    let _ = problem(mut vm, "ArgumentError", msg)
-                    return false
+                    unknown.push(show_value(vm, key, true))
+                } else {
+                    let value = vm.heap.cells[id].items[i + 1]
+                    dict_put(mut vm.heap, extra, key, value)
                 }
-                let value = vm.heap.cells[id].items[i + 1]
-                dict_put(mut vm.heap, extra, key, value)
             }
             i += 2
         }
+        if !unknown.is_empty() { return invalid_keywords(mut vm, "unknown", unknown) }
     }
     true
+}
+
+priv fn invalid_keywords(mut vm: Vm, kind: str, keys: Vec<str>) -> bool {
+    let label = if keys.len() == 1 { "keyword" } else { "keywords" }
+    let msg = "$kind $label: "
+    for i in 0..keys.len() {
+        if i != 0 { msg.push(", ") }
+        msg.push(keys[i])
+    }
+    let _ = problem(mut vm, "ArgumentError", msg)
+    false
 }
 
 test "keyword defaults, missing arguments, rest and forwarding" {

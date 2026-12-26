@@ -529,3 +529,38 @@ test "File transfers and Kernel open require paths even when an integer names a 
         end
         "##, "TypeError\nTypeError\nTypeError\n\"keep\"\n")?
 }
+
+test "Hash selection respects defaults, identity, iteration order and missing key metadata" {
+    check_ruby(r##"
+        h = Hash.new { |_, k| k.to_s }
+        h[:a]=1
+        h[:b]=nil
+        h[:c]=3
+        p h.default_proc.class
+        p [h.default, h.default(3), h.values_at(:x, :b), h.fetch_values(:x, :b) { :none }]
+        p [h.slice(:c, :a, :c), h.except(:b), h.compact]
+        p [h.compare_by_identity.slice.compare_by_identity?, h.except.default_proc.nil?, h.compact.default_proc==h.default_proc]
+        begin
+          h.fetch_values(:missing)
+        rescue KeyError => e
+          p [e.key,e.receiver.equal?(h)]
+        end
+        p [h.compact!, h.compact!, h.keys]
+        h.default_proc = ->(hash, k) { hash[k] = [:found] }
+        p [h[:d], h.key?(:d), h.default_proc.lambda?]
+        begin
+          h.default_proc = ->(k) { k }
+        rescue TypeError
+          p :arity
+        end
+        "##, "Proc\n[nil, \"3\", [\"x\", nil], [:none, nil]]\n[{c: 3, a: 1}, {a: 1, c: 3}, {a: 1, c: 3}]\n[true, true, true]\n[:missing, true]\n[{a: 1, c: 3}, nil, [:a, :c]]\n[[:found], true, true]\n:arity\n")?
+}
+
+test "Keyword errors list every missing or unexpected key" {
+    check_ruby(r##"
+        def need(x:, y:); [x,y]; end
+        begin; need(); rescue ArgumentError => e; p e.message; end
+        begin; need(x: 0,y: 0,z: 0,t: 7); rescue ArgumentError => e; p e.message; end
+        p need(**{x: 1, y: 2, z: 3}.except(:z))
+        "##, "\"missing keywords: :x, :y\"\n\"unknown keywords: :z, :t\"\n[1, 2]\n")?
+}
