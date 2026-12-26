@@ -63,7 +63,7 @@ priv fn defined_constant(vm: Vm, f: Frame, name: str) -> Option<Value> {
         return vm.constants.lookup(name[2..])
     }
     if name.contains("::") && vm.private_constants.contains(name) { return .None }
-    let k = class_scope(vm, f.owner)
+    let k = class_scope(vm, lexical_scope(f))
     if k != 0 {
         if vm.constants.lookup(qualified(vm, k, name)) is .Some(value) { return .Some(value) }
         let scopes = vm.code.functions[f.fun].nesting
@@ -77,6 +77,7 @@ priv fn defined_constant(vm: Vm, f: Frame, name: str) -> Option<Value> {
             if vm.constants.lookup(qualified(vm, parent, name)) is .Some(value) { return .Some(value) }
         }
     }
+    if k != 0 && !vm.classes[k].is_module && !inherits(vm, k, 0) { return .None }
     vm.constants.lookup(name)
 }
 

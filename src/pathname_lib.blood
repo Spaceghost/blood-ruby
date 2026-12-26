@@ -1,0 +1,323 @@
+namespace blood_ruby
+
+// Keep path algebra separate from host access. File and Dir implement
+// coercion, NUL checks, error translation and filesystem operations.
+priv fn require_pathname(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.lookup("Pathname").is_some() { return .False }
+    eval_library(mut vm, "<internal:pathname>", r##"
+class Pathname
+  include Comparable
+
+  def initialize(name)
+    @path = File.path(name).dup.freeze
+  end
+
+  def to_s
+    @path.dup
+  end
+  alias to_path to_s
+  attr_reader :path
+  protected :path
+
+  def inspect
+    "#<#{self.class}:#{@path}>"
+  end
+
+  def ==(other)
+    other.is_a?(Pathname) && @path == other.path
+  end
+  alias eql? ==
+  alias === ==
+
+  def hash
+    @path.hash
+  end
+
+  def <=>(other)
+    return nil unless other.is_a?(Pathname)
+    @path.tr("/", "\0") <=> other.path.tr("/", "\0")
+  end
+
+  def absolute?
+    @path.start_with?("/")
+  end
+
+  def relative?
+    !absolute?
+  end
+
+  def root?
+    absolute? && @path.delete("/").empty?
+  end
+
+  def each_filename
+    return enum_for(:each_filename) unless block_given?
+    @path.split("/").each { |part| yield part unless part.empty? }
+    nil
+  end
+
+  def cleanpath(consider_symlink = false)
+    parts = []
+    last = nil
+    rooted = absolute?
+    each_filename do |part|
+      last = part
+      next if part == "."
+      if part == ".."
+        next if rooted && parts.empty?
+        if !consider_symlink && !parts.empty? && parts.last != ".."
+          parts.pop
+          next
+        end
+      end
+      parts << part
+    end
+    return self.class.new(rooted ? "/" : ".") if parts.empty?
+    result = parts.join("/")
+    if consider_symlink && parts.last != ".."
+      if last == "."
+        result += "/."
+      elsif @path.end_with?("/")
+        result += "/"
+      end
+    end
+    self.class.new(rooted ? "/" + result : result)
+  end
+
+  # Only cancel components at the join. Preserve the spelling inside both paths.
+  def +(suffix)
+    tail = File.path(suffix)
+    return self.class.new(tail) if tail.start_with?("/")
+    root = @path[%r{\A/+}] || ""
+    head = @path
+    loop do
+      head = head.sub(%r{(?:/+\.)*/*\z}, "")
+      head = "" if head == "."
+      tail = tail.sub(%r{\A(?:\./+)+}, "")
+      tail = "" if tail == "."
+      break unless tail == ".." || tail.start_with?("../")
+      if head.empty?
+        unless root.empty?
+          tail = tail.sub(%r{\A(?:\.\./+)+}, "")
+          tail = "" if tail == ".."
+        end
+        break
+      end
+      break if File.basename(head) == ".."
+      tail = tail.sub(%r{\A\.\./*}, "")
+      head = File.dirname(head)
+    end
+    if head.empty? && !root.empty?
+      self.class.new(root + tail)
+    elsif tail.empty?
+      self.class.new(head.empty? ? "." : head)
+    elsif head.empty? || head == "."
+      self.class.new(tail)
+    else
+      self.class.new(File.join(head, tail))
+    end
+  end
+  alias / +
+
+  def join(*components)
+    return self if components.empty?
+    tail = self.class.new(components.pop)
+    until components.empty? || tail.absolute?
+      tail = self.class.new(components.pop) + tail
+    end
+    self + tail
+  end
+
+  def parent
+    self + ".."
+  end
+
+  def ascend
+    return enum_for(:ascend) unless block_given?
+    yield self
+    part = @path
+    loop do
+      part = part.sub(%r{/+\z}, "")
+      break if part.empty? || !part.include?("/")
+      part = File.dirname(part)
+      yield self.class.new(part)
+    end
+    nil
+  end
+
+  def descend
+    return enum_for(:descend) unless block_given?
+    ascend.to_a.reverse_each { |part| yield part }
+    nil
+  end
+
+  def relative_path_from(base)
+    dir = Pathname.new(base).cleanpath
+    goal = cleanpath
+    raise ArgumentError, "different prefix" if dir.absolute? != goal.absolute?
+    from = dir.each_filename.reject { |part| part == "." }
+    to = goal.each_filename.reject { |part| part == "." }
+    common = 0
+    while common < from.length && from[common] == to[common]
+      common += 1
+    end
+    raise ArgumentError, "base directory has .." if from[common] == ".."
+    parts = Array.new(from.length - common, "..") + to.drop(common)
+    self.class.new(parts.empty? ? "." : parts.join("/"))
+  end
+
+  def sub(*args, &block)
+    self.class.new(@path.sub(*args, &block))
+  end
+
+  def sub_ext(ext)
+    old = extname
+    stem = old.empty? ? @path : @path.sub(%r{/+\z}, "")[0...-old.length]
+    self.class.new(stem + ext)
+  end
+
+  def extname
+    File.extname(@path)
+  end
+
+  def split
+    [dirname, basename]
+  end
+
+  def self.pwd
+    new(Dir.pwd)
+  end
+  class << self
+    alias getwd pwd
+  end
+
+  def self.glob(pattern, flags = 0, base: nil)
+    hits = Dir.glob(pattern, flags, base: base)
+    return hits.map { |hit| new(hit) } unless block_given?
+    hits.each { |hit| yield new(hit) }
+    nil
+  end
+
+  def glob(pattern, flags = 0)
+    hits = Dir.glob(pattern, flags, base: @path)
+    return hits.map { |hit| self + hit } unless block_given?
+    hits.each { |hit| yield self + hit }
+    nil
+  end
+
+  def children(with_directory = true)
+    Dir.children(@path).map { |name| with_directory ? self + name : self.class.new(name) }
+  end
+
+  def each_child(with_directory = true)
+    return enum_for(:each_child, with_directory) unless block_given?
+    children(with_directory).each { |child| yield child }
+    nil
+  end
+
+  def entries
+    Dir.entries(@path).map { |name| self.class.new(name) }
+  end
+
+  def each_entry
+    return enum_for(:each_entry) unless block_given?
+    entries.each { |entry| yield entry }
+    nil
+  end
+
+  def empty?
+    directory? ? Dir.empty?(@path) : File.empty?(@path)
+  end
+
+  def fnmatch(pattern, flags = 0)
+    File.fnmatch(pattern, @path, flags)
+  end
+  alias fnmatch? fnmatch
+
+  def open(*args, &block)
+    File.open(@path, *args, &block)
+  end
+
+  def each_line(*args, &block)
+    File.foreach(@path, *args, &block)
+  end
+
+  def opendir(&block)
+    Dir.open(@path, &block)
+  end
+
+  def unlink
+    directory? && !symlink? ? Dir.rmdir(@path) : File.unlink(@path)
+  end
+  alias delete unlink
+
+  def mkdir(*args)
+    Dir.mkdir(@path, *args)
+  end
+
+  def rmdir
+    Dir.rmdir(@path)
+  end
+
+  def mkpath
+    descend do |dir|
+      next if dir.directory?
+      begin
+        dir.mkdir
+      rescue Errno::EEXIST
+        raise unless dir.directory?
+      end
+    end
+    nil
+  end
+
+  def chmod(mode)
+    File.chmod(mode, @path)
+  end
+
+  def make_symlink(target)
+    File.symlink(target, @path)
+  end
+
+  def make_link(target)
+    File.link(target, @path)
+  end
+
+  def rename(target)
+    File.rename(@path, target)
+  end
+
+  def truncate(size)
+    File.truncate(@path, size)
+  end
+
+  %i[basename dirname realpath realdirpath expand_path readlink].each do |operation|
+    define_method(operation) { |*args| self.class.new(File.public_send(operation, @path, *args)) }
+  end
+
+  %i[read readlines binread write binwrite].each do |operation|
+    define_method(operation) { |*args| File.public_send(operation, @path, *args) }
+  end
+
+  %i[stat lstat ftype size size? file? directory? symlink? blockdev? chardev? pipe? socket?
+     zero? sticky? setuid? setgid? owned? grpowned? readable? writable? executable?
+     world_readable? world_writable? readable_real? writable_real? executable_real?
+     exist?].each do |operation|
+    define_method(operation) { File.public_send(operation, @path) }
+  end
+end
+
+module Kernel
+  def Pathname(value)
+    value.is_a?(::Pathname) ? value : ::Pathname.new(value)
+  end
+  module_function :Pathname
+end
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "pathname.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

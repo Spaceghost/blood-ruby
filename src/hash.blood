@@ -1,7 +1,8 @@
 namespace blood_ruby
 
 priv fn hash_read(mut vm: Vm, id: u64, key: Value) -> Value needs { RubyRuntime } {
-    let pos = dict_find(vm.heap, id, key)
+    let pos = hash_find(mut vm, id, key)
+    if vm.signal.kind != .Normal { return .Nil }
     if pos != NO_SLOT { return vm.heap.cells[id].items[pos + 1] }
     let default_value = vm.heap.cells[id].extra
     if vm.heap.cells[id].flag {
@@ -22,13 +23,25 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
         "compare_by_identity?" => boolean(vm.heap.cells[id].identity),
         "compare_by_identity" | "rehash" => {
             if name == "compare_by_identity" { vm.heap.cells[id].identity = true }
-            let cap = vm.heap.cells[id].bins.len()
-            dict_reindex(mut vm.heap, id, cap)
-            recv
+            rebuild_hash(mut vm, id)
         },
         "empty?" => boolean(len == 0),
+        "to_h" if block != .Nil => {
+            let out = alloc(mut vm.heap, Cell {})
+            vm.roots.push(.Hash(out))
+            for i in 0..len/2 {
+                if i*2+1 >= vm.heap.cells[id].items.len() { break }
+                let k = vm.heap.cells[id].items[i*2]
+                let value = vm.heap.cells[id].items[i*2+1]
+                let pair = call_block(mut vm, block, [k, value])
+                if vm.signal.kind != .Normal { return .Nil }
+                hash_pair(mut vm, out, pair, i)
+                if vm.signal.kind != .Normal { return .Nil }
+            }
+            .Hash(out)
+        },
         "to_h" if vm.heap.cells[id].klass != 0 => {
-            let cell = Cell { items: vm.heap.cells[id].items.clone(), bins: vm.heap.cells[id].bins.clone(),
+            let cell = Cell { items: vm.heap.cells[id].items.clone(), bins: vm.heap.cells[id].bins.clone(), hashes: vm.heap.cells[id].hashes.clone(),
                               flag: vm.heap.cells[id].flag, extra: vm.heap.cells[id].extra, identity: vm.heap.cells[id].identity }
             .Hash(alloc(mut vm.heap, cell))
         },
@@ -40,12 +53,14 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             key
         },
         "fetch" | "delete" => {
-            let pos = dict_find(vm.heap, id, key)
+            let pos = hash_find(mut vm, id, key)
+            if vm.signal.kind != .Normal { return .Nil }
             if pos != NO_SLOT {
                 let value = vm.heap.cells[id].items[pos + 1]
                 if name == "delete" {
                     let _ = vm.heap.cells[id].items.remove(pos + 1) ?? .Nil
                     let _ = vm.heap.cells[id].items.remove(pos) ?? .Nil
+                    if !vm.heap.cells[id].hashes.is_empty() { let _ = vm.heap.cells[id].hashes.remove(pos/2) ?? 0 }
                     let cap = vm.heap.cells[id].bins.len()
                     dict_reindex(mut vm.heap, id, cap)
                 }
@@ -56,10 +71,13 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             let shown = show_value(vm, key, true)
             problem(mut vm, "KeyError", "key not found: $shown")
         },
-        "key?" | "has_key?" | "member?" | "include?" => boolean(dict_find(vm.heap, id, key) != NO_SLOT),
+        "key?" | "has_key?" | "member?" | "include?" => boolean(hash_find(mut vm, id, key) != NO_SLOT),
         "value?" | "has_value?" => {
             for i in 0..(len / 2) {
-                if value_equal(vm.heap, vm.heap.cells[id].items[i * 2 + 1], key, 0) { return .True }
+                if i * 2 + 1 >= vm.heap.cells[id].items.len() { break }
+                let value = vm.heap.cells[id].items[i * 2 + 1]
+                if ruby_equal(mut vm, value, key, false) { return .True }
+                if vm.signal.kind != .Normal { return .Nil }
             }
             .False
         },
@@ -67,6 +85,7 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
         "clear" => {
             vm.heap.cells[id].items.clear()
             vm.heap.cells[id].bins.clear()
+            vm.heap.cells[id].hashes.clear()
             recv
         },
         "keys" | "values" => {
@@ -86,18 +105,21 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             for arg in args {
                 let .Hash(other) = arg else { return problem(mut vm, "TypeError", "expected a Hash") }
                 let entries = vm.heap.cells[other].items.clone()
+                for entry in entries { vm.roots.push(entry) }
                 for i in 0..(entries.len() / 2) {
                     let k = entries[2 * i]
                     let value = entries[2 * i + 1]
                     if block != .Nil {
-                        let pos = dict_find(vm.heap, dest, k)
+                        let pos = hash_find(mut vm, dest, k)
                         if pos != NO_SLOT {
                             let old = vm.heap.cells[dest].items[pos + 1]
                             value = call_block(mut vm, block, [k, old, value])
                             if vm.signal.kind != .Normal { return .Nil }
                         }
                     }
-                    dict_put(mut vm.heap, dest, k, value)
+                    if vm.signal.kind != .Normal { return .Nil }
+                    hash_put(mut vm, dest, k, value)
+                    if vm.signal.kind != .Normal { return .Nil }
                 }
             }
             .Hash(dest)
@@ -109,12 +131,12 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
                 if 2 * i + 1 >= vm.heap.cells[id].items.len() { break }
                 let k = vm.heap.cells[id].items[2 * i]
                 let v = vm.heap.cells[id].items[2 * i + 1]
-                if name == "invert" { dict_put(mut vm.heap, dest, v, k) }
+                if name == "invert" { hash_put(mut vm, dest, v, k) }
                 else {
                     if name == "transform_keys" { k = call_block(mut vm, block, [k]) }
                     else { v = call_block(mut vm, block, [v]) }
                     if vm.signal.kind != .Normal { return .Nil }
-                    dict_put(mut vm.heap, dest, k, v)
+                    hash_put(mut vm, dest, k, v)
                 }
             }
             .Hash(dest)
@@ -150,9 +172,7 @@ priv fn hash_constructor(mut vm: Vm, klass: u64, args: [Value]) -> Value needs {
         let src = if arg is .Hash(_) { arg } else { conversion(mut vm, arg, "to_hash") ?? Value.Nil }
         if vm.signal.kind != .Normal { return .Nil }
         if src is .Hash(i) {
-            vm.heap.cells[out].items = vm.heap.cells[i].items.clone()
-            vm.heap.cells[out].bins = vm.heap.cells[i].bins.clone()
-            vm.heap.cells[out].identity = vm.heap.cells[i].identity
+            copy_hash_table(mut vm.heap, out, i)
             return .Hash(out)
         }
         if src != .Nil { return problem(mut vm, "TypeError", "to_hash did not return a Hash") }
@@ -172,12 +192,32 @@ priv fn hash_constructor(mut vm: Vm, klass: u64, args: [Value]) -> Value needs {
                 if n < 1 || n > 2 { return problem(mut vm, "ArgumentError", "invalid number of elements ($n for 1..2)") }
                 let key = vm.heap.cells[j].items[0]
                 let value = item_at(vm.heap.cells[j].items, 1)
-                dict_put(mut vm.heap, out, key, value)
+                hash_put(mut vm, out, key, value)
+                if vm.signal.kind != .Normal { return .Nil }
             }
             return .Hash(out)
         }
     }
     if args.len() % 2 != 0 { return problem(mut vm, "ArgumentError", "odd number of arguments for Hash") }
-    for i in 0..args.len()/2 { dict_put(mut vm.heap, out, args[2*i], args[2*i+1]) }
+    for i in 0..args.len()/2 {
+        hash_put(mut vm, out, args[2*i], args[2*i+1])
+        if vm.signal.kind != .Normal { return .Nil }
+    }
     .Hash(out)
+}
+priv fn hash_pair(mut vm: Vm, out: u64, pair: Value, index: u64) needs { RubyRuntime } {
+    let value = if pair is .Array(_) { pair } else { conversion(mut vm, pair, "to_ary") ?? Value.Nil }
+    if vm.signal.kind != .Normal { return }
+    let .Array(id) = value else {
+        let _ = problem(mut vm, "TypeError", "wrong element type ${class_name(vm,pair)} at $index (expected array)")
+        return
+    }
+    let n = vm.heap.cells[id].items.len()
+    if n != 2 {
+        let _ = problem(mut vm, "ArgumentError", "wrong array length at $index (expected 2, was $n)")
+        return
+    }
+    let key = vm.heap.cells[id].items[0]
+    let entry = vm.heap.cells[id].items[1]
+    hash_put(mut vm, out, key, entry)
 }

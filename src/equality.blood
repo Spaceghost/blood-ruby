@@ -1,0 +1,74 @@
+namespace blood_ruby
+
+// Native operators can compare scalars without executing Ruby. Container
+// operations also have to honor #== (or #eql? for keys) on user values.
+priv fn ruby_equal(mut vm: Vm, left: Value, right: Value, strict: bool) -> bool needs { RubyRuntime } {
+    if left == right { return true }
+    if left is .Object(_) | .Class(_) {
+        let name = if strict { "eql?" } else { "==" }
+        if vm.code.symbols.lookup(name) is .Some(sym) && find_method(vm, left, sym) is .Some(method) {
+            return truth(invoke_method(mut vm, method, left, [right], .Nil))
+        }
+        if left is .Object(id) && (vm.heap.cells[id].klass == vm.method_class || vm.heap.cells[id].klass == vm.unbound_class) {
+            return same_method(vm, id, right)
+        }
+        return false
+    }
+    if left is .Array(i) {
+        if right is .Array(j) { return container_equal(mut vm, i, j, strict, false) }
+        if !strict && right is .Object(_) {
+            let respond = symbol_id(mut vm, "respond_to?")
+            let to_ary = symbol_id(mut vm, "to_ary")
+            let can = send(mut vm, right, respond, [.Symbol(to_ary)], .Nil)
+            if vm.signal.kind == .Normal && truth(can) { return ruby_equal(mut vm, right, left, false) }
+        }
+        return false
+    }
+    if left is .Hash(i) {
+        if right is .Hash(j) { return container_equal(mut vm, i, j, strict, true) }
+        if right is .Object(_) && responds(vm, right, "to_hash") {
+            return ruby_equal(mut vm, right, left, strict)
+        }
+        return false
+    }
+    if strict && numeric(left) && class_of(vm, left) != class_of(vm, right) { return false }
+    value_equal(vm.heap, left, right, 0)
+}
+
+priv fn container_equal(mut vm: Vm, left: u64, right: u64, strict: bool, hash: bool) -> bool needs { RubyRuntime } {
+    let n = vm.heap.cells[left].items.len()
+    if n != vm.heap.cells[right].items.len() { return false }
+    if hash && n != 0 && vm.heap.cells[left].identity != vm.heap.cells[right].identity { return false }
+    for pair in vm.equalities { if pair.0 == left && pair.1 == right { return true } }
+    if vm.equalities.len() > 192 {
+        let _ = problem(mut vm, "SystemStackError", "stack level too deep")
+        return false
+    }
+    let base = vm.roots.len()
+    vm.roots.push(if hash { .Hash(left) } else { .Array(left) })
+    vm.roots.push(if hash { .Hash(right) } else { .Array(right) })
+    vm.equalities.push((left,right))
+    let equal = true
+    let i: u64 = 0
+    while i < n {
+        if i >= vm.heap.cells[left].items.len() || i >= vm.heap.cells[right].items.len() { equal = false; break }
+        let j = i
+        if hash {
+            let key = vm.heap.cells[left].items[i]
+            let pos = hash_find(mut vm, right, key)
+            if pos == NO_SLOT || vm.signal.kind != .Normal || i + 1 >= vm.heap.cells[left].items.len() {
+                equal = false
+                break
+            }
+            j = pos + 1
+            i += 1
+        }
+        let a = vm.heap.cells[left].items[i]
+        let b = vm.heap.cells[right].items[j]
+        if !ruby_equal(mut vm, a, b, strict) || vm.signal.kind != .Normal { equal = false; break }
+        i += 1
+    }
+    vm.equalities.truncate(vm.equalities.len()-1)
+    vm.roots.truncate(base)
+    equal
+}

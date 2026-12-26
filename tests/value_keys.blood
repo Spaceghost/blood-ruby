@@ -1,0 +1,288 @@
+namespace blood_ruby
+
+test "Pathname preserves value semantics and lexical structure" {
+    check_ruby(r##"
+        require "pathname"
+        p require("pathname.rb")
+        name = +"lib"
+        x = Pathname(name)
+        name.clear
+        x.to_s.clear
+        p [x.to_s, Pathname(x).equal?(x), x == "lib", x != Pathname("lib")]
+        p [x, Pathname("lib.rb"), Pathname("lib/z")].sort.map(&:to_s)
+        p [x, Pathname("foo")].include?(Pathname("lib"))
+        p [x].eql?([Pathname("lib")])
+        p({x => :ok}[Pathname("lib")])
+        p [x,Pathname("lib")].uniq.map(&:to_s)
+        p x.join("foo", "../bar").to_s
+        p Pathname("/a/b/").parent.to_s
+        p Pathname("/a/./b/../c").relative_path_from("/a/b/x").to_s
+        p Pathname("./a/b/").descend.map(&:to_s)
+        p Pathname("/a/./b/../c/").cleanpath(true).to_s
+        p Pathname("/a/./b/../c/").cleanpath.to_s
+        p Pathname("lib/main.rb").sub_ext(".html").to_s
+        "##, "false\n[\"lib\", true, false, false]\n[\"lib\", \"lib/z\", \"lib.rb\"]\ntrue\ntrue\n:ok\n[\"lib\"]\n\"lib/bar\"\n\"/a\"\n\"../../c\"\n[\".\", \"./a\", \"./a/b/\"]\n\"/a/b/../c/\"\n\"/a/c\"\n\"lib/main.html\"\n")?
+}
+
+test "hashing colliding keys through growth, deletion, rehash and collection helpers" {
+    check_ruby(r##"
+        class Key
+          attr_accessor :n
+          def initialize(n)
+            @n = n
+          end
+          def hash
+            @n % 3
+          end
+          def eql?(other)
+            other.is_a?(Key) && @n == other.n
+          end
+        end
+        a = Key.new(10)
+        b = Key.new(10)
+        h = {a => "old", :s => "tag", b => "new"}
+        p [h.size,h.keys.first.equal?(a),h[a],h[b],h.key?(Key.new(10)),h.fetch(b)]
+        100.times { |i| h[Key.new(i)] = i }
+        GC.start
+        p [h.size,h[Key.new(62)],h.delete(b),h.key?(a),h[a],h[:s]]
+        p [h.dup[Key.new(98)],h.to_h[Key.new(99)],Hash[h][Key.new(96)]]
+        p [a,b,Key.new(12)].uniq.map(&:n)
+        p [a,b].tally[b]
+        p [a,b].group_by { |v| v }[a].size
+        p [a,b].union([b]).map(&:n)
+        p [a].intersection([b]).map(&:n)
+        p ([a] - [b]).length
+        p [a,b].to_h { |x| [x,x.n] }.size
+        m = {a => :ok}
+        a.n = 11
+        p m[a]
+        p m.rehash[Key.new(11)]
+        p({a => 1}.compare_by_identity[Key.new(11)])
+        "##, "[2, true, \"new\", \"new\", true, \"new\"]\n[101, 62, 10, false, nil, \"tag\"]\n[98, 99, 96]\n[10, 12]\n2\n2\n[10]\n[10]\n0\n1\nnil\n:ok\nnil\n")?
+}
+
+test "class operators, nested object equality and comparison blocks" {
+    check_ruby(r##"
+        class K
+          def self.<<(arg)
+            (@seen ||= []) << arg
+          end
+          def initialize(value)
+            @n = value
+          end
+          def <=>(other)
+            @n <=> other.num
+          end
+          def num
+            @n
+          end
+          def ==(other)
+            @n == other.num
+          end
+        end
+        p K << 3
+        p K << 5
+        a = [K.new(3),K.new(4),K.new(1)]
+        p [a.min.num,a.max.num,a.sort.map(&:num)]
+        p a.sort_by { |v| v }.map(&:num)
+        p a.sort { |x,y| y <=> x }.map(&:num)
+        p [[K.new(2)]] == [[K.new(2)]]
+        p a.index(K.new(4))
+        p [1, 8, 4].sort! { |x,y| (y-x)*12 }
+        p [2, 1, 3].sort { |x,y| break :done }
+        p [1].eql?([1.0])
+        "##, "[3]\n[3, 5]\n[1, 4, [1, 3, 4]]\n[1, 3, 4]\n[4, 3, 1]\ntrue\n1\n[8, 4, 1]\n:done\nfalse\n")?
+}
+
+test "Pathname joins respect roots, repeated slashes, Unicode and NUL validation" {
+    check_ruby(r##"
+        require 'pathname'
+        p ["//", "/.", "a//b///./", "./", "a/./b", "a/b/..", "./../a", "空/星"].map { |s| Pathname(s).parent.to_s }
+        p (Pathname("/") + ".././c").to_s
+        p Pathname("./x/file.rb").each_filename.to_a
+        p Pathname("/home").join("bin", "/etc", "../etc", "config").to_s
+        p Pathname("./foo/..").cleanpath.to_s
+        begin
+          Pathname("foo").relative_path_from("/usr")
+        rescue ArgumentError => e
+          p e.class
+        end
+        p Pathname("..").relative_path_from(".").to_s
+        begin
+          Pathname("src\0evil")
+        rescue ArgumentError => e
+          p e.class
+        end
+        "##, "[\"//\", \"/\", \"a\", \"..\", \"a\", \"a/b/../..\", \"./..\", \"空\"]\n\"/./c\"\n[\".\", \"x\", \"file.rb\"]\n\"/etc/config\"\n\".\"\nArgumentError\n\"..\"\nArgumentError\n")?
+}
+
+test "hash and eql? callbacks can collect, compare recursively and raise" {
+    check_ruby(r##"
+        class Special
+          attr_reader :id
+          def initialize(id)
+            @id = id
+          end
+          def hash
+            GC.start
+            9
+          end
+          def eql?(another)
+            GC.start
+            @id == another.id
+          end
+        end
+        one, two = Special.new(1), Special.new(2)
+        h = {one => [1], two => [2]}
+        p h == {Special.new(2) => [2.0], Special.new(1) => [1]}
+        p h.eql?({Special.new(2) => [2.0], Special.new(1) => [1]})
+        p h.fetch(Special.new(2))
+        p h.delete(Special.new(1))
+        p h.rehash.fetch(Special.new(2))
+        p h.to_h { |k,v| [k.id,v.first] }
+        p [[one], [Special.new(1)], [two]].uniq.size
+        x, y = [], []
+        x << { item: x }
+        y << { item: y }
+        p x == y
+        y << 1
+        p x == y
+        class Raises
+          def hash
+            raise "hash invoked"
+          end
+        end
+        a, b = Raises.new, Raises.new
+        p [( [a,b] - [b] ) == [a], ([a] | [a,b]) == [a,b], [a].intersect?([b])]
+        begin
+          h[a] = 1
+        rescue RuntimeError => e
+          p [e.message,h.size]
+        end
+        "##, "true\nfalse\n[2]\n[1]\n[2]\n{2 => 2}\n2\ntrue\nfalse\n[true, true, false]\n[\"hash invoked\", 1]\n")?
+}
+
+test "Pathname delegates filesystem operations and glob patterns to File and Dir" {
+    check_ruby(r##"
+        require "pathname"
+        dir = Pathname("folder/a")
+        dir.mkpath
+        f = dir / "hello.txt"
+        p f.write("one\ntwo\n")
+        p [f.size, f.size?, f.file?, dir.directory?, dir.empty?, f.exist?]
+        p [f.read, f.binread, f.readlines, f.fnmatch?("*.txt")]
+        p dir.children.map(&:to_s)
+        p dir.children(false).map(&:to_s)
+        p dir.glob("*.txt").map(&:to_s)
+        p Pathname.glob("*.txt",base: dir).map(&:to_s)
+        p f.each_line.to_a
+        p f.basename(".txt").to_s
+        f.rename(dir / "new.txt")
+        p f.exist?
+        (dir / "new.txt").delete
+        p dir.empty?
+        dir.rmdir
+        dir.parent.rmdir
+        "##, "8\n[8, 8, true, true, false, true]\n[\"one\\ntwo\\n\", \"one\\ntwo\\n\", [\"one\\n\", \"two\\n\"], true]\n[\"folder/a/hello.txt\"]\n[\"hello.txt\"]\n[\"folder/a/hello.txt\"]\n[\"hello.txt\"]\n[\"one\\n\", \"two\\n\"]\n\"hello\"\nfalse\ntrue\n")?
+}
+
+test "break targets the call with the literal block and expires on return" {
+    check_ruby(r##"
+        def forward(&body)
+          yield
+          puts "late"
+        ensure
+          puts "inner"
+        end
+        def outer(&body)
+          forward(&body)
+          puts "late"
+        ensure
+          puts "outer"
+        end
+        p outer { break 11 }
+        p [0,1].each { |x| break x if x > 0 }
+        def grab(&b)
+          b
+        end
+        b = grab { break 4 }
+        begin
+          b.call
+        rescue LocalJumpError => e
+          p e.message
+        end
+        begin
+          [9,10].each(&b)
+        rescue LocalJumpError => e
+          p e.message
+        end
+        p 3.times { |i| break i * 2 if i == 2 }
+        p -> { break :lambda }.call
+        "##, "inner\nouter\n11\n1\n\"break from proc-closure\"\n\"break from proc-closure\"\n4\n:lambda\n")?
+}
+
+test "break crosses forwarded and splatted calls without leaving outer blocks" {
+    check_ruby(r##"
+        def dispatch_to_proc(&work)
+          [1,2,3].each(&work)
+          :late
+        end
+        p dispatch_to_proc { |i| break :done if i == 2 }
+        p [3,5].map { |i| dispatch_to_proc { break i } }
+        def call_with(*args, &body)
+          body.call(*args)
+          :late
+        end
+        p call_with(*[1]) { |input| break input + 4 }
+        p(for i in [1,2,3]
+          break i if i == 2
+        end)
+        a = proc { break 42 }
+        begin
+          call_with(&a)
+        rescue LocalJumpError
+          puts "caught"
+        end
+        "##, ":done\n[3, 5]\n5\n2\ncaught\n")?
+}
+
+test "instance_eval and class_eval change method owners while retaining lexical constants" {
+    check_ruby(r##"
+        TOP_SOURCE = :outer
+        obj = Object.new
+        obj.instance_eval do
+          class LexicalTop
+            def source
+              TOP_SOURCE
+            end
+          end
+          def installed
+            LexicalTop.new.source
+          end
+        end
+        p [LexicalTop.name, obj.installed, defined?(LexicalTop)]
+        module Source
+          ITEM = :source
+          class Target
+            ITEM = :target
+          end
+          Target.class_eval do
+            class Inside
+            end
+            def read_it
+              ITEM
+            end
+            define_method(:via_closure) { [ITEM, Inside.name] }
+            def self.read_it
+              ITEM
+            end
+            def with_proc
+              proc { ITEM }
+            end
+          end
+        end
+        x = Source::Target.new
+        p [x.read_it, Source::Target.read_it, x.via_closure, x.with_proc.call]
+        p [defined?(Source::Inside), defined?(Source::Target::Inside)]
+        "##, "[\"LexicalTop\", :outer, \"constant\"]\n[:source, :source, [:source, \"Source::Inside\"], :source]\n[\"constant\", nil]\n")?
+}

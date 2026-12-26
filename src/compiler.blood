@@ -167,6 +167,7 @@ priv fn gen_call(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, d
     }
     if block != 0 {
         flags |= PASS_BLOCK
+        if n.b != 0 { flags |= BLOCK_LITERAL }
         generate(mut b, mut prog, nodes, block, dst + argc + 1)?
     }
     let name = intern(mut prog, n.text)
@@ -501,7 +502,7 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
             let each = intern(mut prog, "each")
             reserve_slots(mut b, dst + 2)
             simple(mut b, .Proc, dst + 1, block, ln)
-            emit(mut b, .Call, dst, each, 0, PASS_BLOCK, ln)
+            emit(mut b, .Call, dst, each, 0, PASS_BLOCK | BLOCK_LITERAL, ln)
         },
         .Def | .Block => {
             let fun = compile_scope(mut prog, b, nodes, id)?

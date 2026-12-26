@@ -85,7 +85,18 @@ priv fn make_proc(mut vm: Vm, fi: u64, fun: u64) -> Value {
         klass: frame.owner, meta: fun, home: frame.home,
         items: [env, frame.receiver, frame.given, .Symbol(frame.called)],
     }
+    if frame.lexical != NO_SLOT && frame.lexical != frame.owner { cell.items.push(.Class(frame.lexical)) }
     .Proc(alloc(mut vm.heap, cell))
+}
+
+// The receiver of instance_eval/class_exec controls method definitions.
+// The block still looks up and defines constants at its lexical site.
+priv fn lexical_scope(frame: Frame) -> u64 {
+    if frame.lexical == NO_SLOT { frame.owner } else { frame.lexical }
+}
+
+priv fn proc_scope(vm: Vm, id: u64) -> u64 {
+    if item_at(vm.heap.cells[id].items, 4) is .Class(k) { k } else { vm.heap.cells[id].klass }
 }
 
 priv fn env_at(vm: Vm, outer: Value, depth: u64) -> u64 {
@@ -152,8 +163,7 @@ priv fn finish_signal(mut vm: Vm, frame: Frame, value: Value) -> Value {
     let sig = vm.signal
     if sig.kind == .Normal { return value }
     if (sig.kind == .Return && sig.target == frame.serial) ||
-       (sig.kind == .Next && sig.target == frame.serial) ||
-       (sig.kind == .Break && frame.block == .Nil && sig.target == cell_id(frame.given)) {
+       (sig.kind == .Next && sig.target == frame.serial) {
         vm.signal = Signal {}
         return sig.value
     }
@@ -214,7 +224,7 @@ priv fn proc_frame(vm: Vm, id: u64, given: Value, dest: u64) -> Frame {
     Frame {
         fun, dest, outer: vm.heap.cells[id].items[0],
         receiver: vm.heap.cells[id].items[1], given: passed,
-        owner: vm.heap.cells[id].klass, home: vm.heap.cells[id].home,
+        owner: vm.heap.cells[id].klass, lexical: proc_scope(vm, id), home: vm.heap.cells[id].home,
         lambda: vm.heap.cells[id].flag, block: .Proc(id),
         called: if vm.heap.cells[id].items[3] is .Symbol(sym) { sym } else { 0 },
     }
@@ -237,10 +247,10 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
     if m.kind == .Closure {
         let outer = vm.heap.cells[cell_id(m.closure)].items[0]
         let block_given = vm.heap.cells[cell_id(m.closure)].items[2] != .Nil
-        let f = Frame { fun: m.id, receiver: recv, owner: m.owner, given: block, outer, lambda: true, called: m.called, block_given }
+        let f = Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, given: block, outer, lambda: true, called: m.called, block_given }
         return call_frame(mut vm, f, args)
     }
-    let f = Frame { fun: m.id, receiver: recv, owner: m.owner, given: block }
+    let f = Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, given: block }
     call_frame(mut vm, f, args)
 }
 
@@ -269,11 +279,6 @@ priv fn call_builtin(mut vm: Vm, recv: Value, sym: u64, args: [Value], block: Va
         out = invoke_method(mut vm, m, recv, forwarded, block)
     }
     vm.roots.truncate(top)
-    if vm.signal.kind == .Break && vm.signal.target == cell_id(block) && block != .Nil {
-        let value = vm.signal.value
-        vm.signal = Signal {}
-        return value
-    }
     out
 }
 
@@ -469,4 +474,25 @@ priv fn forwarded_args(mut vm: Vm, f: Frame) -> Vec<Value> {
         args.push(.Hash(keywords))
     }
     args
+}
+// A break belongs to the live call with the literal block. Forwarding the
+// same Proc via &block, yield or super does not create another destination.
+priv fn break_address(vm: Vm, block: u64) -> bool {
+    if block == NO_SLOT { return false }
+    let index = vm.frames.len()
+    while index > vm.fiber_start {
+        index -= 1
+        if vm.frames[index].break_block == block { return true }
+    }
+    false
+}
+
+priv fn finish_block_call(mut vm: Vm, fi: u64) {
+    let frame = vm.frames[fi]
+    vm.frames[fi].break_block = NO_SLOT
+    if vm.signal.kind == .Break && vm.signal.target == frame.break_block {
+        let call = vm.code.functions[frame.fun].code[frame.pc - 1]
+        vm.regs[frame.base + call.x] = vm.signal.value
+        vm.signal = Signal {}
+    }
 }

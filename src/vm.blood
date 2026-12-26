@@ -1,7 +1,7 @@
 namespace blood_ruby
 
 priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs { RubyRuntime } {
-    let owner = vm.frames[vm.frames.len()-1].owner
+    let owner = lexical_scope(vm.frames[vm.frames.len()-1])
     if ins.z == 2 {
         let cls = singleton_owner(mut vm, parent)
         if cls == NO_SLOT { return .Nil }
@@ -41,7 +41,7 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
         vm.constants.insert("TOPLEVEL_BINDING", top)
     }
     if ins.z != 0 && !(recv is .Class(_)) { return problem(mut vm, "TypeError", "expected a class or module") }
-    let owner = if ins.z != 0 && recv is .Class(k) { k } else { frame.owner }
+    let owner = if ins.z != 0 && recv is .Class(k) { k } else { lexical_scope(frame) }
     if vm.classes[owner].attached != NO_SLOT { owner = vm.classes[owner].attached }
     if !vm.deprecated.is_empty() && (vm.warnings.lookup("deprecated") ?? false) {
         let key = qualified(vm, owner, name)
@@ -83,7 +83,7 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
             cls = vm.classes[cls].parent
         }
     }
-    if owner == 0 || ins.z == 0 || name.starts_with("::") {
+    if owner == 0 || name.starts_with("::") || (ins.z == 0 && (vm.classes[owner].is_module || inherits(vm, owner, 0))) {
         let key = qualified(vm, 0, name)
         if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
     }
@@ -97,6 +97,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
     let f = vm.frames[fi]
     let base = f.base
     let pc = f.pc
+    if f.break_block != NO_SLOT { finish_block_call(mut vm, fi) }
     loop {
         if vm.signal.kind != .Normal {
             pc = unwind(mut vm, f)
@@ -169,7 +170,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 vm.regs[x] = v
             },
             .SetConst => {
-                let owner = f.owner
+                let owner = lexical_scope(f)
                 if z != 0 {
                     let .Class(k) = vm.regs[base + z - 1] else {
                         let _ = problem(mut vm, "TypeError", "expected a class or module")
@@ -208,7 +209,9 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             },
             .HashPut => {
                 let id = cell_id(vm.regs[x])
-                dict_put(mut vm.heap, id, vm.regs[base + y], vm.regs[base + z])
+                let key = vm.regs[base + y]
+                let value = vm.regs[base + z]
+                hash_put(mut vm, id, key, value)
             },
             .HashMerge => {
                 let source = vm.regs[base + y]
@@ -222,17 +225,24 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 while i < vm.heap.cells[other].items.len() {
                     let key = vm.heap.cells[other].items[i]
                     let value = vm.heap.cells[other].items[i + 1]
-                    dict_put(mut vm.heap, id, key, value)
+                    hash_put(mut vm, id, key, value)
+                    if vm.signal.kind != .Normal { break }
                     i += 2
                 }
             },
             .Hash => {
                 let id = alloc(mut vm.heap, Cell { keywords: z != 0 })
                 let i: u64 = 0
+                let top = vm.roots.len()
+                vm.roots.push(.Hash(id))
                 while i < y {
-                    dict_put(mut vm.heap, id, vm.regs[x + i], vm.regs[x + i + 1])
+                    let key = vm.regs[x + i]
+                    let value = vm.regs[x + i + 1]
+                    hash_put(mut vm, id, key, value)
+                    if vm.signal.kind != .Normal { break }
                     i += 2
                 }
+                vm.roots.truncate(top)
                 vm.regs[x] = .Hash(id)
             },
             .Join => {
@@ -319,8 +329,8 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 let b = if ins.immediate { Value.Int(z.to_i64()) } else { vm.regs[base + z] }
                 let result = if a is .Int(i) && b is .Int(j) {
                     int_op(mut vm, ins.op, i, j)
-                } else if a is .Object(o) && ins.w != 0 && (find_method(vm, a, ins.w).is_some() ||
-                          (vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
+                } else if ins.w != 0 && (a is .Object(_) | .Class(_)) && (find_method(vm, a, ins.w).is_some() ||
+                          (a is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
                     send(mut vm, a, ins.w, [b], .Nil)
                 } else if ins.op is .Match | .NotMatch {
                     regexp_op(mut vm, ins.op, a, b)
@@ -332,10 +342,10 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .Define => {
                 let name = vm.code.functions[y].name
                 if z == 0 {
-                    install_method(mut vm, f.owner, name, Method { owner: f.owner, id: y })
+                    install_method(mut vm, f.owner, name, Method { owner: f.owner, lexical: f.lexical, id: y })
                 } else {
                     let obj = if z == 1 { f.receiver } else { vm.regs[x] }
-                    define_singleton(mut vm, obj, name, y)
+                    define_singleton(mut vm, obj, name, y, lexical_scope(f))
                 }
                 vm.regs[x] = .Symbol(name)
             },
@@ -355,6 +365,10 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                             vm.signal.kind = .Jump
                             vm.signal.target = 0
                         } else if flow == .OuterBreak && !f.lambda {
+                            if !break_address(vm, cell_id(f.block)) {
+                                let _ = problem(mut vm, "LocalJumpError", "break from proc-closure")
+                                continue
+                            }
                             vm.signal.kind = .Break
                             vm.signal.target = cell_id(f.block)
                         } else {
@@ -371,6 +385,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .Call => {
                 let recv = if (ins.w & SELF_CALL) != 0 { f.receiver } else { vm.regs[x] }
                 let explicit = (ins.w & EXPLICIT_CALL) != 0
+                if (ins.w & BLOCK_LITERAL) != 0 { vm.frames[fi].break_block = cell_id(vm.regs[x + z + 1]) }
                 let fast_block = (ins.w & PASS_BLOCK) == 0 || (vm.regs[x + z + 1] is .Proc(_) | .Symbol(_) | .Nil)
                 if (ins.w & (SPLAT_ARGS | YIELD_CALL)) == YIELD_CALL && f.given is .Proc(id) &&
                    vm.heap.cells[id].callback == .Ruby {
@@ -387,7 +402,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && find_method(vm, recv, y) is .Some(m) &&
                    m.kind == .Ruby && (!explicit || visible(vm, m, f.receiver)) {
                     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
-                    let callee = Frame { fun: m.id, owner: m.owner, receiver: recv, given, dest: x, callee: y }
+                    let callee = Frame { fun: m.id, owner: m.owner, lexical: m.lexical, receiver: recv, given, dest: x, callee: y }
                     vm.frames[fi].pc = pc
                     if push_frame(mut vm, callee, x + 1, z) { return .Enter }
                 } else {
@@ -400,6 +415,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     }
                     vm.regs[x] = result
                 }
+                if (ins.w & BLOCK_LITERAL) != 0 { finish_block_call(mut vm, fi) }
             },
             .Return | .Next | .Break | .Redo => {
                 if ins.op == .Return && f.home == f.serial && vm.handlers.is_empty() { return .Leave(vm.regs[x]) }
@@ -414,6 +430,10 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 }
                 let flow: Flow = if ins.op == .Return { .Return }
                                  else if ins.op == .Next || f.lambda { .Next } else { .Break }
+                if flow == .Break && !break_address(vm, cell_id(f.block)) {
+                    let _ = problem(mut vm, "LocalJumpError", "break from proc-closure")
+                    continue
+                }
                 let target = if flow == .Return { f.home } else if flow == .Next { f.serial } else { cell_id(f.block) }
                 vm.signal = Signal { kind: flow, value: vm.regs[x], target, line: ins.line }
             },

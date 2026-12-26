@@ -223,7 +223,7 @@ priv fn new_fiber(mut vm: Vm, args: [Value], block: Value) -> Value {
     .Object(alloc(mut vm.heap, Cell { klass: vm.fiber_class, meta: FRESH, flag: blocking, extra: block, items: [copy] }))
 }
 
-priv fn fiber_local(mut vm: Vm, id: u64, args: [Value], write: bool) -> Value {
+priv fn fiber_local(mut vm: Vm, id: u64, args: [Value], write: bool) -> Value needs { RubyRuntime } {
     let count: u64 = if write { 2 } else { 1 }
     if args.len() != count { return wrong_count(mut vm, args.len(), count) }
     let key = args[0]
@@ -243,7 +243,7 @@ priv fn fiber_local(mut vm: Vm, id: u64, args: [Value], write: bool) -> Value {
     if storage == .Nil { .Nil } else { index_read(mut vm, storage, key, .Nil) }
 }
 
-priv fn fiber_class_method(mut vm: Vm, name: str, args: [Value], block: Value) -> Option<Value> {
+priv fn fiber_class_method(mut vm: Vm, name: str, args: [Value], block: Value) -> Option<Value> needs { RubyRuntime } {
     let current = cell_id(vm.fiber)
     match name {
         "new" => .Some(new_fiber(mut vm, args, block)),

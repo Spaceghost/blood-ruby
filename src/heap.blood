@@ -31,6 +31,8 @@ priv struct Cell {
     items: Vec<Value> = []
     fields: Vec<Value> = []
     bins: Vec<u64> = []
+    // Lazy, only for dictionaries with user-defined key hash codes.
+    hashes: Vec<u64> = []
     extra: Value = .Nil
     klass: u64 = 0
     singleton: u64 = NO_SLOT
@@ -211,9 +213,14 @@ priv fn dict_find(h: Heap, id: u64, key: Value) -> u64 {
     dict_find_depth(h, id, key, 0)
 }
 
+priv fn stored_hash(h: Heap, id: u64, pos: u64) -> u64 {
+    if pos / 2 < h.cells[id].hashes.len() { return h.cells[id].hashes[pos / 2] }
+    dict_hash(h, id, h.cells[id].items[pos])
+}
+
 priv fn dict_index(mut h: Heap, id: u64, pos: u64) {
     let mask = h.cells[id].bins.len() - 1
-    let i = dict_hash(h, id, h.cells[id].items[pos]) & mask
+    let i = stored_hash(h, id, pos) & mask
     while h.cells[id].bins[i] != NO_SLOT { i = (i + 1) & mask }
     h.cells[id].bins[i] = pos
 }
@@ -229,6 +236,17 @@ priv fn dict_reindex(mut h: Heap, id: u64, capacity: u64) {
 
 priv fn dict_put(mut h: Heap, id: u64, key: Value, value: Value) {
     let old = dict_find(h, id, key)
+    dict_store(mut h, id, key, value, HashSlot { pos: old })
+}
+
+@derive(Copy)
+priv struct HashSlot {
+    pos: u64 = NO_SLOT
+    code: Option<u64> = .None
+}
+
+priv fn dict_store(mut h: Heap, id: u64, key: Value, value: Value, slot: HashSlot) {
+    let old = slot.pos
     if old != NO_SLOT {
         h.cells[id].items[old + 1] = value
         return
@@ -243,6 +261,15 @@ priv fn dict_put(mut h: Heap, id: u64, key: Value, value: Value) {
     if key is .String(k) && !h.cells[k].frozen && !h.cells[id].identity {
         stored = string_copy(mut h, k)
         h.cells[cell_id(stored)].frozen = true
+    }
+    if slot.code.is_some() || !h.cells[id].hashes.is_empty() {
+        while h.cells[id].hashes.len() < pos / 2 {
+            let prior = h.cells[id].items[2 * h.cells[id].hashes.len()]
+            let code = dict_hash(h, id, prior)
+            h.cells[id].hashes.push(code)
+        }
+        let code = slot.code ?? dict_hash(h, id, key)
+        h.cells[id].hashes.push(code)
     }
     h.cells[id].items.push(stored)
     h.cells[id].items.push(value)

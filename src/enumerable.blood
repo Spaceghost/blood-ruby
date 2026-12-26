@@ -87,16 +87,41 @@ priv fn reduce_pair(mut vm: Vm, sym: u64, a: Value, b: Value) -> Value needs { R
     operator_value(mut vm, op, a, b)
 }
 
-priv fn sorted(mut vm: Vm, items: Vec<Value>, keys: Vec<Value>) -> Value {
+priv fn order_sign(mut vm: Vm, cmp: Value) -> i64 {
+    if vm.signal.kind != .Normal { return 0 }
+    if numeric(cmp) {
+        let n = floating(vm.heap, cmp)
+        return if n < 0.0 { -1 } else if n > 0.0 { 1 } else { 0 }
+    }
+    let _ = problem(mut vm, "ArgumentError", "values cannot be compared")
+    0
+}
+
+priv fn order_values(mut vm: Vm, a: Value, b: Value, block: Value) -> i64 needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return 0 }
+    if block == .Nil && (numeric(a) || (a is .String(_) && b is .String(_))) {
+        let cmp = compare_values(vm.heap, a, b, 0)
+        if cmp != 2 { return cmp }
+    }
+    let cmp = if block == .Nil { compare_receiver(mut vm, a, b) }
+              else { call_block(mut vm, block, [a, b]) }
+    order_sign(mut vm, cmp)
+}
+
+priv fn sorted(mut vm: Vm, items: Vec<Value>, keys: Vec<Value>, block: Value) -> Value needs { RubyRuntime } {
     let indices: Vec<u64> = []
-    for i in 0..items.len() { indices.push(i) }
-    let bad = false
+    // A comparator may clear the receiver or collect garbage.
+    let base = vm.roots.len()
+    for i in 0..items.len() {
+        indices.push(i)
+        vm.roots.push(items[i])
+    }
     indices.sort_by { i, j =>
-        let cmp = compare_values(vm.heap, keys[i], keys[j], 0)
-        if cmp == 2 { bad = true }
+        let cmp = order_values(mut vm, keys[i], keys[j], block)
         if cmp < 0 { Ordering.Less } else if cmp > 0 { Ordering.Greater } else { i.cmp(j) }
     }
-    if bad { return problem(mut vm, "ArgumentError", "values cannot be compared") }
+    vm.roots.truncate(base)
+    if vm.signal.kind != .Normal { return .Nil }
     let out: Vec<Value> = []
     for i in indices { out.push(items[i]) }
     array_value(mut vm.heap, out)
@@ -177,7 +202,8 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
         last_text = method_text(vm, vm.heap.cells[it.id].items[1])
     }
     let i: u64 = 0
-    while i < it.count {
+    let dynamic = it.source == .Array && name != "reverse_each"
+    while (dynamic && i < vm.heap.cells[it.id].items.len()) || (!dynamic && i < it.count) {
         let pos = if name == "reverse_each" { it.count - i - 1 } else { i }
         let item = iter_item(mut vm, it, pos, name)
         if it.source == .Strings {
@@ -233,7 +259,7 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
                 result = call_block(mut vm, block, [item])
             }
         } else if count_arg && (name == "count" || name == "find_index") {
-            result = boolean(value_equal(vm.heap, first, item, 0))
+            result = boolean(ruby_equal(mut vm, item, first, false))
         } else if count_arg && (name == "any?" || name == "all?" || name == "none?" || name == "one?") {
             result = operator_value(mut vm, .CaseEq, first, item)
         }
@@ -249,13 +275,14 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
                     let pair = cell_id(item)
                     let key = vm.heap.cells[pair].items[0]
                     let val = vm.heap.cells[pair].items[1]
-                    dict_put(mut vm.heap, cell_id(out), key, val)
+                    hash_put(mut vm, cell_id(out), key, val)
+                    if vm.signal.kind != .Normal { return .Nil }
                 } else { vm.heap.cells[cell_id(out)].items.push(item) }
             }
         } else if compare {
-            let cmp = if i == 0 { 0i64 } else if has_block && !by_key { int_or(result, 2) }
-                else { compare_values(vm.heap, result, best, 0) }
-            if cmp == 2 && (!has_block || by_key) { return problem(mut vm, "ArgumentError", "values cannot be compared") }
+            let cmp = if i == 0 { 0i64 } else if has_block && !by_key { order_sign(mut vm, result) }
+                else { order_values(mut vm, result, best, .Nil) }
+            if vm.signal.kind != .Normal { return .Nil }
             let smaller = name == "min" || name == "min_by"
             if i == 0 || (smaller && cmp < 0) || (!smaller && cmp > 0) {
                 acc = item
@@ -300,10 +327,12 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
                 },
                 "group_by" => {
                     let id = cell_id(out)
-                    let pos_key = dict_find(vm.heap, id, result)
+                    let slot = hash_slot(mut vm, id, result)
+                    if vm.signal.kind != .Normal { return .Nil }
+                    let pos_key = slot.pos
                     if pos_key == NO_SLOT {
                         let values = array_value(mut vm.heap, [item])
-                        dict_put(mut vm.heap, id, result, values)
+                        dict_store(mut vm.heap, id, result, values, slot)
                     } else {
                         let values = vm.heap.cells[id].items[pos_key + 1]
                         vm.heap.cells[cell_id(values)].items.push(item)
@@ -311,9 +340,11 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
                 },
                 "tally" => {
                     let id = cell_id(out)
-                    let entry = dict_find(vm.heap, id, item)
+                    let slot = hash_slot(mut vm, id, item)
+                    if vm.signal.kind != .Normal { return .Nil }
+                    let entry = slot.pos
                     let old = if entry == NO_SLOT { 0i64 } else { int_or(vm.heap.cells[id].items[entry + 1], 0) }
-                    dict_put(mut vm.heap, id, item, .Int(old + 1))
+                    dict_store(mut vm.heap, id, item, .Int(old + 1), slot)
                 },
                 "sort_by" => {
                     keys.push(result)
@@ -336,13 +367,13 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     if name == "partition" { return array_value(mut vm.heap, [out, other]) }
     if name == "sort_by" {
         let items = vm.heap.cells[cell_id(out)].items.clone()
-        return sorted(mut vm, items, keys)
+        return sorted(mut vm, items, keys, .Nil)
     }
     if filtering {
         let result = cell_id(out)
         if vm.heap.cells[result].items.len() == vm.heap.cells[it.id].items.len() && name.ends_with("!") { return .Nil }
-        vm.heap.cells[it.id].items = vm.heap.cells[result].items.clone()
-        if was_hash { vm.heap.cells[it.id].bins = vm.heap.cells[result].bins.clone() }
+        if was_hash { copy_hash_table(mut vm.heap, it.id, result) }
+        else { vm.heap.cells[it.id].items = vm.heap.cells[result].items.clone() }
         return recv
     }
     if out != .Nil && !mutate { return out }

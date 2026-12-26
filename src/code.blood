@@ -33,6 +33,7 @@ priv const IMPLICIT_ARGS: u64 = 8
 priv const YIELD_CALL: u64 = 16
 priv const EXPLICIT_CALL: u64 = 32
 priv const SELF_CALL: u64 = 64
+priv const BLOCK_LITERAL: u64 = 128
 
 @derive(Copy)
 priv struct LoopTarget {

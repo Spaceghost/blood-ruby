@@ -9,6 +9,7 @@ priv enum Visibility { Public, Private, Protected, ModuleFunction }
 @derive(Copy)
 priv struct Method {
     owner: u64
+    lexical: u64 = NO_SLOT
     id: u64
     kind: MethodKind = .Ruby
     visibility: Visibility = .Public
@@ -78,6 +79,8 @@ priv struct Frame {
     visibility: Visibility = .Public
     saved_match: Value = .Nil
     block_given: bool = false
+    break_block: u64 = NO_SLOT
+    lexical: u64 = NO_SLOT
 }
 
 priv struct Vm {
@@ -114,6 +117,7 @@ priv struct Vm {
     stringio_class: u64 = NO_SLOT
     files: Map<u64, OpenStream> = Map.new()
     comparisons: Vec<(u64,u64)> = []
+    equalities: Vec<(u64,u64)> = []
     stat_class: u64 = 0
     stdout_id: u64 = 0
     stderr_id: u64 = 0

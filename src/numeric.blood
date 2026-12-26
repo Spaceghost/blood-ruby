@@ -71,7 +71,11 @@ priv fn in_range(mut vm: Vm, range: u64, v: Value) -> bool needs { RubyRuntime }
 }
 
 priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    if a is .Array(i) && (op is .Sub | .BitOr | .BitAnd) { return array_sets(mut vm, i, op, [b], false) }
     if op == .Cmp && a is .Array(id) { return array_compare(mut vm, id, b) }
+    if ((op is .Eq | .Ne | .CaseEq) && (a is .Array(_) | .Hash(_))) || (op == .Ne && (a is .Object(_) | .Class(_))) {
+        return boolean(ruby_equal(mut vm, a, b, false) != (op == .Ne))
+    }
     if (op == .Eq || op == .Ne) && a is .Object(id) &&
         (vm.heap.cells[id].klass == vm.method_class || vm.heap.cells[id].klass == vm.unbound_class) {
         return boolean(same_method(vm, id, b) != (op == .Ne))
@@ -286,7 +290,6 @@ priv fn binary(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
         }
     }
     if a is .Array(i) {
-        if op is .Sub | .BitOr | .BitAnd { return array_sets(mut vm, i, op, [b]) }
         if op == .Shl {
             if vm.heap.cells[i].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
             vm.heap.cells[i].items.push(b)

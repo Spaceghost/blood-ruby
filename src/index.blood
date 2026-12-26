@@ -90,7 +90,7 @@ priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value 
     no_method(mut vm, recv, "[]")
 }
 
-priv fn index_write(mut vm: Vm, recv: Value, key: Value, value: Value) -> Value {
+priv fn index_write(mut vm: Vm, recv: Value, key: Value, value: Value) -> Value needs { RubyRuntime } {
     let idx = cell_id(recv)
     if idx != NO_SLOT && vm.heap.cells[idx].frozen { return problem(mut vm, "FrozenError", "can't modify frozen value") }
     if recv is .Array(id) {
@@ -103,7 +103,7 @@ priv fn index_write(mut vm: Vm, recv: Value, key: Value, value: Value) -> Value 
         return value
     }
     if recv is .Hash(id) {
-        dict_put(mut vm.heap, id, key, value)
+        hash_put(mut vm, id, key, value)
         return value
     }
     no_method(mut vm, recv, "[]=")
@@ -115,7 +115,9 @@ test "indexing respects UTF-8, negative offsets, nil padding and slices" {
     let ch = index_read(mut vm, s, .Int(-2), .Nil)
     assert show_value(vm, ch, false) == "🐈"
     let a = array_value(mut vm.heap, [.Int(1)])
-    let _ = index_write(mut vm, a, .Int(3), .Int(4))
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory } {
+        let _ = index_write(mut vm, a, .Int(3), .Int(4))
+    }
     assert index_read(mut vm, a, .Int(2), .Nil) == .Nil
     let right = index_read(mut vm, a, .Int(2), .Int(3))
     assert show_value(vm, right, true) == "[nil, 4]"

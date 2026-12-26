@@ -1,0 +1,98 @@
+namespace blood_ruby
+
+// Primitive keys stay on the allocation-free table path. Hash#[]=,
+// Hash literals and collection operations all use this callback path for
+// Ruby objects. Keep the *insertion* hash when growing the table, since
+// changing a key only moves it to a different bin on an explicit rehash.
+priv fn hash_slot(mut vm: Vm, id: u64, key: Value) -> HashSlot needs { RubyRuntime } {
+    if vm.heap.cells[id].identity || !(key is .Object(_) | .Class(_) | .Array(_) | .Hash(_)) {
+        return HashSlot { pos: dict_find(vm.heap, id, key) }
+    }
+    let base = vm.roots.len()
+    vm.roots.push(.Hash(id))
+    vm.roots.push(key)
+    let slot = object_slot(mut vm, id, key)
+    vm.roots.truncate(base)
+    slot
+}
+
+priv fn object_slot(mut vm: Vm, id: u64, key: Value) -> HashSlot needs { RubyRuntime } {
+    let slot = HashSlot {}
+    let code = key_hash(vm.heap, key)
+    if vm.code.symbols.lookup("hash") is .Some(sym) && find_method(vm, key, sym) is .Some(method) {
+        let result = invoke_method(mut vm, method, key, [], .Nil)
+        if vm.signal.kind != .Normal { return slot }
+        let integer = implicit_int(mut vm, result)
+        if vm.signal.kind != .Normal { return slot }
+        if integer is .Int(n) { code = n.to_u64() }
+        if integer is .Big(i) { code = vm.heap.cells[i].large.to_u64_wrapping() }
+        slot.code = .Some(code)
+    }
+    // An #eql? callback can resize or clear this very Hash. Restart a
+    // changed probe rather than dereferencing its old index.
+    for _ in 0..16 {
+        if vm.heap.cells[id].identity { return HashSlot { pos: dict_find(vm.heap, id, key) } }
+        let size = vm.heap.cells[id].bins.len()
+        if size == 0 { return slot }
+        let bin = code & (size - 1)
+        loop {
+            let pos = vm.heap.cells[id].bins[bin]
+            if pos == NO_SLOT { return slot }
+            if stored_hash(vm.heap, id, pos) == code {
+                let old = vm.heap.cells[id].items[pos]
+                let same = ruby_equal(mut vm, key, old, true)
+                if vm.signal.kind != .Normal { return slot }
+                if vm.heap.cells[id].bins.len() != size || vm.heap.cells[id].bins[bin] != pos ||
+                   vm.heap.cells[id].items[pos] != old || vm.heap.cells[id].identity { break }
+                if same { slot.pos = pos; return slot }
+            }
+            bin = (bin + 1) & (size - 1)
+        }
+    }
+    let _ = problem(mut vm, "RuntimeError", "hash modified during lookup")
+    slot
+}
+
+priv fn hash_find(mut vm: Vm, id: u64, key: Value) -> u64 needs { RubyRuntime } {
+    if vm.heap.cells[id].items.is_empty() { return NO_SLOT }
+    hash_slot(mut vm, id, key).pos
+}
+
+priv fn hash_put(mut vm: Vm, id: u64, key: Value, value: Value) needs { RubyRuntime } {
+    if !(key is .Object(_) | .Class(_) | .Array(_) | .Hash(_)) {
+        dict_put(mut vm.heap, id, key, value)
+        return
+    }
+    let base = vm.roots.len()
+    vm.roots.push(value)
+    let slot = hash_slot(mut vm, id, key)
+    vm.roots.truncate(base)
+    if vm.signal.kind == .Normal { dict_store(mut vm.heap, id, key, value, slot) }
+}
+
+priv fn rebuild_hash(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
+    let recv = Value.Hash(id)
+    if vm.heap.cells[id].identity {
+        vm.heap.cells[id].hashes.clear()
+        let cap = vm.heap.cells[id].bins.len()
+        dict_reindex(mut vm.heap, id, cap)
+        return recv
+    }
+    let entries = vm.heap.cells[id].items.clone()
+    let out = alloc(mut vm.heap, Cell {})
+    vm.roots.push(.Hash(out))
+    for v in entries { vm.roots.push(v) }
+    for i in 0..entries.len()/2 {
+        hash_put(mut vm, out, entries[2*i], entries[2*i+1])
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    copy_hash_table(mut vm.heap, id, out)
+    recv
+}
+
+priv fn copy_hash_table(mut h: Heap, dest: u64, src: u64) {
+    h.cells[dest].items = h.cells[src].items.clone()
+    h.cells[dest].bins = h.cells[src].bins.clone()
+    h.cells[dest].hashes = h.cells[src].hashes.clone()
+    h.cells[dest].identity = h.cells[src].identity
+}
