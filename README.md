@@ -62,6 +62,25 @@ encodings, error messages and the core library. Thread, Fiber, native
 extensions and the full Ruby standard library are unsupported. Run trusted
 programs only. Native execution has no resource limits or security sandbox.
 
+## Bloodshot for Ruby
+
+[Bloodshot](https://github.com/anomalyco/bloodshot) is a film studio written in
+Blood. The [bloodshot gem](gem/README.md) turns a Ruby program into a Bloodshot
+scene. Here is a two-shot demo.
+
+```sh
+export GEM_HOME="$PWD/.gems"
+gem install --clear-sources --source https://spacegho.st/blood-ruby/ bloodshot -v 0.1.0 --no-document
+"$GEM_HOME/bin/bloodshot-rb" --demo > contact.blood.txt
+bin/blood-ruby gem/examples/contact.rb > proof.blood.txt
+cmp contact.blood.txt proof.blood.txt
+```
+
+Copy `contact.blood.txt` to `src/examples/flagship/contact.blood` in the separate
+Bloodshot checkout. See the [render instructions](gem/README.md). Use `make gem-test`
+to build and check a local gem, then `tools/gem-matrix.sh` to compare the result
+with clean CRuby containers.
+
 ## Compare the runtimes
 
 [Read the four-way report](results/README.md) or

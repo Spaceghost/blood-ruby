@@ -25,3 +25,4 @@ site/node_modules/
 site/.cloudflare/
 film/out/
 *.dat
+.gems/

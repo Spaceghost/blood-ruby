@@ -14,6 +14,7 @@ const mime = {
   '.css':'text/css; charset=utf-8', '.wasm':'application/wasm', '.svg':'image/svg+xml',
   '.ttf':'font/ttf', '.woff2':'font/woff2', '.webp':'image/webp', '.png':'image/png',
   '.ico':'image/x-icon', '.webmanifest':'application/manifest+json',
+  '.rz':'application/octet-stream', '.8':'application/octet-stream',
   '.jpg':'image/jpeg', '.mp4':'video/mp4', '.json':'application/json',
   '.gem':'application/octet-stream', '.gz':'application/gzip', '.vtt':'text/vtt; charset=utf-8'
 }

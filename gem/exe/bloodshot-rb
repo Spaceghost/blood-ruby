@@ -1,0 +1,17 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "bloodshot"
+
+case ARGV[0]
+when nil, "-h", "--help"
+  puts "Usage: bloodshot-rb [--demo | --version | program.rb [args]]"
+  puts "Write a Bloodshot scene in Ruby and print its Blood source."
+when "-v", "--version"
+  puts "bloodshot #{Bloodshot::VERSION}"
+when "--demo"
+  ARGV.shift
+  require_relative "../examples/contact"
+else
+  load File.expand_path(ARGV.shift)
+end

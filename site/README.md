@@ -11,6 +11,8 @@ and passes other names through to the existing origin.
 ## Local preview and checks
 
 Use Node 22 or newer. Build from the repository root with the Blood toolchain.
+Use a recent RubyGems with `rubygems-generate_index` for the hosted gem index.
+`./site/build-gem.sh` produces both the compact and classic formats.
 The site build assembles a static tree using the current source, the native CLI,
 the WASI playground and the checked-in results. Rerun `make compare` after VM changes
 to refresh the charts.

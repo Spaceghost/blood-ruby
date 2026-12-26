@@ -47,3 +47,13 @@ report:
 # Keep other test processes off the benchmark core while measuring.
 .NOTPARALLEL: compare
 compare: verify bootstrap benchmark report
+BLOOD_RUBY_CACHE ?= $(HOME)/.cache/blood-ruby/runtimes
+GEM ?= $(if $(wildcard $(BLOOD_RUBY_CACHE)/ruby/bin/gem),$(BLOOD_RUBY_CACHE)/ruby/bin/gem,gem)
+
+.PHONY: gem gem-test
+gem:
+	mkdir -p pkg
+	cd gem && SOURCE_DATE_EPOCH=1798156800 $(GEM) build bloodshot.gemspec --output ../pkg/bloodshot-0.1.0.gem
+
+gem-test: build gem
+	./tools/test-gem.sh
