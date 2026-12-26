@@ -1,0 +1,40 @@
+namespace blood_ruby
+
+// The flag belongs to the underlying definition. Existing aliases and
+// duplicated Procs see it, but a replacement method has its own definition.
+priv fn enable_keyword_forwarding(mut vm: Vm, id: u64, label: str) needs { RubyRuntime } {
+    if id != NO_SLOT {
+        let fun = vm.code.functions[id]
+        if fun.rest != NO_SLOT && fun.keyword_rest == NO_SLOT && fun.keywords.is_empty() {
+            vm.code.functions[id].forward_keywords = true
+            return
+        }
+    }
+    let text = string_value(mut vm.heap, "warning: Skipping set of ruby2_keywords flag for $label (unsupported parameters)\n")
+    let _ = print_args(mut vm, .Nil, "warn", [text])
+}
+
+priv fn mark_keywords(mut vm: Vm, recv: Value, args: [Value]) -> Value needs { RubyRuntime } {
+    if recv is .Proc(id) {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let target = if vm.heap.cells[id].callback == .Ruby { vm.heap.cells[id].meta } else { NO_SLOT }
+        enable_keyword_forwarding(mut vm, target, "proc")
+        return recv
+    }
+    if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+    let k = if recv is .Class(owner) { owner } else { 0 }
+    for arg in args {
+        if !(arg is .String(_) | .Symbol(_)) {
+            return problem(mut vm, "TypeError", "argument is not a symbol nor a string")
+        }
+        let text = method_text(vm, arg)
+        let sym = symbol_id(mut vm, text)
+        let .Some(m) = instance_definition(vm, k, sym) else {
+            return problem(mut vm, "NameError", "undefined method '$text'")
+        }
+        let target = if m.owner == k && (m.kind is .Ruby | .Closure) { m.id } else { NO_SLOT }
+        enable_keyword_forwarding(mut vm, target, text)
+        if vm.signal.kind != .Normal { break }
+    }
+    .Nil
+}

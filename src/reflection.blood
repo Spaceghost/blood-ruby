@@ -21,6 +21,7 @@ priv fn kernel_functions() -> str {
 priv fn native_names(owner: str, private_names: bool) -> str {
     if private_names {
         if owner == "BasicObject" { return " initialize " }
+        if owner == "Module" { return " ruby2_keywords " }
         if owner == "Kernel" { return "${kernel_functions()} respond_to_missing?" }
         return ""
     }
@@ -55,7 +56,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Integer" => " size bit_length even? odd? times [] to_i to_f succ upto downto ",
         "Float" => " to_i to_f nan? finite? infinite? ceil floor round ",
         "Symbol" => " empty? size length name id2name to_sym to_proc ",
-        "Proc" => " call yield [] arity lambda? to_proc curry ",
+        "Proc" => " call yield [] arity lambda? to_proc curry ruby2_keywords ",
         "Fiber" => " resume alive? blocking? storage storage= raise kill ",
         "Module" => """
              name singleton_class? autoload autoload? ancestors included_modules include prepend include? const_get const_set const_defined?

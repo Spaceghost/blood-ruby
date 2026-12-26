@@ -564,3 +564,54 @@ test "Keyword errors list every missing or unexpected key" {
         p need(**{x: 1, y: 2, z: 3}.except(:z))
         "##, "\"missing keywords: :x, :y\"\n\"unknown keywords: :z, :t\"\n[1, 2]\n")?
 }
+
+test "forwarding keywords across aliases keeps direct hashes positional" {
+    check_ruby(r##"
+        def trace(*args)
+          args
+        end
+        alias wrapped trace
+        ruby2_keywords :trace
+        def pass(*a)
+          a.last
+        end
+        def plain(x)
+          x
+        end
+        def keys(**kw)
+          kw
+        end
+        h = { id: 7 }
+        args = wrapped(**h)
+        m = args.last
+        p [Hash.ruby2_keywords_hash?(h), Hash.ruby2_keywords_hash?(m), m.equal?(h)]
+        p [plain(m).equal?(m), Hash.ruby2_keywords_hash?(plain(m))]
+        p [plain(*args).equal?(m), Hash.ruby2_keywords_hash?(plain(*args))]
+        p [keys(*args), pass(*args), Hash.ruby2_keywords_hash?(pass(*args))]
+        p [Hash.ruby2_keywords_hash?(m), Hash.ruby2_keywords_hash?(m.dup)]
+        p [trace(h).first.equal?(h), trace(**{})]
+        "##, "[false, true, false]\n[true, true]\n[false, false]\n[{id: 7}, {id: 7}, false]\n[true, false]\n[true, []]\n")?
+}
+
+test "Proc duplication and anonymous forwarding preserve keyword calls" {
+    check_ruby(r##"
+        proc = -> *args { args.last }
+        copied = proc.dup
+        p proc.ruby2_keywords.equal?(proc)
+        p Hash.ruby2_keywords_hash?(copied.call(hello: true))
+        def sink(i, id:, &blk)
+          blk.call(i, id)
+        end
+        def tunnel(...)
+          sink(...)
+        end
+        p tunnel(5, id: 9) { |a,b| a + b }
+        reader = -> *args, name: { [args, name] }
+        p reader.call(1,2,name:"Ada")
+        h = Hash.new(4).compare_by_identity
+        k = "k"
+        h[k] = 10
+        c = Hash.ruby2_keywords_hash(h.freeze)
+        p [c.frozen?, c[k], c["k".dup], c.compare_by_identity?, Hash.ruby2_keywords_hash?(c)]
+        "##, "true\ntrue\n14\n[[1, 2], \"Ada\"]\n[false, 10, 4, true, true]\n")?
+}

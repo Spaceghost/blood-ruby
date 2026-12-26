@@ -43,7 +43,10 @@ priv struct Cell {
     frozen: bool = false
     marked: bool = false
     regexp: bool = false
+    // A call-site **hash and a positional hash marked by ruby2_keywords
+    // have different lifetimes. Only splatting promotes the latter.
     keywords: bool = false
+    forward_keywords: bool = false
     identity: bool = false
     callback: Callback = .Ruby
 }

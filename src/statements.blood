@@ -125,7 +125,7 @@ priv fn params(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
             continue
         }
         if accept(mut p, "...") {
-            list.push(add_node(mut p, Node { k: .Param, text: "<rest>", line, b: 1 }))
+            list.push(add_node(mut p, Node { k: .Param, text: "<rest>", line, b: 5 }))
             list.push(add_node(mut p, Node { k: .Param, text: "<block>", line, b: 2 }))
             break
         }
@@ -137,7 +137,9 @@ priv fn params(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
         let default_id: u64 = 0
         if mode == 0 && accept(mut p, ":") {
             mode = 3
-            if !at(p, ",") && !at(p, close) && !separator(p) { default_id = param_default(mut p, close)? }
+            if !at(p, ",") && !at(p, close) && !separator(p) && !(close == "->" && (at(p, "{") || at(p, "do"))) {
+                default_id = param_default(mut p, close)?
+            }
         } else if accept(mut p, "=") {
             if mode != 0 { fail unexpected(p, "a parameter without default") }
             default_id = param_default(mut p, close)?
@@ -146,7 +148,7 @@ priv fn params(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
         if !accept(mut p, ",") { break }
         newlines(mut p)
     }
-    if close != "" {
+    if close != "" && close != "->" {
         newlines(mut p)
         expect(mut p, close)?
     }
@@ -303,7 +305,7 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     if accept(mut p, "->") {
         let args: Vec<u64> = []
         if accept(mut p, "(") { args = params(mut p, ")")? }
-        else if !at(p, "{") && !at(p, "do") { args = params(mut p, "")? }
+        else if !at(p, "{") && !at(p, "do") { args = params(mut p, "->")? }
         let block = parse_block(mut p)?
         p.nodes[block].list = args
         return add_node(mut p, Node { k: .Send, line, text: "lambda", b: block })

@@ -20,6 +20,10 @@ priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     if id == NO_SLOT { return v }
     if v is .Object(_) && vm.heap.cells[id].klass == vm.fiber_class { return problem(mut vm, "FiberError", "uninitialized fiber") }
     let clone = vm.heap.cells[id].clone()
+    if v is .Hash(_) {
+        clone.keywords = false
+        clone.forward_keywords = false
+    }
     if !keep_frozen {
         clone.frozen = false
         clone.singleton = NO_SLOT
@@ -91,7 +95,8 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "private_method_defined?" | "protected_method_defined?" | "instance_methods" | "public_instance_methods" |
         "private_instance_methods" | "protected_instance_methods" => obj is .Class(_),
         "nesting" => obj == .Class(14),
-        "call" | "arity" | "lambda?" => obj is .Proc(_),
+        "ruby2_keywords_hash" | "ruby2_keywords_hash?" => obj is .Class(k) && inherits(vm, k, 10),
+        "call" | "arity" | "lambda?" | "ruby2_keywords" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
@@ -255,6 +260,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             if name == "instance_eval" { return .Some(eval_block(mut vm, recv, owner, block, [recv])) }
             .Some(eval_block(mut vm, recv, owner, block, args))
         },
+        "ruby2_keywords" if recv is .Class(_) | .Proc(_) || (recv is .Object(i) && vm.heap.cells[i].klass == 0 && vm.heap.cells[i].flag) => .Some(mark_keywords(mut vm, recv, args)),
         "alias_method" | "undef_method" | "remove_method" => .Some(alias_method(mut vm, recv, name, args)),
         "send" | "__send__" | "public_send" => {
             let text = method_text(vm, first)

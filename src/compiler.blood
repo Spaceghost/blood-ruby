@@ -64,9 +64,10 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
                 b.fun.keywords.push(Keyword { symbol, slot: i, required: param.a == 0 })
             } else if !b.fun.keywords.is_empty() {
                 fail syntax(param, "positional parameter after keyword argument")
-            } else if param.b == 1 {
+            } else if param.b == 1 || param.b == 5 {
                 if b.fun.rest != NO_SLOT { fail syntax(param, "duplicate rest parameter") }
                 b.fun.rest = i
+                b.fun.forward_keywords = param.b == 5
             } else if param.a == 0 && (b.fun.rest != NO_SLOT || b.fun.required < i) {
                 b.fun.post += 1
             } else {

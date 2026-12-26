@@ -172,6 +172,14 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if name == "[]" && inherits(vm, k, 9) {
         return .Array(alloc(mut vm.heap, Cell { klass: if k == 9 { 0 } else { k }, items: args.to_vec() }))
     }
+    if (name is "ruby2_keywords_hash" | "ruby2_keywords_hash?") && inherits(vm, k, 10) {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let .Hash(id) = args[0] else { return problem(mut vm, "TypeError", "expected Hash") }
+        if name == "ruby2_keywords_hash?" { return boolean(vm.heap.cells[id].forward_keywords) }
+        let copy = duplicate(mut vm, args[0], false)
+        vm.heap.cells[cell_id(copy)].forward_keywords = true
+        return copy
+    }
     if name == "[]" && inherits(vm, k, 10) { return hash_constructor(mut vm, k, args) }
     if k == 14 && name == "nesting" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }

@@ -64,6 +64,7 @@ priv struct Function {
     post: u64 = 0
     keywords: Vec<Keyword> = []
     keyword_rest: u64 = NO_SLOT
+    forward_keywords: bool = false
     rest: u64 = NO_SLOT
     block: u64 = NO_SLOT
     is_block: bool = false

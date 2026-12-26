@@ -10,10 +10,17 @@ priv fn push_frame(mut vm: Vm, frame: Frame, args: u64, arity: u64) -> bool {
         return false
     }
     let keywords = Value.Nil
-    if argc != 0 && vm.regs[args + argc - 1] is .Hash(id) && vm.heap.cells[id].keywords &&
-       (!fun.keywords.is_empty() || fun.keyword_rest != NO_SLOT || vm.heap.cells[id].items.is_empty()) {
-        keywords = .Hash(id)
-        argc -= 1
+    if argc != 0 && vm.regs[args + argc - 1] is .Hash(id) && vm.heap.cells[id].keywords {
+        if !fun.keywords.is_empty() || fun.keyword_rest != NO_SLOT || vm.heap.cells[id].items.is_empty() {
+            keywords = .Hash(id)
+            argc -= 1
+        } else {
+            // Do not let the call-site keyword bit leak through an ordinary
+            // *args method. Explicit forwarding preserves a separate marker.
+            let copy = duplicate(mut vm, .Hash(id), false)
+            vm.heap.cells[cell_id(copy)].forward_keywords = fun.forward_keywords
+            vm.regs[args + argc - 1] = copy
+        }
     }
     if !fun.is_block || frame.lambda {
         if argc < fun.required + fun.post || (fun.rest == NO_SLOT && argc > fun.positional + fun.post) {
@@ -304,6 +311,13 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
         args = forwarded_args(mut vm, f)
     } else if ins.z > 0 {
         args = vm.regs.slice(x + 1, x + ins.z + 1)
+    }
+    if (ins.w & (SPLAT_ARGS | IMPLICIT_ARGS)) != 0 && !args.is_empty() &&
+       args[args.len() - 1] is .Hash(id) && vm.heap.cells[id].forward_keywords {
+        let copy = duplicate(mut vm, .Hash(id), false)
+        vm.heap.cells[cell_id(copy)].keywords = true
+        let last = args.len() - 1
+        args[last] = copy
     }
     if (ins.w & YIELD_CALL) != 0 { return call_block(mut vm, f.given, args) }
     if (ins.w & SUPER_CALL) != 0 {
