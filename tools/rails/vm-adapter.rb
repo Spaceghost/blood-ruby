@@ -11,6 +11,7 @@ require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/strip"
 require "active_support/core_ext/string/indent"
 require "active_support/core_ext/object/blank"
+require "active_support/multibyte/unicode"
 require "active_support/core_ext/erb/util"
 require "active_support/core_ext/string/output_safety"
 
@@ -28,6 +29,12 @@ def observe
   record :humanize, inflector.humanize("author_id")
   record :titleize, inflector.titleize("last_assigned_to")
   record :parameterize, inflector.parameterize("Patch #142 / Reopen")
+  unicode = ActiveSupport::Multibyte::Unicode
+  ascii = "Issue 42".dup
+  raise "ASCII copy" unless unicode.tidy_bytes(ascii).equal?(ascii)
+  record :tidy_bytes, unicode.tidy_bytes("★ \x93patch\x94 and \x80")
+  record :tidy_force, unicode.tidy_bytes("é\x81", true)
+  record :tidy_valid, unicode.tidy_bytes("é".freeze)
   record :blank?, "　\t ".blank?
   record :squish, "  alpha\n　 beta \t ".squish
   text = "  alpha   beta ".dup
@@ -63,7 +70,8 @@ if ARGV[0] == "adapter"
   adapter = BloodRuby::ActiveSupport
   raise "missing adapter" unless adapter.enabled?(:pluralize) && adapter.enabled?(:squish)
   adapter.install!(*adapter::METHODS)
-  raise "incomplete installation" unless adapter::METHODS.size == (adapter::METHODS.include?(:unwrapped_html_escape) ? 23 : 22) && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "incomplete installation" unless adapter::METHODS.size == (adapter::METHODS.include?(:unwrapped_html_escape) ? 24 : 23) && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "missing Unicode override" unless ActiveSupport::Multibyte::Unicode.method(:tidy_bytes).owner == adapter::FastUnicode
   raise "missing string override" unless "".method(:squish).owner == adapter::FastStrings
   raise "missing naming override" unless ActiveSupport::Inflector.method(:pluralize).owner == adapter::FastMethods
   raise "missing escaping override" unless ERB::Util.method(:html_escape_once).owner == adapter::FastXML

@@ -8,7 +8,7 @@ priv fn require_inflector(mut vm: Vm) -> Value {
     // cannot shadow the component's one-argument blank? function.
     let owner = singleton_owner(mut vm, .Class(mod))
     let methods: Vec<str> = [
-        "same_rules?", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
+        "same_rules?", "tidy_bytes", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
         "humanize", "titleize", "parameterize", "dasherize", "inflect_number", "truncate",
         "truncate_words", "truncate_bytes", "remove", "xml_name", "json_escape", "html_escape_once",
     ]
@@ -54,13 +54,30 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
     }
     let n: u64 = match name {
         "html_escape_once" | "dasherize" | "json_escape" | "underscore" | "blank?" | "squish" | "strip_heredoc" | "xml_name" => 1,
-        "truncate" | "remove" | "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
+        "tidy_bytes" | "truncate" | "remove" | "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
         "parameterize" | "humanize" | "inflect_number" => 3,
         "indent" => 4,
         _ => { return no_method(mut vm, .Class(k), name) },
     }
     if args.len() != n { return wrong_count(mut vm, args.len(), n) }
     let .String(id) = args[0] else { return .Nil }
+    if name == "tidy_bytes" {
+        let cell = vm.heap.cells[id]
+        if cell.klass != 0 || cell.singleton != NO_SLOT || cell.encoding != .Utf8 { return .Nil }
+        if !cell.octets && cell.text.is_ascii() { return args[0] }
+        if cell.fields.len() != 0 { return .Nil }
+        let force = truth(args[1])
+        if !force && !cell.octets {
+            return .String(alloc(mut vm.heap, Cell { text: cell.text }))
+        }
+        let bytes = string_bytes(cell)
+        let fixed: Vec<u8> = []
+        fixed.resize_u8(bytes.len()*3, 0)
+        let n = tidy_text(bytes, mut fixed, force)
+        fixed.truncate(n.to_u64())
+        let text = fixed.into_str() catch { std.Malformed { .. } => { return .Nil } }
+        return .String(alloc(mut vm.heap, Cell { text }))
+    }
     let copies_ivars = name is "indent" | "remove" | "truncate" | "inflect_number" | "underscore" | "json_escape" | "truncate_bytes" | "squish" | "humanize" | "parameterize" | "truncate_words"
     if vm.heap.cells[id].klass != 0 || vm.heap.cells[id].singleton != NO_SLOT ||
        vm.heap.cells[id].octets || (copies_ivars && vm.heap.cells[id].fields.len() != 0) {

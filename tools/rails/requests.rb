@@ -17,12 +17,13 @@ start = now
 case mode
 when "trace"
   require "active_support/inflector"
+  require "active_support/multibyte/unicode"
   require "active_support/core_ext/object/blank"
   require "active_support/core_ext/erb/util"
   require "active_support/core_ext/string/output_safety"
 
   module Calls
-    LOG = %w[underscore camelize humanize pluralize singularize blank? present? presence xml_name_escape html_escape unwrapped_html_escape].to_h { |name| [name, []] }
+    LOG = %w[underscore camelize humanize pluralize singularize blank? present? presence tidy_bytes xml_name_escape html_escape unwrapped_html_escape].to_h { |name| [name, []] }
 
     # Preserve bytes, encoding, subclass and mutability. Keep the raw trace
     # local to this isolated run. Only digests and counts enter the report.
@@ -78,6 +79,13 @@ when "trace"
       end
     end
 
+    module Unicode
+      def tidy_bytes(value, force = false)
+        LOG["tidy_bytes"] << [Calls.capture(value), !!force] if value.is_a?(String)
+        super
+      end
+    end
+
     module Names
       def html_escape(value)
         LOG["html_escape"] << Calls.capture(value) if value.is_a?(String)
@@ -97,6 +105,7 @@ when "trace"
   end
   ActiveSupport::Inflector.singleton_class.prepend(Calls)
   String.prepend(Calls::Strings)
+  ActiveSupport::Multibyte::Unicode.singleton_class.prepend(Calls::Unicode)
   ERB::Util.singleton_class.prepend(Calls::Names)
 when "adapter"
   require_relative "activate"

@@ -23,7 +23,7 @@ module BloodRuby
   module ActiveSupport
     METHODS = %i[pluralize singularize dasherize underscore camelize humanize titleize parameterize
                  blank? squish squish! indent indent! strip_heredoc truncate truncate_words truncate_bytes remove remove!
-                 xml_name_escape json_escape html_escape_once]
+                 tidy_bytes xml_name_escape json_escape html_escape_once]
     # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
     METHODS << :unwrapped_html_escape if RUBY_ENGINE == "ruby" && !RUBY_VERSION.start_with?("3.1.")
     METHODS.freeze
@@ -43,6 +43,7 @@ module BloodRuby
     module FastMethods; end
     module FastStrings; end
     module FastXML; end
+    module FastUnicode; end
 
     # The order, regexp source and options, and exact replacement bytes
     # of the default English rules agree across Rails 7.2, 8.0 and 8.1.
@@ -66,11 +67,26 @@ module BloodRuby
         pairs if Digest::SHA256.hexdigest(bytes) == fingerprint
       end
 
+      # Rails 7.2 and 8.0 scan a small array of independent regexps on
+      # every call. Only bypass that scan if Rails still uses exactly the
+      # default patterns, in order, and the original predicate is installed.
+      def self.default_uncountables(set)
+        return unless RUBY_ENGINE == "ruby" && set.instance_variable_defined?(:@regex_array)
+        method = set.method(:uncountable?)
+        return unless method.owner == ::ActiveSupport::Inflector::Inflections::Uncountables &&
+          method.source_location&.first&.end_with?("/active_support/inflector/inflections.rb")
+        patterns = set.instance_variable_get(:@regex_array)
+        words = %w[equipment information rice money species series fish sheep jeans police]
+        return unless patterns.instance_of?(Array) && patterns == words.map { |word| /\b#{word}\Z/i }
+        [method, patterns.dup.freeze].freeze
+      end
+
       def self.prepare
         require "digest/sha2"
         rules = ::ActiveSupport::Inflector.inflections
         @plurals = snapshot(rules.plurals, PLURALS)
         @singulars = snapshot(rules.singulars, SINGULARS)
+        @uncountables = default_uncountables(rules.uncountables)
       end
 
       def self.apply(word, plural)
@@ -79,9 +95,14 @@ module BloodRuby
         live = plural ? rules.plurals : rules.singulars
         saved = plural ? @plurals : @singulars
         return unless saved && Inflector.same_rules?(live, saved)
-        # Uncountables are independent of the rule arrays. Consult Rails'
-        # actual set so additions and removals both take effect immediately.
-        return if word.empty? || rules.uncountables.uncountable?(word)
+        return if word.empty?
+        set = rules.uncountables
+        expected = @uncountables
+        if expected && set.method(:uncountable?) == expected.first &&
+           expected.last == set.instance_variable_get(:@regex_array)
+          return Inflector.inflect_number(word, plural, true)
+        end
+        return if set.uncountable?(word)
         Inflector.inflect_number(word, plural, false)
       end
     end
@@ -153,6 +174,7 @@ module BloodRuby
           raise ArgumentError, "unsupported method #{name.inspect}" unless METHODS.include?(name)
         end
         English.prepare if methods.intersect?([:pluralize, :singularize])
+        require "active_support/multibyte/unicode" if methods.include?(:tidy_bytes)
         require "active_support/core_ext/object/blank" if methods.intersect?([:blank?, :xml_name_escape])
         require "active_support/core_ext/string/filters" if methods.intersect?(
           [:squish, :squish!, :truncate, :truncate_words, :truncate_bytes, :remove, :remove!]
@@ -167,11 +189,13 @@ module BloodRuby
         select_methods(::ActiveSupport::Inflector.singleton_class, FastMethods, Naming, methods)
         select_methods(String, FastStrings, Inflector::StringMethods, methods)
         select_methods(defined?(::ERB::Util) && ::ERB::Util.singleton_class, FastXML, Inflector::XMLMethods, methods)
+        unicode = methods.include?(:tidy_bytes) && ::ActiveSupport::Multibyte::Unicode.singleton_class
+        select_methods(unicode, FastUnicode, Inflector::UnicodeMethods, methods)
         @methods = methods.uniq.freeze
       end
 
       def disable!
-        [FastMethods, FastStrings, FastXML].each do |mod|
+        [FastMethods, FastStrings, FastXML, FastUnicode].each do |mod|
           mod.instance_methods(false).each { |name| mod.remove_method(name) }
         end
         @methods = [].freeze

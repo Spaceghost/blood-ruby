@@ -2,6 +2,15 @@
 
 module BloodRuby
   module Inflector
+    module UnicodeMethods
+      def tidy_bytes(string, force = false)
+        return super unless String === string && string.instance_of?(String)
+        return string if string.empty? || string.ascii_only?
+        return super if !force && string.valid_encoding?
+        BloodRuby::Inflector.tidy_bytes(string, force) || super
+      end
+    end
+
     module StringMethods
       DEFAULT = Object.new.freeze
       private_constant :DEFAULT

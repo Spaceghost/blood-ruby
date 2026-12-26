@@ -7,6 +7,7 @@ require "digest"
 gem "activesupport", ENV["AS_VERSION"] if ENV.key?("AS_VERSION")
 require "active_support/version"
 require "active_support/inflector"
+require "active_support/multibyte/unicode"
 require "active_support/core_ext/object/blank"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/inflections"
@@ -60,6 +61,10 @@ jobs = {
   "truncate_bytes" => [records, ->(s) { s.truncate_bytes(96) }],
   "truncate_bytes_unicode" => [subjects.map { |s| "更新 👩🏽‍💻 · #{s}" }, ->(s) { s.truncate_bytes(18) }],
   "json_escape" => [records.map { |s| JSON.generate({ issue: s }) }, ->(s) { ERB::Util.json_escape(s) }],
+  "tidy_bytes" => [subjects, ->(s) { ActiveSupport::Multibyte::Unicode.tidy_bytes(s) }],
+  "tidy_bytes_unicode" => [subjects.map { |s| "更新 · #{s}" }, ->(s) { ActiveSupport::Multibyte::Unicode.tidy_bytes(s) }],
+  "tidy_bytes_repair" => [subjects.map { |s| "\x93#{s}\x94" }, ->(s) { ActiveSupport::Multibyte::Unicode.tidy_bytes(s) }],
+  "tidy_bytes_force" => [subjects.map { |s| "\x93#{s}\x94" }, ->(s) { ActiveSupport::Multibyte::Unicode.tidy_bytes(s, true) }],
   "blank?" => [values, ->(s) { s.blank? }],
   "present?" => [values, ->(s) { s.present? }],
   "presence" => [values, ->(s) { s.presence }],
@@ -80,6 +85,11 @@ def batch(inputs, op, repeats)
 end
 
 def digest(items)
+  # JSON cannot contain malformed UTF-8. Keep each encoding and byte,
+  # including the deliberate Windows-1252 quotes in the repair workloads.
+  if items.any? { |item| item.is_a?(String) && !item.valid_encoding? }
+    items = items.map { |s| [s.encoding.name, s.unpack1("H*")] }
+  end
   Digest::SHA256.hexdigest(JSON.generate(items))
 end
 

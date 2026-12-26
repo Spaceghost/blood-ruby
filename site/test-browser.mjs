@@ -142,6 +142,7 @@ try {
     await page.click('[data-host="'+host+'"]')
     const methods = ['issue_card',...Object.keys(run.summary).filter(n=>n!=='issue_card' && run.summary[n].enabled)]
     const indirect = ['classify','tableize','truncate_bytes_unicode']
+    if (run.enabled.includes('tidy_bytes')) indirect.push('tidy_bytes_unicode','tidy_bytes_repair','tidy_bytes_force')
     if (run.enabled.includes('blank?')) indirect.push('present?','presence')
     if (run.enabled.includes('unwrapped_html_escape')) indirect.push('html_escape')
     assert.deepEqual(new Set(methods),new Set(['issue_card',...indirect,...run.enabled]))

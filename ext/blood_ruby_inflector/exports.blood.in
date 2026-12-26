@@ -1,5 +1,10 @@
 namespace blood_ruby
 
+@export("bru_tidy_bytes")
+pub fn bru_tidy_bytes(input: [u8], mut out: [u8], force: u8) -> i64 {
+    tidy_text(input, mut out, force != 0)
+}
+
 @export("bru_dasherize")
 pub fn bru_dasherize(input: [u8], mut out: [u8]) -> i64 {
     dasherize_text(input, mut out)

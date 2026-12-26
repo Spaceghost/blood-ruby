@@ -27,6 +27,7 @@ module BloodRuby
       pointer = RUBY_ENGINE == "truffleruby"
       input = [pointer ? :pointer : :buffer_in, :size_t]
       transform = input + [pointer ? :pointer : :buffer_out, :size_t]
+      attach_function :bru_tidy_bytes, transform + [:uint8], :int64
       attach_function :bru_indent, transform + [:int64, :uint8], :int64
       attach_function :bru_remove, transform + input, :int64
       attach_function :bru_html_escape_once, transform, :int64
@@ -52,6 +53,16 @@ module BloodRuby
     ENCODINGS = [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].freeze
 
     class << self
+      def tidy_bytes(word, force)
+        s = snapshot(word)
+        return unless s && s.encoding == Encoding::UTF_8
+        return word if s.ascii_only?
+        return s if !force && s.valid_encoding?
+        n = s.bytesize
+        return if n > 0x7fff_ffff - 128
+        with_buffer(:bru_tidy_bytes, s, n, n + 128, force ? 1 : 0, nil)
+      end
+
       def indent(word, amount, prefix, empty_lines)
         return unless Integer === amount && amount.between?(1, 1024)
         marker = 0
@@ -216,14 +227,13 @@ module BloodRuby
         result
       end
 
-      # Pick a buffer owner once at load time. TruffleRuby requires
-      # explicit release. Keep that lifetime local to its FFI calls.
+      # Each call owns its output, including recursive retries. TruffleRuby's
+      # block form releases the buffer even if reading the result raises.
       if RUBY_ENGINE == "truffleruby"
         def with_buffer(operation, s, n, capacity, a, b)
-          buffer = FFI::MemoryPointer.new(:uint8, capacity.zero? ? 1 : capacity, false)
-          convert(operation, s, n, capacity, a, b, buffer)
-        ensure
-          buffer.free if buffer
+          FFI::Buffer.new_out(:uint8, capacity.zero? ? 1 : capacity, false) do |buffer|
+            convert(operation, s, n, capacity, a, b, buffer)
+          end
         end
       else
         def with_buffer(operation, s, n, capacity, a, b)
@@ -234,6 +244,7 @@ module BloodRuby
 
       def convert(operation, s, n, capacity, a, b, buffer)
         size = case operation
+               when :bru_tidy_bytes then Native.bru_tidy_bytes(s, n, buffer, capacity, a)
                when :bru_indent then Native.bru_indent(s, n, buffer, capacity, a, b)
                when :bru_truncate then Native.bru_truncate(s, n, buffer, capacity, a)
                when :bru_html_escape_once then Native.bru_html_escape_once(s, n, buffer, capacity)
@@ -256,6 +267,7 @@ module BloodRuby
           # The private snapshot makes the reported length exact on retry.
           return unless capacity == n + 128 && size <= 0x7fff_ffff
           bound = case operation
+                  when :bru_tidy_bytes then n * 3
                   when :bru_indent then n * (a + 1)
                   when :bru_json_escape, :bru_html_escape_once then n * 6
                   else return

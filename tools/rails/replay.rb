@@ -5,6 +5,7 @@
 require "json"
 require "digest"
 require "active_support/inflector"
+require "active_support/multibyte/unicode"
 require "active_support/core_ext/object/blank"
 require "active_support/core_ext/erb/util"
 require "active_support/core_ext/string/output_safety"
@@ -42,6 +43,8 @@ def replay(name, calls)
     calls.each do |word, capitalize, keep_id|
       ActiveSupport::Inflector.humanize(word, capitalize: capitalize, keep_id_suffix: keep_id)
     end
+  when "tidy_bytes"
+    calls.each { |word, force| ActiveSupport::Multibyte::Unicode.tidy_bytes(word, force) }
   when "blank?"
     calls.each { |word| word.blank? }
   when "present?"
@@ -62,12 +65,13 @@ results = {}
 JSON.parse(File.read(source)).each do |name, records|
   raise "empty trace" if records.empty?
   calls = records.map do |record|
-    %w[camelize humanize].include?(name) ? [restore(record.first), *record.drop(1)] : restore(record)
+    %w[camelize humanize tidy_bytes].include?(name) ? [restore(record.first), *record.drop(1)] : restore(record)
   end
   outputs = calls.map do |input|
     result = case name
              when "humanize"
                ActiveSupport::Inflector.humanize(input[0], capitalize: input[1], keep_id_suffix: input[2])
+             when "tidy_bytes" then ActiveSupport::Multibyte::Unicode.tidy_bytes(*input)
              when "blank?" then input.blank?
              when "present?" then input.present?
              when "presence" then input.presence

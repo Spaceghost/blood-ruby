@@ -56,6 +56,8 @@ EOF
           require "core_ext/string_ext_test"
           require "core_ext/object/blank_test"
           require "core_ext/erb_util_test"
+          require "multibyte_chars_test"
+          require "multibyte_proxy_test"
         ' -- --seed 42 >"$log" 2>&1 || rc=$?
         summary=$(grep -E '^[1-9][0-9]* runs, [1-9][0-9]* assertions, [0-9]+ failures, [0-9]+ errors, [0-9]+ skips$' "$log") ||
             { tail -16 "$log"; exit 1; }

@@ -7,7 +7,7 @@
 #include "bru.h"
 
 enum operation {
-    INDENT, REMOVE, TRUNCATE_TEXT, DASHERIZE, HTML_ESCAPE_ONCE,
+    TIDY_BYTES, INDENT, REMOVE, TRUNCATE_TEXT, DASHERIZE, HTML_ESCAPE_ONCE,
     INFLECT_NUMBER, UNDERSCORE, CAMELIZE, SQUISH, STRIP_HEREDOC,
     PARAMETERIZE, HUMANIZE, TITLEIZE, TRUNCATE_WORDS, TRUNCATE_BYTES, JSON_ESCAPE
 };
@@ -38,7 +38,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
     int encoding = rb_enc_get_index(word);
     if (!supported(encoding) || (op == PARAMETERIZE && encoding == rb_ascii8bit_encindex()))
         return Qnil;
-    if ((op == INDENT || op == TRUNCATE_BYTES || op == TRUNCATE_TEXT || op == REMOVE || op == HTML_ESCAPE_ONCE) &&
+    if ((op == TIDY_BYTES || op == INDENT || op == TRUNCATE_BYTES || op == TRUNCATE_TEXT || op == REMOVE || op == HTML_ESCAPE_ONCE) &&
         encoding != rb_utf8_encindex())
         return Qnil;
     if (op == REMOVE && (!plain_string(pattern) || rb_enc_get_index(pattern) != rb_utf8_encindex() ||
@@ -46,9 +46,9 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
         return Qnil;
     if ((op == TRUNCATE_BYTES || op == TRUNCATE_TEXT) && option < 0)
         return Qnil;
-    int expanding = op == INDENT || op == JSON_ESCAPE || op == HTML_ESCAPE_ONCE;
+    int expanding = op == TIDY_BYTES || op == INDENT || op == JSON_ESCAPE || op == HTML_ESCAPE_ONCE;
     if ((op == TRUNCATE_BYTES || op == TRUNCATE_WORDS || op == TRUNCATE_TEXT || op == REMOVE ||
-         op == DASHERIZE || expanding || op == SQUISH || op == STRIP_HEREDOC) &&
+         op == DASHERIZE || (expanding && op != TIDY_BYTES) || op == SQUISH || op == STRIP_HEREDOC) &&
         !valid_text(word, encoding))
         return Qnil;
     /* Rails duplicates these inputs with their instance variables. */
@@ -82,6 +82,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
     uint8_t *output = NIL_P(result) ? scratch : (uint8_t *)RSTRING_PTR(result);
     int64_t count;
     switch (op) {
+      case TIDY_BYTES: count = bru_tidy_bytes(input, length, output, capacity, option); break;
       case INDENT: count = bru_indent(input, length, output, capacity, option, extra); break;
       case DASHERIZE: count = bru_dasherize(input, length, output, capacity); break;
       case HTML_ESCAPE_ONCE: count = bru_html_escape_once(input, length, output, capacity); break;
@@ -114,6 +115,8 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
         output = (uint8_t *)RSTRING_PTR(result);
         if (op == INDENT)
             count = bru_indent(input, length, output, capacity, option, extra);
+        else if (op == TIDY_BYTES)
+            count = bru_tidy_bytes(input, length, output, capacity, option);
         else if (op == JSON_ESCAPE)
             count = bru_json_escape(input, length, output, capacity);
         else
@@ -254,18 +257,23 @@ static VALUE json_escape(VALUE self, VALUE word)
     return transform(word, JSON_ESCAPE, 0, 0);
 }
 
-static VALUE blank(VALUE self, VALUE word)
+static VALUE checked_blank(VALUE word)
 {
     /* Checking the coderange lets Blood stop at the first non-space without
      * masking an invalid byte later in the string. */
-    if (!plain_string(word) || !supported(rb_enc_get_index(word)) ||
-        !valid_text(word, rb_enc_get_index(word)))
+    int encoding = rb_enc_get_index(word);
+    if (!supported(encoding) || !valid_text(word, encoding))
         return Qnil;
     int64_t answer = bru_blank((const uint8_t *)RSTRING_PTR(word), RSTRING_LEN(word));
     RB_GC_GUARD(word);
     if (bru_last_trap_code() || answer < 0)
         return Qnil;
     return answer ? Qtrue : Qfalse;
+}
+
+static VALUE blank(VALUE self, VALUE word)
+{
+    return plain_string(word) ? checked_blank(word) : Qnil;
 }
 
 static VALUE squish(VALUE self, VALUE word)
@@ -293,7 +301,12 @@ static VALUE xml_name(VALUE self, VALUE word)
  * delegates to the next definition with the exact original arguments. */
 static VALUE string_blank(VALUE self)
 {
-    VALUE answer = blank(Qnil, self);
+    /* SafeBuffer and other subclasses can use this read-only check as
+     * long as Rails' empty? call would reach Ruby's original predicate.
+     * Recheck the method table on each dispatch, including singleton classes. */
+    if (!RB_TYPE_P(self, T_STRING) || !rb_method_basic_definition_p(CLASS_OF(self), rb_intern("empty?")))
+        return rb_call_super(0, NULL);
+    VALUE answer = checked_blank(self);
     return NIL_P(answer) ? rb_call_super(0, NULL) : answer;
 }
 
@@ -389,6 +402,35 @@ static VALUE string_strip_heredoc(VALUE self)
     return NIL_P(answer) ? rb_call_super(0, NULL) : answer;
 }
 
+/* ASCII input retains its identity. Valid multibyte input gets a separate
+ * mutable string, even when the caller supplied a frozen one. */
+static VALUE tidy_bytes(VALUE self, VALUE word, VALUE force)
+{
+    if (!plain_string(word))
+        return Qnil;
+    int encoding = rb_enc_get_index(word);
+    if (!supported(encoding))
+        return Qnil;
+    int cr = rb_enc_str_coderange(word);
+    if (cr == ENC_CODERANGE_7BIT)
+        return word;
+    if (encoding != rb_utf8_encindex() || rb_ivar_count(word))
+        return Qnil;
+    if (!RTEST(force) && cr == ENC_CODERANGE_VALID)
+        return rb_str_dup(word);
+    return transform(word, TIDY_BYTES, RTEST(force), 0);
+}
+
+static VALUE unicode_tidy_bytes(int argc, VALUE *argv, VALUE self)
+{
+    if (argc == 1 || argc == 2) {
+        VALUE result = tidy_bytes(Qnil, argv[0], argc == 2 ? argv[1] : Qfalse);
+        if (!NIL_P(result))
+            return result;
+    }
+    return rb_call_super(argc, argv);
+}
+
 /* No character substitutions here. Preserve the original Rails method
  * for subclasses, encodings needing conversion and every escaped byte. */
 static VALUE unwrapped_html_escape(VALUE self, VALUE word)
@@ -412,6 +454,7 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
 {
     VALUE base = rb_define_module("BloodRuby");
     VALUE mod = rb_define_module_under(base, "Inflector");
+    rb_define_singleton_method(mod, "tidy_bytes", tidy_bytes, 2);
     rb_define_singleton_method(mod, "indent", indent, 4);
     rb_define_singleton_method(mod, "remove", remove_pattern, 2);
     rb_define_singleton_method(mod, "truncate", truncate_text, 2);
@@ -444,6 +487,8 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_method(strings, "truncate_words", string_truncate_words, -1);
     rb_define_method(strings, "truncate_bytes", string_truncate_bytes, -1);
     rb_define_method(strings, "strip_heredoc", string_strip_heredoc, 0);
+    VALUE unicode = rb_define_module_under(mod, "UnicodeMethods");
+    rb_define_method(unicode, "tidy_bytes", unicode_tidy_bytes, -1);
     VALUE names = rb_define_module_under(mod, "XMLMethods");
     rb_define_method(names, "unwrapped_html_escape", unwrapped_html_escape, 1);
     rb_define_method(names, "xml_name_escape", xml_name_escape, 1);

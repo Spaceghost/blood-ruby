@@ -125,6 +125,8 @@ words = [
   "  web site  ".encode("UTF-16LE"), "x\xff", "\xff", "a".b << "\xff".b, "\x80".b.force_encoding("US-ASCII"),
   "   aaa  ".dup.tap { |s| s.instance_variable_set(:@tag, 123) }, ActiveSupport::SafeBuffer.new("<&>"),
   Class.new(String).new("  foo\n"), "safe".dup.tap { |s| def s.blank? = true },
+  "nonempty".dup.tap { |s| def s.empty? = true },
+  Class.new(String) { def empty? = true }.new("contains text"),
   " a   b " * 400, "   foo\r\n     bar\n" * 512, "x" * 268, "_", "a:b", "a_-1", "0a", "@tag"
 ]
 128.times do |i|
@@ -261,6 +263,23 @@ nouns.each_slice(1024) do |chunk|
   })
 end
 
+# Exercise the real SafeBuffer subclass, along with a late override of
+# the empty? call made by Rails. None of these checks may change safety.
+safe = ["", " ", "\u00A0", "x", "\xff", "a".encode("UTF-16LE")].map { |s| ActiveSupport::SafeBuffer.new(s) }
+safe.concat(safe.map { |s| copy = s.dup; copy.gsub!(/\A/, "") if copy.ascii_only?; copy.freeze })
+comparisons += compare_group(adapter, safe, {
+  blank: ->(s) { s.blank? }, present: ->(s) { s.present? }, presence: ->(s) { s.presence }
+})
+adapter.install!(:blank?)
+derived = Class.new(String)
+word = derived.new("definitely not empty")
+abort "unexpected blank value" if word.blank?
+derived.class_eval { def empty? = true }
+abort "ignored subclass override" unless word.blank?
+def word.empty? = false
+abort "ignored singleton override" if word.blank?
+adapter.disable!
+
 # Alter the rule table *after* installation. Replacement text may be
 # edited in place without changing the identity or length of the array.
 adapter.install!(:pluralize, :singularize)
@@ -280,6 +299,24 @@ if pair
     check(original.method(:pluralize).super_method.call("zombies"), "zombies".pluralize, "zombies")
   ensure
     pair[1].replace(old)
+  end
+end
+if RUBY_ENGINE == "ruby" && inflections.uncountables.instance_variable_defined?(:@regex_array)
+  set = inflections.uncountables
+  patterns = set.instance_variable_get(:@regex_array)
+  prior = patterns.first
+  begin
+    patterns[0] = /\bcircuit\Z/i
+    abort "missed in-place uncountable edit" unless original.pluralize("circuit") == "circuit"
+    abort "kept stale pattern" unless original.pluralize("equipment") == "equipments"
+  ensure
+    patterns[0] = prior
+  end
+  begin
+    def set.uncountable?(s) = s == "circuit" || super
+    abort "missed custom uncountable predicate" unless original.pluralize("circuit") == "circuit"
+  ensure
+    set.singleton_class.remove_method(:uncountable?)
   end
 end
 inflections.uncountable("organ")
@@ -377,6 +414,36 @@ labels_and_rules = {
 }
 original.inflections(:en) { |rules| rules.acronym("JSON"); rules.human(/_cnt\z/, " count") }
 comparisons += compare_group(adapter, %w[json_api_cnt admin_cnt foo_id], labels_and_rules)
+require "active_support/multibyte/unicode"
+unicode = ActiveSupport::Multibyte::Unicode
+mixed = [
+  "", "ascii\0line".dup, "é".freeze, "å".dup, "猫🚆", "€ and \x93curly\x94",
+  "a\xE2\x82", "\xF4\x90\x80\x80", "\xC0\xAF", "\xED\xA0\x80", "\x80" * 400,
+  "blå".encode("UTF-16LE"), "§".b, "a".encode("US-ASCII"), "\xff".b.force_encoding("US-ASCII"),
+  ActiveSupport::SafeBuffer.new("hello\x80"), Class.new(String).new("a\x81"),
+  "é".dup.tap { |s| s.instance_variable_set(:@revision, 42) },
+  "é".dup.tap { |s| def s.scrub = "custom" }
+]
+256.times do |byte|
+  mixed << [byte].pack("C").force_encoding(Encoding::UTF_8)
+end
+random_bytes = Random.new(7257)
+1024.times do
+  item = random_bytes.bytes(random_bytes.rand(1..50)).force_encoding(Encoding::UTF_8)
+  mixed << ("➤".dup << item << "Ελλάδα")
+end
+comparisons += compare_group(adapter, mixed, {
+  tidy: ->(s) { unicode.tidy_bytes(s) },
+  tidy_force: ->(s) { unicode.tidy_bytes(s, true) },
+  tidy_frozen: ->(s) { unicode.tidy_bytes(s.freeze) },
+  tidy_escape: ->(s) { ERB::Util.unwrapped_html_escape(s) }
+})
+adapter.install!(:tidy_bytes)
+abort "tidy_bytes missing" unless unicode.method(:tidy_bytes).owner == adapter::FastUnicode
+adapter.install!(:squish)
+abort "tidy_bytes still enabled" if unicode.method(:tidy_bytes).owner == adapter::FastUnicode
+adapter.disable!
+
 utf8 = ["é", "A\u0301BC", "A\u0301BCDE", "👨‍👩‍👧‍👦 Family", "🇯🇵", "🇨🇦\r\n👋", "a𝄞b", "one\r\ntwo",
         "<script>&\u2028\n\u2029 漢字", "x\u00a0y", " x</script> " * 200, "<&>" * 513,
         "\u0000\u2028", " 123 \u3000 test   foo ", "hello".encode("UTF-16BE")]

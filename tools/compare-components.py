@@ -18,9 +18,12 @@ METHODS = ("pluralize", "singularize", "tableize", "classify", "dasherize",
            "truncate", "remove", "remove!", "html_escape_once", "truncate_words",
            "truncate_bytes", "squish", "squish!", "strip_heredoc", "blank?", "xml_name_escape",
            "json_escape", "unwrapped_html_escape", "html_escape", "present?", "presence",
-           "indent", "indent!", "truncate_bytes_unicode", "issue_card")
+           "indent", "indent!", "truncate_bytes_unicode",
+           "tidy_bytes", "tidy_bytes_unicode", "tidy_bytes_repair", "tidy_bytes_force", "issue_card")
 COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize", "camelize"),
               "truncate_bytes_unicode": ("truncate_bytes",), "present?": ("blank?",), "presence": ("blank?",),
+              "tidy_bytes_repair": ("tidy_bytes",), "tidy_bytes_unicode": ("tidy_bytes",),
+              "tidy_bytes_force": ("tidy_bytes",),
               "html_escape": ("unwrapped_html_escape",), "issue_card": ("parameterize", "truncate_words", "humanize", "camelize", "titleize")}
 LABELS = {"ruby": "CRuby", "jruby": "JRuby", "truffleruby": "TruffleRuby"}
 
@@ -170,6 +173,8 @@ def report(args):
                   "Model paths, class names, issue subjects, attribute names and multiline fixture records "
                   "come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. "
                   "The JSON test encodes the records before timing. The byte test allows 96 bytes per record. "
+                  "The tidy_bytes variants use original subjects, an added UTF-8 prefix, or synthetic Windows-1252 "
+                  "quotation marks with and without forced conversion. The repair ratios describe damaged input only. "
                   "Each bang method starts with a fresh copy on both sides. The Unicode truncation case adds "
                   "`更新 👩🏽‍💻 · ` to each subject and asks for 18 bytes, cutting through the emoji.", "",
                   f"Host CPU was {first['cpu']}. We ran {first['pairs']} pairs of fresh processes in alternating order "

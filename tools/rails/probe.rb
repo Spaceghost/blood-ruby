@@ -161,7 +161,7 @@ def installed_adapter
   actual, err, ok = Open3.capture3(env, "timeout", "60", BIN, script, "adapter")
   raise "Blood Ruby adapter failed: #{err}" unless ok.success?
   raise "installed ActiveSupport observations differ" unless reference == actual
-  { methods: 22, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
+  { methods: 23, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
 end
 
 def boot(name, require_path, code)
