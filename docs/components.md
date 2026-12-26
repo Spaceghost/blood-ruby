@@ -1,114 +1,162 @@
-# Try one Blood component inside CRuby
+# Run Blood methods inside an existing Rails app
 
-`blood-ruby-inflector` exposes the interpreter’s [naming methods](../src/inflector.blood)
-and [text filters](../src/text_filters.blood) through a small CRuby extension.
-`blood-ruby-activesupport` adds an **opt-in** adapter. Both are source gems
-in this repository. Neither installs a different Ruby or changes the global
-`ruby` command.
+The [inflector](../src/inflector.blood) and [text filters](../src/text_filters.blood)
+ship as `blood-ruby-inflector`. A second gem, `blood-ruby-activesupport`,
+connects those functions to Rails. Calls run in the current process. There is
+no background service, replacement `ruby` command or cache of previous answers.
 
-## Use the preview index
+[Method measurements](../results/components.md) · [Redmine application test](../results/redmine.md)
 
-With Blood, Clang and CRuby development headers on the build machine, an
-existing Rails app can fetch both gems from the project's own index. Keep
-the custom source scoped to these gems in the Gemfile.
+## Install
+
+These are preview gems distributed through the project's own index. For
+ActiveSupport 7.2 through 8.1, add this block to your existing Gemfile.
+Keep the default source for Rails and the rest of your dependencies.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.2.0", require: false
-  gem "blood-ruby-activesupport", "0.2.0", require: false
+  gem "blood-ruby-inflector", "0.3.0", require: false
+  gem "blood-ruby-activesupport", "0.3.0"
 end
 ```
 
-Run `bundle install` and [enable one method](#enable-one-method).
-The packages are previews hosted by this project.
+Run `bundle install`. Rails' normal `Bundler.require` loads the recommended
+selection. For an existing script using Bundler, require the gem by name.
 
-## Local install
+```ruby
+require "blood-ruby-activesupport"
 
-Install Blood 0.0.23, Clang and the development headers for your CRuby.
-For a clean trial, build and install into a temporary gem home.
+"Admin::IssueQuery".underscore                 # => "admin/issue_query"
+"new_issue_id".humanize                        # => "New issue"
+"  ready　for   review  ".squish                # => "ready for review"
+BloodRuby::ActiveSupport.enabled?(:titleize)    # => true
+```
+
+| Tested runtime on x86-64 Linux | How it loads | Recommended selection |
+| --- | --- | --- |
+| CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | All 13 methods |
+| JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | Ten methods, leaving `blank?`, `xml_name_escape` and `json_escape` on Rails |
+| TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `underscore`, `humanize`, `titleize`, `squish`, `squish!`, `strip_heredoc` and `truncate_bytes` |
+
+The prebuilt packages target x86-64 Linux with glibc 2.31 or newer.
+On that target CRuby and JRuby can use the prebuilt gems without installing
+Blood. A forced source install, an older resolver that picks the source gem,
+or TruffleRuby requires [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23),
+Clang and make. CRuby source builds also need Ruby development headers.
+On a different platform, build from source with a supported Blood toolchain
+and test locally. The Java package requires a compatible `libbru` on other
+hosts. Platforms outside the table have not been verified.
+
+## Enable one method
+
+For a smaller change, set `require: false` on **both** Gemfile entries and
+put the following in an initializer. Loading this path alone leaves Rails'
+method owners unchanged.
+
+```ruby
+require "blood_ruby/active_support"
+BloodRuby::ActiveSupport.install!(:titleize)
+```
+
+Each call replaces the selection for the entire process. Configure the
+selection at boot. Avoid changing it while other threads serve requests.
+
+```ruby
+adapter = BloodRuby::ActiveSupport
+adapter.install!(:underscore, :squish)    # two methods
+adapter.install!                          # defaults for this runtime
+adapter.install!(*adapter::METHODS)        # include every supported method
+adapter.disable!                          # restore the original method owners
+```
+
+Disabling removes the methods from the prepended modules. Empty modules
+remain in the ancestor lists. Some short operations cost more through FFI
+than the original Ruby code. Use the [benchmark harness](#measure-your-runtime)
+to make a selection for your app.
+
+## What goes through Blood
+
+The adapter delegates an unsupported call to the next Ruby implementation
+with its arguments intact. An ordinary string result is a fresh value unless
+the Rails contract requires identity. String subclasses, including
+`ActiveSupport::SafeBuffer`, retain their own behavior.
+
+| Method | Blood handles | Examples that go to Rails |
+| --- | --- | --- |
+| `underscore`, `camelize` | ASCII identifiers, module names and slash paths | Custom acronyms, alternate locale rules, non-ASCII text |
+| `humanize`, `titleize` | Default English labels, capitalization and `keep_id_suffix` | Custom human rules, acronyms and non-ASCII text |
+| `parameterize` | ASCII text with `-`, `_` or no separator, with or without case folding | Transliteration, custom separators, binary strings |
+| `blank?` | ASCII and Unicode whitespace | Invalid encodings |
+| `squish`, `squish!` | Collapse whitespace, including Unicode spaces. The bang form returns the receiver. | NULs and mutation of frozen strings |
+| `strip_heredoc` | ASCII space indentation with line endings and frozen state preserved | Tab indentation |
+| `truncate_words` | Default separator and omission, positive ordinary counts | Leading whitespace and custom options |
+| `truncate_bytes` | Default UTF-8 ellipsis when the cut is known to be a grapheme boundary | Complex boundaries, custom omissions and too-small budgets |
+| `xml_name_escape` | Already safe ASCII names, preserving identity | Any name requiring escaping |
+| `json_escape` | The five Rails JSON substitutions on plain strings | Unsafe encodings, string subclasses and non-strings |
+
+Changes to English inflection rules take effect on the next call. CRuby
+keeps the GVL while Blood borrows the input and writes into a disjoint
+buffer. The FFI backends use a private input snapshot for concurrent writers.
+A direct `BloodRuby::Inflector` call can return `nil` to request fallback.
+Use the adapter when you want the complete Rails behavior.
+
+## Build and verify locally
+
+The local source build is useful for trying changes without a registry.
 
 ```sh
 tools/build-components.sh
 export GEM_HOME="$(mktemp -d)"
 export GEM_PATH="$GEM_HOME"
 gem install activesupport -v 7.2.4 --no-document
-gem install --local --no-document pkg/components/blood-ruby-inflector-0.2.0.gem
-gem install --local --no-document pkg/components/blood-ruby-activesupport-0.2.0.gem
+gem install --local --no-document pkg/components/blood-ruby-inflector-0.3.0.gem
+gem install --local --no-document pkg/components/blood-ruby-activesupport-0.3.0.gem
+ruby tools/check-components.rb
 ruby tools/test-inflector.rb
+bin/blood-ruby tools/check-components.rb
 ```
 
-Use the Ruby you intend to run for both `gem install` commands. A Blood
-static library is linked into the extension for that Ruby's ABI. The input
-is borrowed while Ruby holds the GVL. Blood writes into a separate output
-buffer. Calls do not launch a second interpreter, use a socket or translate
-objects through JSON. For CI on another Ruby with the same target, run
-`tools/build-components.sh --archive` once and pass
-`BLOOD_RUBY_INFLECTOR_LIB="$PWD/pkg/components"` to `gem install` to
-reuse the compiled archive. Only use artifacts you built or trust.
+[The upstream Rails test runner](../tools/rails/README.md#test-the-adapter-against-upstream-rails)
+also runs four Rails test files on 7.2.4, 8.0.5.2 and 8.1.4.1. On CRuby
+4.1.0, all 1,909 tests and 7,522 assertions passed in each configuration
+with zero skips.
 
-## Rails
+The direct API check runs on all four interpreters. The ActiveSupport
+comparison suite runs inside the host Rails runtime. Passing a Redmine source
+directory adds real identifiers to its randomized strings and edge cases.
+For a local Bundler installation, put the two gems in `vendor/cache` and
+use `bundle install --local`. A Gemfile `path:` dependency skips compilation.
 
-Start with an app that already has its dependencies installed. From the
-app root, copy the two packages built above into the local Bundler cache.
+`tools/build-components.sh --archive` also writes `bru.h` and `libbru.a`.
+To use the same Blood build for another CRuby ABI on the same target,
+set `BLOOD_RUBY_INFLECTOR_LIB` to that directory during `gem install`.
+For FFI this variable points to a directory containing a trusted `libbru.so`
+or the equivalent shared library on the current platform.
+
+`tools/build-components.sh --platforms` builds the release packages on
+Linux x86-64 with CRuby 4.1 development headers, Podman, a C compiler and
+Zig. [The release builder](../tools/package-components.rb) uses pinned
+Ruby images for the other ABIs. Blood compiles the shared algorithms
+with LLVM. Zig links the release libraries against the older glibc target.
+
+## Measure your runtime
+
+Use `tools/rails/redmine setup` to prepare the isolated fixture tree. Install
+ActiveSupport 8.1.4.1 and the packaged gems into each runtime's own gem home.
+Run the next command in each environment, changing the output file and Ruby
+command. Use CPU IDs available on your machine.
 
 ```sh
-mkdir -p vendor/cache
-cp ../blood-ruby/pkg/components/blood-ruby-{inflector,activesupport}-0.2.0.gem vendor/cache/
+app="$HOME/.cache/blood-ruby/redmine-6.1.7"
+python3 tools/compare-components.py run "$app" /tmp/cruby.json --ruby ruby --cpus 1-3
+python3 tools/compare-components.py run "$app" /tmp/jruby.json --ruby jruby --cpus 1-3 --warmup 100000
+python3 tools/compare-components.py run "$app" /tmp/truffle.json --ruby truffleruby --cpus 1-3 --warmup 100000
+python3 tools/compare-components.py report /tmp/cruby.json /tmp/jruby.json /tmp/truffle.json
 ```
 
-Add one line to the app's Gemfile.
-
-```ruby
-gem "blood-ruby-activesupport", "0.2.0", require: false
-```
-
-Run `bundle install --local --no-cache`. Bundler installs the inflector
-dependency and compiles the native extension from its packaged source.
-A Gemfile `path:` entry skips that build. Use the same packages in each
-deployment environment.
-
-## Enable one method
-
-Try a single method in an initializer.
-
-```ruby
-require "blood_ruby/active_support"
-BloodRuby::ActiveSupport.install!(:underscore)
-"Redmine::IssueQuery".underscore    # => "redmine/issue_query"
-BloodRuby::ActiveSupport.install!(:blank?, :squish)  # replace the selection
-BloodRuby::ActiveSupport.enabled?(:blank?)          # => true
-BloodRuby::ActiveSupport.install!                    # all six methods
-BloodRuby::ActiveSupport.disable!                    # remove the overrides
-```
-
-Requiring the adapter alone leaves ActiveSupport's methods untouched.
-Each call to `install!` replaces the process-wide selection. Configure it
-during boot. The adapter prepends small modules to the selected owners.
-`disable!` removes their methods, restoring the original Rails method owners.
-Empty modules remain in the ancestor lists until restart.
-
-| Selected method | Blood handles | Rails handles |
-| --- | --- | --- |
-| `underscore`, `camelize` | Plain ASCII strings and standard naming rules | Custom acronyms, alternate locale rules and unusual inputs |
-| `blank?` | ASCII whitespace in plain strings | Subclasses, including SafeBuffer, and other character sets |
-| `squish` | Collapse runs of ASCII whitespace | NULs, strings with instance variables, and all `squish!` calls |
-| `strip_heredoc` | Space indentation and line endings, preserving frozen state | Tabs and other encodings |
-| `xml_name_escape` | Recognize ordinary safe ASCII names, preserving identity | All escaping and replacement, including invalid names |
-
-No result strings are cached. Changing the English acronym table after boot
-takes effect on the next call. The adapter only borrows ordinary UTF-8,
-US-ASCII or binary strings. Non-ASCII and unsupported inputs fall back to
-Rails. The low-level API returns `nil` for a declined input, including
-`BloodRuby::Inflector.xml_name` for a name that needs escaping.
-
-The interpreter contains all six kernels. On blood-ruby, run
-
-```sh
-bin/blood-ruby -rblood_ruby/inflector -e 'p BloodRuby::Inflector.underscore("XMLParser")'
-```
-
-The CRuby bridge does not add CRuby's native extension ABI to the VM.
-For the Rails compatibility experiment, keep counts for the two runtime
-configurations separate. A passing Redmine test on CRuby with the adapter
-enabled measures the adapter. Only a test run by `blood-ruby` measures
-the replacement interpreter.
+The runner alternates the stock and adapter processes, checks SHA-256
+digests of inputs and outputs, and verifies each installed file against the
+contents of the corresponding gem in `pkg/components`. It uses the runtime defaults unless invoked
+with `--all`. The report command verifies package checksums against
+`pkg/components` and writes `results/components.json` and `results/components.md`.
+For actual application requests use [the separate Rails harness](../tools/rails/README.md).

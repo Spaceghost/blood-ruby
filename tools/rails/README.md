@@ -39,6 +39,34 @@ networking for migration, fixture loading, tests and measurement. The local
 SQLite file and fixture changes are disposable. These tests never contact a
 running Redmine deployment.
 
+## Test the adapter against upstream Rails
+
+[`test-activesupport.sh`](test-activesupport.sh) runs the inflector, string
+extensions, blank checks and ERB utilities tests from [Rails](https://github.com/rails/rails).
+The script verifies the pinned archives and extracts just the tests and their
+helpers into a temporary directory. It uses the installed gems. No Redmine
+checkout or database is needed for this check.
+
+Start with the [local component install](../../docs/components.md#build-and-verify-locally)
+and a current CRuby with Bundler, then run the following.
+
+```sh
+gem install --no-document 'minitest:~> 5.27.0' logger bigdecimal base64
+gem install --no-document activesupport -v 8.0.5.2
+gem install --no-document activesupport -v 8.1.4.1
+tools/rails/test-activesupport.sh
+```
+
+Each row below ran twice on CRuby 4.1.0 with seed 42, first on stock
+ActiveSupport and then with all 13 methods enabled. Both configurations
+passed with no skips.
+
+| ActiveSupport | Tests per run | Assertions per run |
+| --- | ---: | ---: |
+| [7.2.4](https://github.com/rails/rails/tree/48e05e6355f9c617758df1ee4f8c3f555d0f3d74/activesupport/test) | 633 | 2,496 |
+| [8.0.5.2](https://github.com/rails/rails/tree/235c597b100321b6bd2d62f8df63707f42b25b2d/activesupport/test) | 635 | 2,501 |
+| [8.1.4.1](https://github.com/rails/rails/tree/3f290b759c8e2ffe7c257951b1255740751355e4/activesupport/test) | 641 | 2,525 |
+
 ## What the three experiments establish
 
 - **Direct execution.** [probe.rb](probe.rb) compares syntax with CRuby,
@@ -56,7 +84,7 @@ running Redmine deployment.
   assertions, failures, errors and skipped test names.
 - **Method and request timings.** [requests.rb](requests.rb) calls Rails through
   Rack, drains and closes the response, and checks six pages. A separate
-  untimed pass captures calls to `underscore`, `camelize`, `String#blank?`
+  untimed pass captures calls to `underscore`, `camelize`, `humanize`, `String#blank?`
   and `ERB::Util.xml_name_escape` during boot and first requests. We record
   plain String inputs to the inflector and preserve subclasses for blank
   checks, symbols for XML names, encodings, and frozen state. The trace

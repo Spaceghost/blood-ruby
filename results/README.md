@@ -3,9 +3,10 @@
 Measured on 2026-12-26 UTC with Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, x86_64,
 Linux 7.1.10-200.fc44.x86_64. Each timing child inherited affinity to logical CPU 3.
 See the [build and reproduction instructions](../README.md#compare-the-runtimes).
-For real application workloads, see the [Redmine and ActiveSupport report](redmine.md).
+For real application workloads, see [Redmine](redmine.md) and
+[ActiveSupport methods across three Ruby engines](components.md).
 
-- **blood-ruby** · `blood-ruby 0.2.0 (Blood Ruby interpreter)`
+- **blood-ruby** · `blood-ruby 0.3.0 (Blood Ruby interpreter)`
 - **CRuby** · `ruby 4.1.0 (2026-12-25 revision 149c31e378) +PRISM [x86_64-linux]`
 - **mruby** · `mruby 4.1.1 (2026-12-10)`
 - **ZRuby** · `zruby 0.0.0 (2026-12-25T18:18:12-08:00 HEAD c3964b6) [x86_64-linux]`
@@ -49,37 +50,37 @@ time by CRuby time. A value above 1 means blood-ruby took longer.
 
 | Workload | blood-ruby | CRuby | mruby | ZRuby | blood-ruby / CRuby |
 |---|---:|---:|---:|---:|---:|
-| [startup](../bench/startup.rb) | 1.364 | 34.004 | 1.692 | 16.565 | 0.04× |
-| [integers](../bench/integers.rb) | 43.348 | 54.121 | 29.695 | 27.157 | 0.80× |
-| [fibonacci](../bench/fibonacci.rb) | 369.894 | 110.419 | 143.481 | 550.403 | 3.35× |
-| [floats](../bench/floats.rb) | 55.620 | 55.638 | 28.873 | 87.569 | 1.00× |
-| [sieve](../bench/sieve.rb) | 23.000 | 41.905 | 12.991 | 49.066 | 0.55× |
-| [blocks](../bench/blocks.rb) | 28.201 | 50.316 | 53.776 | 72.362 | 0.56× |
-| [objects](../bench/objects.rb) | 51.848 | 48.231 | 26.210 | 63.475 | 1.07× |
-| [hashes](../bench/hashes.rb) | 50.392 | 54.833 | 36.056 | 66.487 | 0.92× |
-| [words](../bench/words.rb) | 48.536 | 61.140 | 41.835 | 68.572 | 0.79× |
-| [allocations](../bench/allocations.rb) | 26.663 | 49.613 | 20.535 | 74.559 | 0.54× |
+| [startup](../bench/startup.rb) | 1.387 | 34.154 | 1.653 | 16.774 | 0.04× |
+| [integers](../bench/integers.rb) | 43.540 | 54.055 | 29.677 | 27.311 | 0.81× |
+| [fibonacci](../bench/fibonacci.rb) | 367.183 | 110.035 | 143.689 | 550.595 | 3.34× |
+| [floats](../bench/floats.rb) | 55.550 | 55.095 | 28.908 | 87.790 | 1.01× |
+| [sieve](../bench/sieve.rb) | 22.892 | 41.864 | 12.986 | 48.698 | 0.55× |
+| [blocks](../bench/blocks.rb) | 27.793 | 49.945 | 53.864 | 72.481 | 0.56× |
+| [objects](../bench/objects.rb) | 51.490 | 48.247 | 26.192 | 62.944 | 1.07× |
+| [hashes](../bench/hashes.rb) | 51.090 | 54.662 | 35.914 | 66.605 | 0.93× |
+| [words](../bench/words.rb) | 50.944 | 60.914 | 41.820 | 67.571 | 0.84× |
+| [allocations](../bench/allocations.rb) | 26.726 | 49.109 | 20.380 | 73.328 | 0.54× |
 
 ## Repeated work
 
 Median milliseconds per repetition over 7 fresh processes after
-1 warm-up rounds. Each process parses the script once inside a
+1 warm-up round. Each process parses the script once inside a
 `10.times do ... end` loop and runs its body 10 times.
 The numbers include a share of process startup, loop overhead and output.
 The startup row here repeats only `puts 42` inside one process.
 
 | Workload | blood-ruby | CRuby | mruby | ZRuby | blood-ruby / CRuby |
 |---|---:|---:|---:|---:|---:|
-| [startup](../bench/startup.rb) | 0.149 | 3.620 | 0.204 | 1.839 | 0.04× |
-| [integers](../bench/integers.rb) | 43.823 | 24.338 | 31.321 | 12.238 | 1.80× |
-| [fibonacci](../bench/fibonacci.rb) | 386.160 | 82.786 | 151.679 | 568.347 | 4.66× |
-| [floats](../bench/floats.rb) | 56.394 | 26.056 | 28.633 | 74.824 | 2.16× |
-| [sieve](../bench/sieve.rb) | 21.861 | 11.383 | 12.906 | 34.574 | 1.92× |
-| [blocks](../bench/blocks.rb) | 30.923 | 19.804 | 53.670 | 53.646 | 1.56× |
-| [objects](../bench/objects.rb) | 52.578 | 18.485 | 25.643 | 55.569 | 2.84× |
-| [hashes](../bench/hashes.rb) | 49.800 | 24.749 | 37.188 | 55.308 | 2.01× |
-| [words](../bench/words.rb) | 50.810 | 30.474 | 40.887 | 53.693 | 1.67× |
-| [allocations](../bench/allocations.rb) | 26.075 | 17.588 | 20.024 | 53.027 | 1.48× |
+| [startup](../bench/startup.rb) | 0.140 | 3.391 | 0.189 | 1.683 | 0.04× |
+| [integers](../bench/integers.rb) | 42.803 | 23.421 | 28.088 | 11.833 | 1.83× |
+| [fibonacci](../bench/fibonacci.rb) | 366.069 | 81.169 | 141.705 | 521.017 | 4.51× |
+| [floats](../bench/floats.rb) | 53.608 | 24.577 | 27.078 | 72.077 | 2.18× |
+| [sieve](../bench/sieve.rb) | 21.548 | 11.191 | 11.381 | 32.052 | 1.93× |
+| [blocks](../bench/blocks.rb) | 26.368 | 19.327 | 51.778 | 50.657 | 1.36× |
+| [objects](../bench/objects.rb) | 50.374 | 17.481 | 24.394 | 47.778 | 2.88× |
+| [hashes](../bench/hashes.rb) | 48.227 | 23.716 | 34.448 | 50.711 | 2.03× |
+| [words](../bench/words.rb) | 49.487 | 28.816 | 39.967 | 49.868 | 1.72× |
+| [allocations](../bench/allocations.rb) | 25.099 | 15.952 | 19.198 | 50.295 | 1.57× |
 
 ## Peak resident memory
 
@@ -88,16 +89,16 @@ with GNU time. The figures include the interpreter, libraries, code and heap.
 
 | Workload | blood-ruby | CRuby | mruby | ZRuby |
 |---|---:|---:|---:|---:|
-| startup | 4.07 | 12.85 | 3.74 | 19.72 |
-| integers | 4.14 | 12.83 | 3.80 | 19.83 |
-| fibonacci | 4.27 | 12.96 | 3.72 | 19.90 |
-| floats | 4.21 | 13.01 | 3.93 | 19.90 |
-| sieve | 5.77 | 13.52 | 4.48 | 22.73 |
-| blocks | 6.80 | 14.08 | 5.11 | 24.85 |
-| objects | 4.21 | 12.92 | 3.61 | 19.90 |
-| hashes | 4.61 | 12.82 | 3.91 | 19.89 |
-| words | 5.04 | 16.23 | 3.83 | 25.38 |
-| allocations | 4.79 | 15.03 | 3.86 | 28.68 |
+| startup | 4.14 | 12.90 | 3.74 | 19.60 |
+| integers | 4.02 | 12.85 | 3.87 | 19.76 |
+| fibonacci | 4.34 | 12.84 | 3.80 | 19.66 |
+| floats | 4.28 | 12.99 | 3.94 | 19.95 |
+| sieve | 5.77 | 13.59 | 4.48 | 22.68 |
+| blocks | 6.80 | 14.04 | 5.17 | 24.86 |
+| objects | 4.21 | 12.81 | 3.72 | 19.84 |
+| hashes | 4.55 | 12.96 | 3.80 | 19.89 |
+| words | 5.05 | 16.09 | 3.74 | 25.32 |
+| allocations | 4.73 | 15.07 | 3.74 | 28.81 |
 
 ## Measurement details
 

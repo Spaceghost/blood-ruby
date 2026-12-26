@@ -1,0 +1,136 @@
+// Each notch marks the median of one fresh process. Compute each mark
+// from the raw samples, using the same aggregation as compare-components.py.
+const $ = id => document.getElementById(id)
+const engines = {ruby:'CRuby', jruby:'JRuby', truffleruby:'TruffleRuby'}
+const descriptions = {
+  issue_card: 'Turn an issue into a slug, a short summary, a field label and a model title. Five string calls, timed together.',
+  underscore: 'Convert model constants to underscored paths.',
+  camelize: 'Build class names from model paths.',
+  humanize: 'Turn database field names into labels.',
+  titleize: 'Write model names as titles, including the case and word breaks.',
+  parameterize: 'Turn issue subjects into URL slugs.',
+  truncate_words: 'Shorten issue subjects to three words.',
+  truncate_bytes: 'Limit each multiline issue record to 96 bytes with a UTF-8 ellipsis.',
+  squish: 'Collapse runs of whitespace in multiline issue records.',
+  'squish!': 'Make a fresh copy of each issue record and collapse its whitespace in place.',
+  strip_heredoc: 'Remove shared indentation from the fixture records.',
+  'blank?': 'Check field values for empty strings and whitespace.',
+  xml_name_escape: 'Check issue field names for use as XML names.',
+  json_escape: 'Escape JSON strings made from the issue records.'
+}
+
+function median(values) {
+  const sorted = [...values].sort((a,b)=>a-b)
+  const half = Math.floor(sorted.length/2)
+  return sorted.length%2 ? sorted[half] : (sorted[half-1]+sorted[half])/2
+}
+
+function trace(name, values, limit, units) {
+  const node = document.createElement('div')
+  node.className = 'assay-track'
+  const label = document.createElement('div')
+  const amount = document.createElement('b')
+  amount.textContent = units(median(values))
+  label.append(name, amount)
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg')
+  svg.setAttribute('viewBox','0 0 800 42')
+  svg.setAttribute('preserveAspectRatio','none')
+  svg.setAttribute('aria-hidden','true')
+  const position = n => 800 * n / limit
+  function path(d, type) {
+    const part = document.createElementNS(svg.namespaceURI,'path')
+    part.setAttribute('d',d)
+    part.setAttribute('class',type)
+    svg.append(part)
+    return part
+  }
+  path('M0 18 H800', 'track')
+  path('M0 18 H'+position(median(values)), 'fill')
+  values.forEach((v, index)=>{
+    const x = position(v)
+    const mark = path(`M${x} 35 l3 -5 v10 h-6 v-10 z`,'mark')
+    const title = document.createElementNS(svg.namespaceURI,'title')
+    title.textContent = `Process ${index+1} · ${units(v)}`
+    mark.append(title)
+  })
+  node.append(label, svg)
+  return node
+}
+
+function chart(data) {
+  const selector = $('assay-op')
+  const buttons = document.querySelectorAll('[data-host]')
+  const query = new URLSearchParams(location.search)
+  const link = $('assay-share')
+  let host = 'ruby'
+  function show() {
+    const results = data[host]
+    const method = selector.value
+    const row = results.summary[method]
+    const medians = mode => results.samples.filter(sample=>sample.mode===mode)
+      .map(sample=>median(sample.jobs[method].ns)/row.operations)
+    const stock = medians('stock')
+    const blood = medians('adapter')
+    const limit = Math.max(...stock,...blood)*1.04
+    const units = n => limit>2000 ? (n/1000).toFixed(2)+' µs' : n.toFixed(1)+' ns'
+    const version = results.ruby.split(' ')[1]
+    $('assay-host').textContent = engines[host]+' '+version+' / AS '+results.active_support
+    $('assay-ratio').textContent = (median(stock)/median(blood)).toFixed(2)+'×'
+    $('assay-description').textContent = descriptions[method]
+    $('assay-max').textContent = units(limit)
+    $('assay-traces').replaceChildren(trace('Rails',stock,limit,units),trace('Rails + Blood',blood,limit,units))
+    $('assay-method').textContent = `${row.inputs} Redmine fixture inputs. ${results.pairs} pairs of processes, ${results.rounds} samples each. Bars show medians. Marks show individual processes. Timings exclude page rendering.`
+    if (host==='ruby') {
+      $('assay-method').textContent += ' Allocations per operation (Rails / Rails + Blood) '+
+        row.stock_allocations.toFixed(2)+' / '+row.adapter_allocations.toFixed(2)+'.'
+    }
+    const target = new URL(location.pathname, location.origin)
+    target.search = new URLSearchParams({engine:host, workload:method})
+    target.hash = 'activesupport'
+    link.href = target
+  }
+  function select(engine, previous = selector.value) {
+    host = engine
+    for (const btn of buttons) btn.setAttribute('aria-pressed',String(btn.dataset.host===engine))
+    const enabled = data[engine].enabled
+    const options = ['issue_card',...enabled].map(name=>new Option(name==='issue_card'?'Issue card':name,name))
+    selector.replaceChildren(...options)
+    selector.value = enabled.includes(previous) ? previous : 'issue_card'
+    show()
+  }
+  for (const btn of buttons) btn.addEventListener('click',()=>select(btn.dataset.host))
+  selector.addEventListener('change',show)
+  const engine = query.get('engine')
+  select(Object.hasOwn(engines,engine) ? engine : host, query.get('workload'))
+  document.querySelector('.assay').hidden = false
+}
+
+async function load() {
+  const response = await fetch('/blood-ruby/results/components.json')
+  if (!response.ok) throw new Error('Missing component report')
+  chart(await response.json())
+}
+
+const copy = $('assay-copy')
+if (navigator.clipboard) {
+  copy.hidden = false
+  copy.addEventListener('click',async()=>{
+    try {
+      await navigator.clipboard.writeText($('assay-source').textContent+'\n')
+      copy.textContent = 'Copied'
+    } catch {
+      const range = document.createRange()
+      range.selectNodeContents($('assay-source'))
+      const selection = getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      copy.textContent = 'Selected for copying'
+    }
+    setTimeout(()=>{copy.textContent='Copy Gemfile block'},2000)
+  })
+}
+export const ready = load().catch(()=>{
+  const panel = document.querySelector('.assay')
+  panel.textContent = 'Open the method report below for timings and samples.'
+  panel.hidden = false
+})

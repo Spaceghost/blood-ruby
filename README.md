@@ -77,13 +77,32 @@ test offline installs and the live Bloodshot release with both interpreters.
 single-argument `JSON.parse` and `JSON.generate` backed by Blood's JSON
 library. The browser uses a fresh in-memory filesystem on every run.
 
-## Use one component in a CRuby application
+## Speed up ActiveSupport in an existing app
 
-[Two preview gems](docs/components.md) share the VM's naming and text routines with CRuby.
-Enable any of `underscore`, `camelize`, `String#blank?`, `String#squish`,
-`String#strip_heredoc` and `ERB::Util.xml_name_escape` in an initializer.
-Enable it with `BloodRuby::ActiveSupport.install!`. The interpreter
+[Two preview gems](docs/components.md) share the interpreter’s naming and
+text routines with CRuby, JRuby and TruffleRuby. Install the default selection
+through your Gemfile or enable individual methods in an initializer.
+
+```ruby
+source "https://spacegho.st/blood-ruby/" do
+  gem "blood-ruby-inflector", "0.3.0", require: false
+  gem "blood-ruby-activesupport", "0.3.0"
+end
+```
+
+The adapter supports 13 operations including `titleize`, `parameterize`,
+`squish` and `truncate_bytes`. Linux x86-64 packages for CRuby and JRuby
+include compiled code. TruffleRuby builds from source. The interpreter
 also provides `require "blood_ruby/inflector"` directly.
+
+On ActiveSupport 8.1.4.1, a five-call workload built from Redmine issue data
+ran **13.40×** faster on CRuby 4.1.0, **2.79×** on JRuby 10.1.3.1 and
+**1.94×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
+For complete requests the measured difference was smaller. A round of six
+Redmine pages on CRuby 3.4.13 took 250.25 ms on stock Rails and 243.17 ms
+with the adapter. Small differences can reflect normal variation.
+
+[Compare the three hosts](results/components.md) · [Install just one method](docs/components.md#enable-one-method)
 
 ## Rails status
 
@@ -153,10 +172,14 @@ functions, validates the edit, and writes WebVTT captions. Try the
 [two-second animated ruby](motion/examples/strike.rb) on either interpreter.
 
 ```sh
-gem install blood-motion --source https://spacegho.st/blood-ruby/
+gem install blood-motion --clear-sources --source https://spacegho.st/blood-ruby/
 blood-motion-rb --demo
 blood-motion-rb --scene
 ```
+
+The native installer also accepts this index. Run
+`blood-ruby gem install blood-motion --source https://spacegho.st/blood-ruby/`
+then `blood-ruby gem exec blood-motion-rb --demo`.
 
 ## Compare the runtimes
 

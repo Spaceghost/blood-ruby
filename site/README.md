@@ -13,6 +13,9 @@ and passes other names through to the existing origin.
 Use Node 22 or newer. Build from the repository root with the Blood toolchain.
 Use a recent RubyGems with `rubygems-generate_index` for the hosted gem index.
 `./site/build-gem.sh` produces both the compact and classic formats.
+It restores the pinned packages in `site/gem-history.sha256` on a clean
+build. Keep this list up to date as releases ship so existing lockfiles
+continue to work.
 The site build assembles a static tree using the current source, the native CLI,
 the WASI playground and the checked-in results. Rerun `make compare` after VM changes
 and [the Redmine suite](../tools/rails/README.md) to refresh the charts. Keep
@@ -20,6 +23,14 @@ the same native binary for the measurements and the download. Use
 `site/build.sh --skip-compile` to package an already measured build.
 `python3 site/check-build.py` verifies that the packaged Linux executable,
 component gems and published samples have matching hashes.
+
+For a new component release, build the Linux and Java gems with
+`tools/build-components.sh --platforms`, install them in the target runtimes,
+then [measure the installed files](../docs/components.md#measure-your-runtime).
+A clean checkout downloads missing platform gems from the tagged release.
+The site verifies every package against `results/components.json`. The chart
+can link directly to a workload, for example
+[`titleize` on JRuby](https://spacegho.st/blood-ruby?engine=jruby&workload=titleize#activesupport).
 
 The announcement is pinned to the v0.2.0 edit. The build verifies the video
 against `site/film.sha256`, reusing the release file in `film/out/` or

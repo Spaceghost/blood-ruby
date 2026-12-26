@@ -263,3 +263,65 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
   .gate{font-size:10px;letter-spacing:.03em;gap:6px}
 }
 @media(max-width:370px){.chapters:not([hidden]){grid-template-columns:repeat(2,1fr)}}
+
+/* ActiveSupport. One printed bar per mode, four notches for the runs. */
+.assay-controls,.assay-track>div,.assay-axis{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.assay-controls{border-top:1px solid var(--rule);padding:20px 0;flex-wrap:wrap}
+.assay-controls .tabs{margin:0}
+.assay-controls label{display:flex;gap:16px;align-items:center}
+#assay-op{color:var(--paper);background:var(--coal);font:14px var(--mono);border:0;border-bottom:1px solid var(--red);border-radius:0;padding:7px 2px;min-width:19ch}
+#assay-op:focus-visible{outline:2px solid var(--paper);outline-offset:4px}
+.assay-plot,.assay-install{display:grid;grid-template-columns:minmax(0,38%) minmax(0,1fr);gap:6%;align-items:center}
+.assay-plot{border-block:1px dashed var(--rule);padding:42px 0}
+.assay-lead{display:grid;align-content:center;justify-items:start;isolation:isolate;position:relative;min-width:0}
+.assay-lead::before{content:"";inset:-24px -2%;position:absolute;pointer-events:none;z-index:-1;
+  background:repeating-linear-gradient(-42deg,#fc101b9e 0 1px,transparent 1px 6px),radial-gradient(ellipse,#a50206a8,transparent 76%);
+  mask-image:radial-gradient(ellipse closest-side at 44% 50%,black,transparent)}
+#assay-ratio{font:400 clamp(68px,8.25vw,124px)/1.14 var(--display);letter-spacing:-.035em;transform:scaleX(.92);transform-origin:left;color:var(--ink);margin:12px 0 15px -.025em}
+@media(forced-colors:none){
+  #assay-ratio,.assay-track svg{mask-image:url(press.png);mask-size:246px 246px}
+}
+.assay-readout p{min-height:3.3em;font-size:14px;color:var(--paper);max-width:65ch}
+.assay-track{margin-top:15px;color:var(--paper);font-size:13px;font-variant-numeric:tabular-nums}
+.assay-track:last-child{color:var(--red)}
+.assay-track b{font:inherit}
+.assay-track svg{display:block;width:100%;height:44px}
+.assay-track .track{stroke:#5d5045;stroke-width:16;stroke-dasharray:1 10}
+.assay-track .fill{stroke-width:17;stroke:currentColor;fill:none;transform-origin:0 0}
+.assay-track .mark{fill:currentColor}
+.assay-axis{gap:0;letter-spacing:.04em;margin-top:6px;font-size:10px}
+#assay-max,#rail-units,#units{text-transform:none}
+.assay-foot{display:flex;align-items:baseline;gap:12px 6%;flex-wrap:wrap}
+#assay-method{flex:1 1 min(48ch,100%)}
+#assay-share{white-space:nowrap;font-size:13px}
+.assay-install{border-top:1px solid var(--rule);margin-top:32px;padding-top:32px}
+.assay-install p{font-size:13px;color:var(--muted);margin:10px 0}
+.assay-install pre{padding-left:6%;border-left:1px dashed var(--rule);overflow-wrap:anywhere;white-space:pre-wrap;font-size:clamp(12px,1.15vw,16px);line-height:2}
+.assay-install code{color:var(--paper)}
+.assay [aria-pressed=true],#assay-copy{color:var(--red)}
+#assay-copy[hidden]{display:none}
+@media(prefers-reduced-motion:no-preference){
+  .assay-track .fill{animation:ink-bar .35s cubic-bezier(.15,.8,.2,1) both}
+  @keyframes ink-bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+}
+@media(max-width:950px){
+  #assay-ratio{font-size:7.8vw}
+  .assay-install pre{padding-left:4%}
+  #assay-host{letter-spacing:0}
+}
+@media(max-width:760px){
+  .assay-plot,.assay-install{grid-template-columns:minmax(0,1fr);gap:26px}
+  .assay-plot{padding:26px 0}
+  .assay-controls label{justify-content:space-between;width:100%}
+  #assay-op{font-size:13px}
+  .assay-lead{grid-template-columns:46% minmax(0,1fr);column-gap:5%}
+  .assay-lead::before{inset:-15% 40% -15% -5%}
+  #assay-ratio{font-size:10.4vw;grid-row:1/3;grid-column:1;align-self:center;margin:0}
+  .assay-lead .micro{align-self:end;letter-spacing:0;grid-column:2}
+  .assay-lead .micro:last-child{align-self:start;margin-top:6px}
+  .assay-readout p{min-height:0;font-size:13px}
+  .assay-install pre{border:0;padding:0}
+  .assay-axis{font-size:9px;letter-spacing:0}
+}
+@media(max-width:700px){nav a[href="#activesupport"]{display:none}}
+@media(max-width:440px){#components-title{font-size:11.7vw}.assay-axis{font-size:8px}.assay-controls .tabs{gap:16px}}

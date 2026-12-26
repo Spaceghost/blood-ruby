@@ -67,7 +67,8 @@ def main():
 Measured on {cold['utc'][:10]} UTC with {cold['cpu_model']}, {cold['architecture']},
 {cold['os']}. Each timing child inherited affinity to logical CPU {cold['cpu']}.
 See the [build and reproduction instructions](../README.md#compare-the-runtimes).
-For real application workloads, see the [Redmine and ActiveSupport report](redmine.md).
+For real application workloads, see [Redmine](redmine.md) and
+[ActiveSupport methods across three Ruby engines](components.md).
 
 {versions}
 
@@ -92,7 +93,7 @@ development of blood-ruby. The percentages describe only this selection.
 ## Single invocation
 
 Median wall time in milliseconds per process over {cold['runs']} samples, with
-{cold['warmup']} warm-up rounds. Lower is faster. The ratio divides blood-ruby
+{cold['warmup']} warm-up round{'' if cold['warmup'] == 1 else 's'}. Lower is faster. The ratio divides blood-ruby
 time by CRuby time. A value above 1 means blood-ruby took longer.
 
 {times(cold)}
@@ -100,7 +101,7 @@ time by CRuby time. A value above 1 means blood-ruby took longer.
 ## Repeated work
 
 Median milliseconds per repetition over {batch['runs']} fresh processes after
-{batch['warmup']} warm-up rounds. Each process parses the script once inside a
+{batch['warmup']} warm-up round{'' if batch['warmup'] == 1 else 's'}. Each process parses the script once inside a
 `{batch['repeat']}.times do ... end` loop and runs its body {batch['repeat']} times.
 The numbers include a share of process startup, loop overhead and output.
 The startup row here repeats only `puts 42` inside one process.

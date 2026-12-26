@@ -59,6 +59,35 @@ try {
     assert.match(await page.getAttribute('#program','href'),/fibonacci\.rb$/)
     assert.match(await page.textContent('#units'),metric==='rss' ? /MiB/ : /ms/)
   }
+  await page.waitForSelector('.assay-plot')
+  const components = await page.evaluate(async () => (await fetch('/blood-ruby/results/components.json')).json())
+  assert.deepEqual(Object.keys(components).sort(), ['jruby','ruby','truffleruby'])
+  for (const [host, run] of Object.entries(components)) {
+    await page.click('[data-host="'+host+'"]')
+    const methods = ['issue_card',...run.enabled]
+    assert.deepEqual(await page.locator('#assay-op option').evaluateAll(opts=>opts.map(o=>o.value)),methods)
+    for (const name of methods) {
+      await page.selectOption('#assay-op',name)
+      assert.equal(await page.textContent('#assay-ratio'),run.summary[name].speedup.toFixed(2)+'×')
+      assert.equal(await page.locator('#assay-traces .mark').count(),run.pairs*2)
+      assert(!/NaN|undefined/.test(await page.innerText('#activesupport')))
+      const link = new URL(await page.getAttribute('#assay-share','href'))
+      assert.equal(link.searchParams.get('engine'),host)
+      assert.equal(link.searchParams.get('workload'),name)
+      assert.equal(link.hash,'#activesupport')
+      assert.equal((await page.textContent('#assay-method')).includes('Allocations'),host==='ruby')
+      assert.equal(await page.locator('#assay-max').evaluate(e=>getComputedStyle(e).textTransform),'none')
+    }
+    await page.selectOption('#assay-op','truncate_bytes')
+    for (const width of [320,390,700,800,960,1440]) {
+      await page.setViewportSize({width,height:860})
+      const ratio = await page.locator('#assay-ratio').boundingBox()
+      const panel = await page.locator('.assay-lead').boundingBox()
+      assert(ratio.x + ratio.width <= panel.x + panel.width + 1,'ActiveSupport ratio width '+width)
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,'ActiveSupport overflow '+width)
+    }
+  }
+  assert.match(await page.textContent('#assay-source'), /blood-ruby-activesupport/)
   await page.waitForSelector('.rail-sheet')
   const progress = await page.evaluate(async () => (await fetch('/blood-ruby/results/redmine.json')).json())
   assert.equal(progress.sha256, await page.evaluate(async () =>
@@ -90,7 +119,12 @@ try {
       return kind==='webgl2' ? null : get.call(this,kind,...args)
     }
   })
-  await page.reload()
+  await page.click('[data-host="truffleruby"]')
+  await page.selectOption('#assay-op','truncate_bytes')
+  await page.goto(await page.getAttribute('#assay-share','href'))
+  await page.waitForSelector('.assay-plot')
+  assert.equal(await page.inputValue('#assay-op'),'truncate_bytes')
+  assert.equal(await page.getAttribute('[data-host="truffleruby"]','aria-pressed'),'true')
   await page.waitForSelector('#crystal.ready')
   const canvas = page.locator('#crystal')
   const first = await canvas.evaluate(c=>c.toDataURL())

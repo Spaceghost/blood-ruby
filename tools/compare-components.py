@@ -168,18 +168,31 @@ def report(args):
                   "Each pair used the same shuffled order. We divide the medians of the per-process medians. "
                   "The input and result digests must match in every process across engines. Timings include garbage "
                   "collection and exclude loading, warmup and the output checks. JIT compilation and system load can "
-                  "still affect the results. Compare stock and adapter columns within each engine.", ""])
+                  "still affect the results. Compare stock and adapter columns within each engine.", "",
+                  "The engine tables include **controls**. These use the Rails implementation in both processes, "
+                  "with the other selected methods enabled in the adapter process. They show the variability of "
+                  "short operations, especially on the JIT runtimes. Ratios below one mean the adapter process was slower.", ""])
     for key, data in measurements.items():
         lines += [f"## {LABELS[key]}", "", f"`{data['ruby']}`", "",
                   f"CPU affinity `{data['cpus']}` with at least {data['warmup']:,} warmup calls per workload.", "",
                   "| Workload | Stock ns | Adapter ns | Paired ratios |", "| --- | ---: | ---: | --- |"]
         for name in METHODS:
             row = data["summary"][name]
-            if not row["enabled"]:
-                continue
             ratios = ", ".join(f"{v:.2f}×" for v in row["paired_speedups"])
-            lines.append(f"| `{name}` | {row['stock_ns']:,.1f} | {row['adapter_ns']:,.1f} | {ratios} |")
+            label = f"`{name}`" if row["enabled"] else f"`{name}` (control)"
+            lines.append(f"| {label} | {row['stock_ns']:,.1f} | {row['adapter_ns']:,.1f} | {ratios} |")
         lines.append("")
+        if key == "ruby":
+            lines += ["### CRuby allocations per operation", "",
+                      "We divide the change in `GC.stat(:total_allocated_objects)` by the number of calls. "
+                      "This includes the common benchmark loop. Ruby's counter excludes memory directly "
+                      "allocated outside the Ruby heap.", "",
+                      "| Workload | Stock | Adapter |", "| --- | ---: | ---: |"]
+            for name in METHODS:
+                row = data["summary"][name]
+                if row["enabled"]:
+                    lines.append(f"| `{name}` | {row['stock_allocations']:.2f} | {row['adapter_allocations']:.2f} |")
+            lines.append("")
     lines += ["[Raw samples and gem checksums](components.json) · [Reproduce the runs](../docs/components.md)"]
     (ROOT / "results/components.md").write_text("\n".join(lines) + "\n")
 

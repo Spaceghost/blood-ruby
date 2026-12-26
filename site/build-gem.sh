@@ -15,6 +15,23 @@ for file in "bloodshot-$version.gem" "blood-motion-$motion.gem"; do
     cp "pkg/$file" "$dir/files/"
     cp "pkg/$file" "$dir/gems/"
 done
+# Keep previously published pins installable from a clean build. The first
+# preview had no GitHub release, so fetch from the live index by digest.
+mkdir -p pkg/gem-history
+while read -r digest file; do
+    path="$dir/gems/$file"
+    if [[ ! -f "$path" ]]; then
+        cache="pkg/gem-history/$file"
+        if [[ ! -f "$cache" ]]; then
+            curl -fsSL --retry 3 --proto '=https' "https://spacegho.st/blood-ruby/gems/$file" -o "$cache.part"
+            echo "$digest  $cache.part" | sha256sum --check --quiet -
+            mv "$cache.part" "$cache"
+        fi
+        cp "$cache" "$path"
+    fi
+    echo "$digest  $path" | sha256sum --check --quiet -
+    cp "$path" "$dir/files/"
+done < site/gem-history.sha256
 gem generate_index --compact --directory "$dir"
 # Cover every downloadable archive, component gem and film present in this build.
 (cd "$dir/files" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)

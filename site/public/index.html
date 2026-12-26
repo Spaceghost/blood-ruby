@@ -51,6 +51,7 @@
   <nav aria-label="Sections">
     <a href="#play">Playground</a>
     <a href="#compare">Results</a>
+    <a href="#activesupport">Gems</a>
     <a href="#rails">Rails</a>
     <a href="#film">Film</a>
     <a href="#build">Download</a>
@@ -60,7 +61,7 @@
 <main id="top">
   <section class="hero" aria-labelledby="title">
     <div class="hero-text">
-      <div class="micro edition"><span class="ink">v0.2.0</span> Experimental interpreter</div>
+      <div class="micro edition"><span class="ink">v0.3.0</span> Experimental interpreter</div>
       <h1 id="title" aria-label="blood-ruby">blood<span>-ruby</span></h1>
       <p class="line">A Ruby interpreter written in <a href="https://blood-lang.org">Blood</a>.</p>
       <p class="intro">Run scripts and pure Ruby gems on Linux. Try the same bytecode VM in your browser.</p>
@@ -160,6 +161,58 @@ end</textarea>
     </div>
   </section>
 
+  <section id="activesupport" class="section" aria-labelledby="components-title">
+    <div class="section-head">
+      <h2 id="components-title">ActiveSupport</h2>
+      <p>Keep your Ruby. Move individual methods into Blood.<br>Compare the same work on three Ruby engines.</p>
+    </div>
+    <div class="assay" hidden>
+      <div class="assay-controls">
+        <div class="tabs" role="group" aria-label="Ruby engine">
+          <button data-host="ruby" aria-pressed="true">CRuby</button>
+          <button data-host="jruby" aria-pressed="false">JRuby</button>
+          <button data-host="truffleruby" aria-pressed="false">TruffleRuby</button>
+        </div>
+        <label class="micro">Workload
+          <select id="assay-op"></select>
+        </label>
+      </div>
+      <div class="assay-plot" aria-live="polite" aria-atomic="true">
+        <div class="assay-lead">
+          <span id="assay-host" class="micro"></span>
+          <strong id="assay-ratio"></strong>
+          <span class="micro">Stock time / Blood time</span>
+        </div>
+        <div class="assay-readout">
+          <p id="assay-description"></p>
+          <div id="assay-traces"></div>
+          <div class="assay-axis micro"><span>0</span><span>Median time · lower is faster</span><span id="assay-max"></span></div>
+        </div>
+      </div>
+      <div class="assay-foot">
+        <p class="hint" id="assay-method"></p>
+        <a class="text-link" id="assay-share" href="#activesupport">Workload link ↗</a>
+      </div>
+    </div>
+    <div class="assay-install">
+      <div>
+        <h3>Try it in a Rails app</h3>
+        <p>Paste this into your Gemfile and run <code>bundle install</code>. Rails loads the defaults for your runtime. Choose individual methods in an initializer.</p>
+        <button id="assay-copy" class="text-link" hidden>Copy Gemfile block</button>
+      </div>
+      <pre tabindex="0" aria-label="Bundler example"><code id="assay-source"><span class="kw">source</span> <span class="str">"https://spacegho.st/blood-ruby/"</span> <span class="kw">do</span>
+  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.3.0"</span>, require: <span class="kw">false</span>
+  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.3.0"</span>
+<span class="kw">end</span></code></pre>
+    </div>
+    <div class="links">
+      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/docs/components.md#enable-one-method">Enable one method ↗</a>
+      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/results/components.md">Method report ↗</a>
+      <a class="text-link" href="/blood-ruby/results/components.json">Raw samples ↓</a>
+      <a class="text-link" href="#rails">Full Rails requests ↓</a>
+    </div>
+  </section>
+
   <section id="rails" class="section" aria-labelledby="rails-title">
     <div class="section-head">
       <h2 id="rails-title">Redmine</h2>
@@ -256,7 +309,7 @@ bloodshot-rb --demo &gt; contact.blood</code></pre>
         <h3>blood-motion <span> / 0.1.0</span></h3>
         <p>Animate a faceted ruby with <a class="text-link" href="https://github.com/alexanderop/blood-motion">Blood Motion</a>. The gem writes a storyboard, native Blood scene functions and captions.</p>
       </div>
-      <pre><code>gem install blood-motion --source https://spacegho.st/blood-ruby/
+      <pre><code>gem install blood-motion --clear-sources --source https://spacegho.st/blood-ruby/
 blood-motion-rb --demo &gt; story.json
 blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
     </div>
@@ -300,11 +353,13 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
 ./blood-ruby gem exec bloodshot-rb --demo</code></pre>
     </details>
     <details>
-      <summary>Use a Blood component in CRuby</summary>
-      <p>Keep your existing Ruby. Install these two preview gems to enable any of six accelerated ActiveSupport methods, from <code>underscore</code> to <code>String#blank?</code>. The bridge builds locally with Blood, Clang and Ruby headers.</p>
+      <summary>Install the ActiveSupport gems</summary>
+      <p>Add the <a href="#activesupport">Gemfile block</a> for automatic platform selection. For an offline install, download the adapter and one inflector package. The Linux and Java builds target x86-64 Linux with glibc. TruffleRuby uses the source gem.</p>
       <div class="links">
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.2.0.gem">Inflector .gem ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.2.0.gem">ActiveSupport adapter .gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.3.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.3.0-java.gem">JRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.3.0.gem">Source gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.3.0.gem">ActiveSupport adapter .gem ↓</a>
         <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/docs/components.md">Install and opt in ↗</a>
       </div>
     </details>
