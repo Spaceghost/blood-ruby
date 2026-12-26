@@ -6,8 +6,8 @@ import { readFile } from 'node:fs/promises'
 const canonical = 'https://spacegho.st/blood-ruby'
 const alias = 'https://spacegho.st/blood.rb'
 const cases = [
-  ['Twitterbot/1.0','twitter:image','blood-ruby-x.png'],
-  ['facebookexternalhit/1.1','og:image','blood-ruby.png']
+  ['Twitterbot/1.0','twitter:image','twitter.jpg'],
+  ['facebookexternalhit/1.1','og:image','opengraph.jpg']
 ]
 for (const [agent,field,image] of cases) {
   const headers = {'User-Agent':agent}
@@ -20,6 +20,10 @@ for (const [agent,field,image] of cases) {
         .map(([,k,v])=>[k,v]))
       assert.equal(tags.get('og:url'),canonical)
       assert.equal(tags.get('twitter:card'),'summary_large_image')
+      assert.equal(tags.get('og:image:type'),'image/jpeg')
+      assert.equal(tags.get('og:image:secure_url'),canonical+'/opengraph.jpg')
+      assert.equal(tags.get('og:image:width'),'1774')
+      assert.equal(tags.get('og:image:height'),'887')
       assert.equal(tags.get(field),canonical+'/'+image)
       assert.ok(tags.get(field+':alt'))
       assert.match(html,/rel="apple-touch-icon"/)
@@ -27,8 +31,9 @@ for (const [agent,field,image] of cases) {
   }
   const photo = await fetch(canonical+'/'+image,{headers})
   assert.equal(photo.status,200)
-  assert.equal(photo.headers.get('content-type'),'image/png')
+  assert.equal(photo.headers.get('content-type'),'image/jpeg')
   const file = Buffer.from(await photo.arrayBuffer())
+  assert.equal(file.readUInt16BE(0),0xffd8)
   assert.ok(file.length < 5_000_000)
   assert.deepEqual(file,await readFile(new URL('./public/'+image,import.meta.url)))
   console.log(agent,image,file.length,'bytes')

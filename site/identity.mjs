@@ -205,10 +205,13 @@ try {
   await page.addScriptTag({path:fileURLToPath(asset('gem.js')),type:'module'})
   await page.waitForSelector('#crystal.ready')
   await setup(page)
+  // Alternate digital studies stay separate from the public print cards.
+  const studies = new URL('../film/out/studies/', import.meta.url)
+  await mkdir(studies,{recursive:true})
   for (const [name,height] of [['twitter',600],['opengraph',630]]) {
     const b64 = await page.evaluate(poster,{height,scale:1.5})
     const bytes = Buffer.from(b64,'base64')
-    await writeFile(asset(name+'.jpg'),bytes)
+    await writeFile(new URL(name+'.jpg',studies),bytes)
     console.log(name,1800,'×',height*1.5,bytes.length,'bytes')
   }
 } finally {
