@@ -70,34 +70,41 @@ priv fn squish_text(input: [u8], mut out: [u8]) -> i64 {
     at.to_i64()
 }
 
-priv fn strip_heredoc_ascii(input: [u8], mut out: [u8]) -> i64 {
+// Rails takes the lexicographically smallest prefix of spaces and tabs
+// immediately followed by a non-whitespace character. A longer prefix of
+// tabs can therefore win over a single space. Match that exact prefix on
+// every line, including empty lines.
+priv fn strip_heredoc_text(input: [u8], mut out: [u8]) -> i64 {
     if out.len() < input.len() { return -1 }
-    // Rails chooses the lexicographically smallest non-blank indentation.
-    // Space-only indentation is ordered by length. Defer tabs to Rails.
-    let indent = input.len()
-    let at_start = true
-    let prefix: u64 = 0
-    for c in input {
-        if c >= 128 || c == '\t' { return -1 }
-        if c == '\n' {
-            prefix = 0
-            at_start = true
-        } else if at_start {
-            if c == ' ' {
-                prefix += 1
-            } else {
-                if !ascii_space(c) && prefix < indent { indent = prefix }
-                at_start = false
+    let best = input.len()
+    let indent: u64 = 0
+    let i: u64 = 0
+    while i < input.len() {
+        let start = i
+        while i < input.len() && (input[i] == ' ' || input[i] == '\t') { i += 1 }
+        if i < input.len() && !ascii_space(input[i]) {
+            let n = i-start
+            let j: u64 = 0
+            while j < n && j < indent && input[start+j] == input[best+j] { j += 1 }
+            if best == input.len() || (j < indent && (j == n || input[start+j] < input[best+j])) {
+                best = start
+                indent = n
+                if n == 0 { break }
             }
         }
+        while i < input.len() && input[i] != '\n' { i += 1 }
+        if i < input.len() { i += 1 }
     }
-    if indent == input.len() { indent = 0 }
+    if indent == 0 {
+        for j in 0..input.len() { out[j] = input[j] }
+        return input.len().to_i64()
+    }
     let at: u64 = 0
-    let i: u64 = 0
+    i = 0
     while i < input.len() {
         if i == 0 || input[i-1] == '\n' {
             let n: u64 = 0
-            while n < indent && i+n < input.len() && input[i+n] == ' ' { n += 1 }
+            while n < indent && i+n < input.len() && input[i+n] == input[best+n] { n += 1 }
             if n == indent { i += n }
         }
         if i == input.len() { break }
@@ -115,9 +122,11 @@ test "ASCII text filters preserve line endings and decline ambiguous cases" {
     out.resize_u8(100, 0)
     let n = squish_text("  Ruby \r\n     on Rails ", mut out)
     assert n > 0 && std.bytes.to_str(out[..n.to_u64()])? == "Ruby on Rails"
-    let m = strip_heredoc_ascii("   ab\r\n \n    cd\n   \n", mut out)
+    let m = strip_heredoc_text("   ab\r\n \n    cd\n   \n", mut out)
     assert m > 0 && std.bytes.to_str(out[..m.to_u64()])? == "ab\r\n \n cd\n\n"
-    assert strip_heredoc_ascii("\ta", mut out) < 0
+    let tabs = strip_heredoc_text(" a\n\t\tb\n\t\t\t🩸\r\n\t\t\n", mut out)
+    assert tabs > 0 && std.bytes.to_str(out[..tabs.to_u64()])? == " a\nb\n\t🩸\r\n\n"
+    assert strip_heredoc_text("  \t\n \t\r\n", mut out) == 8
     assert squish_text("abc", mut out[..1]) < 0
 }
 // The default Rails word separator is /\s+/. A trailing separator after
@@ -190,7 +199,7 @@ priv fn json_escape_text(input: [u8], mut out: [u8]) -> i64 {
 }
 
 // Rails cuts at a grapheme boundary, not just a code point boundary.
-// The first byte after the cut must also be ASCII. A combining mark,
+// Both bytes next to the cut must be ASCII. A combining mark,
 // joiner or any other non-ASCII boundary goes to Ruby's grapheme engine.
 priv fn truncate_bytes_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
     if limit < 0 { return -1 }
@@ -202,14 +211,11 @@ priv fn truncate_bytes_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
     }
     if n < 3 || out.len() < n { return -1 }
     let cut = n-3
-    for i in 0..cut {
-        if input[i] >= 128 { return -1 }
-        out[i] = input[i]
-    }
     if cut > 0 {
-        if input[cut] >= 128 { return -1 }
+        if input[cut] >= 128 || input[cut-1] >= 128 { return -1 }
         if input[cut-1] == '\r' && input[cut] == '\n' { cut -= 1 }
     }
+    for i in 0..cut { out[i] = input[i] }
     out[cut] = 226
     out[cut+1] = 128
     out[cut+2] = 166
@@ -228,4 +234,121 @@ test "unicode spaces, JSON script delimiters and byte truncation" {
     assert std.bytes.to_str(out[..6])? == "one…"
     assert truncate_bytes_text("ñandú", mut out, 4) == -1
     assert truncate_bytes_text("x", mut out, 1) == 1
+}
+// The adapter handles plain literal patterns. Bound the work at each
+// position and defer arbitrary regexps and long patterns to Ruby.
+priv fn remove_literal(input: [u8], mut out: [u8], pattern: [u8]) -> i64 {
+    let n = pattern.len()
+    if n == 0 || n > 32 || out.len() < input.len() { return -1 }
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < input.len() {
+        if input[i] == pattern[0] && n <= input.len()-i {
+            let j: u64 = 1
+            while j < n && input[i+j] == pattern[j] { j += 1 }
+            if j == n { i += n; continue }
+        }
+        out[at] = input[i]
+        at += 1
+        i += 1
+    }
+    at.to_i64()
+}
+
+priv fn dasherize_text(input: [u8], mut out: [u8]) -> i64 {
+    if out.len() < input.len() { return -1 }
+    for i in 0..input.len() {
+        out[i] = if input[i] == '_' { '-' } else { input[i] }
+    }
+    input.len().to_i64()
+}
+
+// The caller has validated UTF-8. String#truncate counts characters,
+// unlike truncate_bytes which has to preserve grapheme boundaries.
+priv fn truncate_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
+    if limit < 3 { return -1 }
+    let n = limit.to_u64()
+    let chars: u64 = 0
+    let cut: u64 = 0
+    if input.len() > n {
+        for i in 0..input.len() {
+            if (input[i] & 192) == 128 { continue }
+            if chars == n-3 { cut = i }
+            if chars == n {
+                if out.len() < cut+3 { return -1 }
+                for j in 0..cut { out[j] = input[j] }
+                for j in cut..cut+3 { out[j] = '.' }
+                return (cut+3).to_i64()
+            }
+            chars += 1
+        }
+    }
+    if out.len() < input.len() { return -1 }
+    for i in 0..input.len() { out[i] = input[i] }
+    input.len().to_i64()
+}
+
+test "literal removal and character truncation operate on validated strings" {
+    let out: Vec<u8> = []
+    out.resize_u8(96, 0)
+    assert remove_literal("aaaaa", mut out, "aa") == 1 && out[0] == 'a'
+    assert remove_literal("a.1.2", mut out, ".") == 3 && std.bytes.to_str(out[..3])? == "a12"
+    assert remove_literal("a", mut out, "") < 0
+    assert dasherize_text("état_id", mut out) == 8 && std.bytes.to_str(out[..8])? == "état-id"
+    assert truncate_text("🎆étude", mut out, 5) == 9 && std.bytes.to_str(out[..9])? == "🎆é..."
+    assert truncate_text("漢字語", mut out, 3) == 9 && std.bytes.to_str(out[..9])? == "漢字語"
+    assert truncate_text("test", mut out[..2], 3) < 0
+    assert truncate_bytes_text("é tool box", mut out, 8) == 8 && std.bytes.to_str(out[..8])? == "é to…"
+}
+// Rails' escape-once operation recognizes an ASCII name, decimal digits
+// after "#" or hexadecimal digits after "#x"/"#X", followed by a semicolon.
+// It does not check the name against a list of known entities.
+priv fn entity_after_ampersand(input: [u8], start: u64) -> bool {
+    let i = start
+    let numeric = i < input.len() && input[i] == '#'
+    let hex = false
+    if numeric {
+        i += 1
+        if i < input.len() && (input[i] == 'x' || input[i] == 'X') { hex = true; i += 1 }
+    }
+    let first = i
+    while i < input.len() {
+        let c = input[i]
+        if c == ';' { return i != first }
+        if numeric {
+            if !inf_digit(c) && !(hex && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) { return false }
+        } else if !inf_lower(c) && !inf_upper(c) { return false }
+        i += 1
+    }
+    false
+}
+
+priv fn html_escape_once_text(input: [u8], mut out: [u8]) -> i64 {
+    let at: u64 = 0
+    for i in 0..input.len() {
+        let c = input[i]
+        let escape = match c {
+            34 => "&quot;", 39 => "&#39;", '<' => "&lt;", '>' => "&gt;",
+            '&' if !entity_after_ampersand(input, i+1) => "&amp;",
+            _ => "",
+        }
+        if escape.is_empty() {
+            if at < out.len() { out[at] = c }
+            at += 1
+        } else {
+            if at+escape.len() <= out.len() {
+                for j in 0..escape.len() { out[at+j] = escape.byte(j) }
+            }
+            at += escape.len()
+        }
+    }
+    at.to_i64()
+}
+
+test "escape once leaves complete named and numeric entities intact" {
+    let out: Vec<u8> = []
+    out.resize_u8(128, 0)
+    let n = html_escape_once_text("<a>\"'&amp; &a1; &#22; &#XA; &#x; &#z;", mut out)
+    assert std.bytes.to_str(out[..n.to_u64()])? == "&lt;a&gt;&quot;&#39;&amp; &amp;a1; &#22; &#XA; &amp;#x; &amp;#z;"
+    assert html_escape_once_text("&&<<", mut out[..3]) == 18
 }

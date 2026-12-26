@@ -12,66 +12,108 @@ priv struct Assertion {
 
 priv struct Pattern {
     matcher: regex.Matcher
+    exclusions: Vec<Exclusion> = []
     assertions: Vec<Assertion> = []
     rewind: u64 = 0
+    calls: Vec<Subcall> = []
+    at_offset: bool = false
+    atomic: Vec<AtomicPrefix> = []
 }
 
 priv struct RubyHit {
     raw: regex.Captures
     span: regex.Span
     hidden: Vec<Assertion>
+    enclosing: u64 = 0
+    calls: Vec<Subcall>
+}
+
+// Drop only assertions that contradict the immediately following literal.
+// Both literals must be simple ASCII characters, even under case folding.
+priv fn simple_assertion(pattern: str, at: u64) -> bool {
+    let literal = byte_at(pattern, at+3)
+    let next = byte_at(pattern, at+5)
+    let suffix = byte_at(pattern, at+6)
+    if literal >= 128 || next >= 128 || !ident(literal) || !ident(next) ||
+       byte_at(pattern, at+4) != ')' || (suffix is '?' | '+' | '*' | '{') { return false }
+    (literal | 32) != (next | 32)
+}
+
+// A following sequence of group closers still ends an alternative if it
+// does not have a quantifier or a consuming expression after it.
+priv fn edge_after(text: str, from: u64) -> bool {
+    let pos = from
+    while pos < text.len() && text.byte(pos) == ')' { pos += 1 }
+    pos == text.len() || text.byte(pos) == '|'
 }
 
 priv fn lower_assertions(pattern: str, mut assertions: Vec<Assertion>, mut rewind: u64) -> str {
-    if !pattern.contains("(?=") && !pattern.contains("(?<=") { return pattern.clone() }
+    if !pattern.contains("(?=") && !pattern.contains("(?<=") && !pattern.contains("\\Z") { return pattern.clone() }
     let out = ""
     let pos: u64 = 0
     let begin: u64 = 0
-    let depth: u64 = 0
     let group: u64 = 0
-    let branch: u64 = 0
+    let branches: Vec<u64> = [0]
     let bracket = false
-    let ahead = false
+    let assertion_depth: u64 = 0
     let behind = false
     let start: u64 = 0
     while pos < pattern.len() {
         let c = pattern.byte(pos)
-        if c == '\\' { pos += 2; continue }
+        if c == '\\' {
+            if !bracket && byte_at(pattern, pos+1) == 'Z' && edge_after(pattern, pos+2) {
+                group += 1
+                assertions.push(Assertion { slot: group, behind: false })
+                out.push(pattern[begin..pos])
+                out.push("(\\n?\\z)")
+                begin = pos+2
+            }
+            pos += 2
+            continue
+        }
         if bracket { if c == ']' { bracket = false }; pos += 1; continue }
         if c == '[' { bracket = true; pos += 1; continue }
-        if c == '|' && depth == 0 { branch = pos+1 }
+        if c == '|' { branches[branches.len()-1] = pos+1 }
         if c == '(' {
             let special = byte_at(pattern, pos+1) == '?'
             let check = special && byte_at(pattern, pos+2) == '='
             let prior = special && byte_at(pattern, pos+2) == '<' && byte_at(pattern, pos+3) == '='
+            if check && simple_assertion(pattern, pos) {
+                out.push(pattern[begin..pos])
+                out.push("\\b\\B")
+                pos += 5
+                begin = pos
+                continue
+            }
             if check || prior {
                 // Consuming an assertion in the middle of a branch would
                 // change its language. Leave unsupported forms to the engine.
-                if depth != 0 || (prior && pos != branch) { return pattern.clone() }
+                if assertion_depth != 0 || (prior && pos != branches[branches.len()-1]) { return pattern.clone() }
                 group += 1
                 assertions.push(Assertion { slot: group, behind: prior })
                 out.push(pattern[begin..pos])
                 out.push("(")
-                ahead = check
                 behind = prior
                 pos += if prior { 4 } else { 3 }
                 start = pos
                 begin = pos
-                depth += 1
+                branches.push(pos)
+                assertion_depth = branches.len()
                 continue
             }
             if !special || byte_at(pattern, pos+2) == '<' { group += 1 }
-            depth += 1
-        } else if c == ')' && depth != 0 {
-            depth -= 1
-            if depth == 0 && ahead {
-                if pos+1 != pattern.len() && pattern.byte(pos+1) != '|' { return pattern.clone() }
-                ahead = false
-            }
-            if depth == 0 && behind {
-                rewind = std.num.max(rewind, pos-start)
+            // A prefix assertion may be nested inside a noncapturing
+            // alternation, provided the parent is at the branch start.
+            let first = pos == branches[branches.len()-1]
+            branches.push(if first && special && byte_at(pattern, pos+2) == ':' { pos+3 } else { NO_SLOT })
+        } else if c == ')' && branches.len() > 1 {
+            if branches.len() == assertion_depth {
+                if !behind && !edge_after(pattern, pos+1) { return pattern.clone() }
+                if behind { rewind = std.num.max(rewind, pos-start) }
+                assertion_depth = 0
                 behind = false
             }
+            let _ = branches.pop() ?? 0
         } else if behind && (c is '*' | '+' | '?' | '{') {
             return pattern.clone()
         }
@@ -82,6 +124,22 @@ priv fn lower_assertions(pattern: str, mut assertions: Vec<Assertion>, mut rewin
 }
 
 priv fn capture_at(p: Pattern, text: str, from: u64) -> Option<RubyHit> {
+    if !p.atomic.is_empty() {
+        if from != 0 { return .None }
+        let first = p.atomic[0]
+        let end: u64 = 0
+        for _ in 0..first.count {
+            let .Some(chosen) = first.unit.captures_at(text, end) else { return .None }
+            let .Some(span) = chosen.get(0) else { return .None }
+            if span.lo != end { return .None }
+            if span.hi == end { break }
+            end = span.hi
+        }
+        let .Some(raw) = p.matcher.captures_at(text, end) else { return .None }
+        let .Some(all) = raw.get(0) else { return .None }
+        if all.lo != end { return .None }
+        return .Some(RubyHit { raw, span: regex.Span { lo: 0, hi: all.hi }, hidden: [], calls: [], enclosing: first.enclosing })
+    }
     let pos = from
     for _ in 0..p.rewind {
         if pos == 0 { break }
@@ -97,10 +155,114 @@ priv fn capture_at(p: Pattern, text: str, from: u64) -> Option<RubyHit> {
                 if assertion.behind { start = boundary.hi } else { end = boundary.lo }
             }
         }
-        if start >= from {
-            return .Some(RubyHit { raw, span: regex.Span { lo: start, hi: end }, hidden: p.assertions.clone() })
+        if p.at_offset && start != from { return .None }
+        if start >= from && !excluded_at(p.exclusions, text, start, raw) {
+            return .Some(RubyHit { raw, span: regex.Span { lo: start, hi: end }, hidden: p.assertions.clone(), calls: p.calls.clone() })
         }
         if all.lo >= text.len() { return .None }
         pos = all.lo + std.text.decode_char(text, all.lo).len
     }
+}
+
+// A fixed-width negative lookbehind can be checked against the prefix
+// before a candidate match. Captures and repeats may change its width.
+priv struct Exclusion {
+    matcher: regex.Matcher
+    width: u64
+    slot: u64 = NO_SLOT
+}
+
+priv fn lower_exclusion(pattern: str, flags: str, mut exclusions: Vec<Exclusion>) -> str {
+    let i: u64 = 0
+    while i < pattern.len() {
+        if pattern.byte(i) == '^' { i += 1 }
+        else if pattern.byte(i) == '\\' && (byte_at(pattern, i+1) is 'b' | 'B' | 'A') { i += 2 }
+        else { break }
+    }
+    if !pattern[i..].starts_with("(?<!") { return pattern.clone() }
+    let first = i+4
+    let at = first
+    let width: u64 = 0
+    let bracket = false
+    while at < pattern.len() {
+        let c = pattern.byte(at)
+        if c == '\\' {
+            if !bracket {
+                if !(byte_at(pattern, at+1) is 'w' | 'W' | 'd' | 'D' | 's' | 'S' | 'n' | 't' | 'r' | '\\') {
+                    return pattern.clone()
+                }
+                width += 1
+            }
+            at += 2
+            continue
+        }
+        if bracket { if c == ']' { bracket = false }; at += 1; continue }
+        if c == ')' { break }
+        if c is '(' | '^' | '$' | '*' | '+' | '?' | '{' | '|' { return pattern.clone() }
+        if c == '[' { bracket = true }
+        width += 1
+        at += std.text.decode_char(pattern, at).len
+    }
+    if width == 0 || at >= pattern.len() || pattern[at+1..].contains("|") { return pattern.clone() }
+    let look = "$flags${pattern[first..at]}\\z"
+    let matcher = regex.Matcher.compile(look, regex.CompileOptions {}) catch {
+        regex.Refused { .. } => { return pattern.clone() },
+    }
+    exclusions.push(Exclusion { matcher, width })
+    "${pattern[..i]}${pattern[at+1..]}"
+}
+
+priv fn excluded_at(checks: Vec<Exclusion>, text: str, start: u64, raw: regex.Captures) -> bool {
+    for check in checks {
+        if check.slot != NO_SLOT {
+            if raw.get(check.slot) is .Some(edge) && regex.find_at(check.matcher, text[edge.hi..], 0).is_some() { return true }
+            continue
+        }
+        let pos = start
+        for _ in 0..check.width {
+            if pos == 0 { return false }
+            pos = std.text.char_start_before(text, pos)
+        }
+        if regex.find_at(check.matcher, text[pos..start], 0).is_some() { return true }
+    }
+    false
+}
+// Larger negative lookaheads than the host regex's single character
+// assertions can terminate a fixed-width alternative. A private empty
+// group tells us which alternative matched. Preserve the original capture
+// slots inside the negative assertion, which are always nil on success.
+priv fn lower_negative_tail(pattern: str, flags: str, mut assertions: Vec<Assertion>, mut exclusions: Vec<Exclusion>) -> str {
+    if !pattern.ends_with(")") || !pattern.contains("(?!") || !assertions.is_empty() { return pattern.clone() }
+    let groups: u64 = 0
+    let depth: u64 = 0
+    let bracket = false
+    let fixed = true
+    let i: u64 = 0
+    while i < pattern.len() {
+        let c = pattern.byte(i)
+        if c == '\\' { i += 2; continue }
+        if bracket { if c == ']' { bracket = false }; i += 1; continue }
+        if c == '[' { bracket = true; i += 1; continue }
+        if c == '|' && depth == 0 { fixed = true }
+        if c is '*' | '?' | '+' | '{' || (c == '|' && depth > 0) { fixed = false }
+        if c == ')' && depth != 0 { depth -= 1 }
+        if c == '(' {
+            let special = byte_at(pattern,i+1) == '?'
+            if fixed && depth == 0 && special && byte_at(pattern,i+2) == '!' && i+4 < pattern.len() {
+                let inner = pattern[i+3..pattern.len()-1].clone()
+                let look = "$flags\\A(?:${matcher_options(inner)})"
+                let matcher = regex.Matcher.compile(look, regex.CompileOptions {}) catch {
+                    regex.Refused { .. } => { return pattern.clone() },
+                }
+                let slot = groups+1
+                exclusions.push(Exclusion { matcher, width: 0, slot })
+                assertions.push(Assertion { slot, behind: false })
+                return "${pattern[..i]}()(?:\\b\\B(?:$inner))?"
+            }
+            if !special || byte_at(pattern,i+2) == '<' { groups += 1 }
+            depth += 1
+        }
+        i += 1
+    }
+    pattern.clone()
 }

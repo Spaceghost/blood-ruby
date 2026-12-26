@@ -1,0 +1,211 @@
+namespace blood_ruby
+
+// Preserve a snapshot for File::Stat. Later queries must keep working
+// after a rename, chmod or unlink. The standard Fs metadata is enough for
+// virtual files. Host stat also exposes owner, group and access time.
+priv struct FileMetadata {
+    info: std.sys.Stat
+    uid: i64 = 0
+    gid: i64 = 0
+    blocks: i64 = 0
+    accessed: i64 = 0
+    rdev: i64 = 0
+}
+
+// Only the native command wires this layer. The browser and embedders
+// resolve all calls against their supplied Fs, with no libc authority.
+priv extern service PosixFiles {
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+    fn umask(mode: u32) -> u32 = "umask"
+}
+
+priv service HostFiles {
+    fn chdir(path: str) fails { std.sys.IoError }
+    fn chmod(path: str, descriptor: Option<i32>, mode: u32) fails { std.sys.IoError }
+    fn umask(mode: u32) -> Option<u32>
+    fn stat(path: str, follow: bool) -> Option<FileMetadata> fails { std.sys.IoError }
+    fn remove(path: str, dir: bool) -> bool fails { std.sys.IoError }
+}
+
+priv bundle RubyRuntime = { std.sys.Fs, std.sys.Clock, HostFiles }
+
+pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles } {
+    fn chdir(path: str) fails { std.sys.IoError } {
+        provide { Arena } {
+            let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail std.sys.io_of(std.os.EINVAL, path) }
+            let _ = PosixFiles.chdir(name) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+        }
+    }
+
+    fn chmod(path: str, descriptor: Option<i32>, mode: u32) fails { std.sys.IoError } {
+        try {
+            if descriptor is .Some(fd) { std.os.fchmod(fd, mode)? }
+            else {
+                provide { Arena } {
+                    let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+                    let _ = PosixFiles.chmod(name, mode)?
+                }
+            }
+        } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    }
+
+    fn umask(mode: u32) -> Option<u32> { .Some(PosixFiles.umask(mode)) }
+
+    fn stat(path: str, follow: bool) -> Option<FileMetadata> fails { std.sys.IoError } {
+        let raw = try {
+            if follow { std.os.stat_bytes(std.path.OsPath.from_str(path).view_of())? }
+            else { std.os.lstat(path)? }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path),
+        }
+        let at = std.sys.stat_atime(raw)
+        .Some(FileMetadata {
+            info: std.sys.stat_meta(raw), uid: std.sys.stat_uid(raw).to_i64(), gid: std.sys.stat_gid(raw).to_i64(),
+            blocks: std.sys.stat_blocks(raw), rdev: std.sys.stat_rdev(raw).to_i64(),
+            accessed: at.sec.wrapping_mul(1000000000).wrapping_add(at.nsec),
+        })
+    }
+
+    fn remove(path: str, dir: bool) -> bool fails { std.sys.IoError } {
+        try {
+            if dir { std.os.rmdir(path)? } else { std.os.unlink(path)? }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path),
+        }
+        true
+    }
+}
+
+pub layer HostFiles.Memory: HostFiles {
+    fn chdir(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
+    fn chmod(path: str, _descriptor: Option<i32>, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
+    fn umask(_mode: u32) -> Option<u32> { .None }
+    fn stat(_path: str, _follow: bool) -> Option<FileMetadata> fails { std.sys.IoError } { .None }
+    fn remove(_path: str, _dir: bool) -> bool fails { std.sys.IoError } { false }
+}
+
+priv fn path_stat(path: str, follow: bool) -> FileMetadata needs { std.sys.Fs, HostFiles } fails { std.sys.IoError } {
+    if path.is_empty() { fail std.sys.IoError { kind: .NotFound, path: "" } }
+    if HostFiles.stat(path, follow)? is .Some(meta) { return meta }
+    let info = if follow { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } else { std.sys.Fs.stat(path)? }
+    FileMetadata { info }
+}
+
+priv fn remove_path(path: str, dir: bool) needs { std.sys.Fs, HostFiles } fails { std.sys.IoError } {
+    if HostFiles.remove(path, dir)? { return }
+    let info = std.sys.Fs.stat(path)?
+    if dir && info.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: path.clone() } }
+    if !dir && info.kind == .Dir { fail std.sys.IoError { kind: .IsDir, path: path.clone() } }
+    if dir && !std.sys.Fs.list(path)?.is_empty() { fail std.sys.IoError { kind: .NotEmpty, path: path.clone() } }
+    std.sys.Fs.remove(path)?
+}
+
+priv fn file_test(name: str) -> bool {
+    name is "file?" | "directory?" | "symlink?" | "blockdev?" | "chardev?" | "pipe?" | "socket?" |
+        "zero?" | "empty?" | "size" | "size?" | "sticky?" | "setuid?" | "setgid?" |
+        "owned?" | "grpowned?" | "readable?" | "writable?" | "executable?" | "world_readable?" | "world_writable?" |
+        "readable_real?" | "writable_real?" | "executable_real?" | "exist?" | "identical?"
+}
+
+priv fn stat_words(meta: FileMetadata) -> Vec<Value> {
+    let info = meta.info
+    let mode = info.mode.to_i64()
+    if mode == 0 {
+        if info.kind == .Dir { mode = 16384 }
+        if info.kind == .File { mode = 32768 }
+        if info.kind == .Symlink { mode = 40960 }
+    }
+    [.Int(mode), .Int(info.len.to_i64()), .Int(info.inode.to_i64()), .Int(info.dev.to_i64()), .Int(info.nlink.to_i64()),
+     .Int(meta.uid), .Int(meta.gid), .Int(meta.blocks), .Int(info.modified.ns), .Int(info.changed.ns), .Int(meta.accessed), .Int(meta.rdev)]
+}
+
+priv fn stat_value(mut vm: Vm, name: str, fields: [Value]) -> Value needs { std.sys.Fs } {
+    let mode = int_or(fields[0], 0)
+    let kind = mode & 61440
+    let bytes = fields[1]
+    match name {
+        "mode" => fields[0], "size" => bytes, "ino" => fields[2], "dev" => fields[3], "nlink" => fields[4],
+        "uid" => fields[5], "gid" => fields[6], "blocks" => fields[7], "rdev" => fields[11],
+        "size?" => if bytes == .Int(0) { .Nil } else { bytes },
+        "empty?" | "zero?" => boolean(bytes == .Int(0)),
+        "exist?" => .True,
+        "file?" => boolean(kind == 32768),
+        "directory?" => boolean(kind == 16384),
+        "symlink?" => boolean(kind == 40960),
+        "blockdev?" => boolean(kind == 24576),
+        "chardev?" => boolean(kind == 8192),
+        "pipe?" => boolean(kind == 4096),
+        "socket?" => boolean(kind == 49152),
+        "ftype" => {
+            let desc = match kind {
+                32768 => "file", 16384 => "directory", 40960 => "link", 24576 => "blockSpecial",
+                8192 => "characterSpecial", 4096 => "fifo", 49152 => "socket", _ => "unknown",
+            }
+            string_value(mut vm.heap, desc)
+        },
+        "world_writable?" => if mode & 2 != 0 { .Int(mode & 511) } else { .Nil },
+        "world_readable?" => if mode & 4 != 0 { .Int(mode & 511) } else { .Nil },
+        "sticky?" => boolean(mode & 512 != 0),
+        "setgid?" => boolean(mode & 1024 != 0),
+        "setuid?" => boolean(mode & 2048 != 0),
+        _ => {
+            let real = name.ends_with("_real?")
+            let uid = if real { process_field("Uid:", 10) ?? -1 } else { (std.os.current_euid() ?? 0).to_i64() }
+            let gid = if real { process_field("Gid:", 10) ?? -1 } else { (std.os.current_egid() ?? 0).to_i64() }
+            let owner = fields[5] == .Int(uid)
+            let group = fields[6] == .Int(gid)
+            if !group && std.os.target() is .Linux {
+                let status = std.sys.Fs.read_text("/proc/self/status") ?? ""
+                for line in status.split("\n") {
+                    if line.starts_with("Groups:") {
+                        for id in line.split_whitespace() {
+                            if fields[6] == .Int(std.num.parse_i64(id) ?? -1) { group = true; break }
+                        }
+                        break
+                    }
+                }
+            }
+            if name == "owned?" { return boolean(owner) }
+            if name == "grpowned?" { return boolean(group) }
+            let bit: i64 = if name.starts_with("executable") { 1 } else if name.starts_with("writable") { 2 } else { 4 }
+            if uid == 0 { return boolean(bit != 1 || kind == 16384 || mode & 73 != 0) }
+            let mask = if owner { bit * 64 } else if group { bit * 8 } else { bit }
+            boolean(mode & mask != 0)
+        },
+    }
+}
+
+priv fn stat_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Option<Value> needs { std.sys.Fs } {
+    if !(file_test(name) || (name is "mode" | "ftype" | "ino" | "dev" | "rdev" | "uid" | "gid" | "nlink" | "blocks")) { return .None }
+    if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+    if vm.heap.cells[id].items.len() < 12 { return .Some(problem(mut vm, "TypeError", "uninitialized File::Stat")) }
+    let words = vm.heap.cells[id].items.clone()
+    .Some(stat_value(mut vm, name, words))
+}
+
+priv fn file_query(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let count: u64 = if name == "identical?" { 2 } else { 1 }
+    if args.len() != count { return wrong_count(mut vm, args.len(), count) }
+    if name == "stat" && args[0] is .Object(id) && vm.heap.cells[id].klass == vm.file_class {
+        return stream_method(mut vm, id, "stat", [], .Nil)
+    }
+    let .Some(file) = path_text(mut vm, args[0]) else { return .Nil }
+    let follow = !(name is "symlink?" | "lstat" | "ftype")
+    let meta = path_stat(file, follow) catch {
+        std.sys.IoError { kind, .. } => {
+            if name is "size" | "stat" | "lstat" | "ftype" { return file_problem(mut vm, kind, file) }
+            return if name == "size?" { .Nil } else { .False }
+        }
+    }
+    if name == "identical?" {
+        let .Some(other) = path_text(mut vm, args[1]) else { return .Nil }
+        let stats = path_stat(other, true) catch { std.sys.IoError { .. } => { return .False } }
+        return boolean(meta.info.dev == stats.info.dev && meta.info.inode == stats.info.inode && meta.info.inode_hi == stats.info.inode_hi)
+    }
+    let fields = stat_words(meta)
+    if name == "stat" || name == "lstat" {
+        return .Object(alloc(mut vm.heap, Cell { klass: vm.stat_class, items: fields }))
+    }
+    stat_value(mut vm, name, fields)
+}

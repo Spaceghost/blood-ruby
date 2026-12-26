@@ -1,0 +1,196 @@
+namespace blood_ruby
+
+priv fn dir_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if name == "glob" || name == "[]" { return directory_glob(mut vm, name, args, block) }
+    if name == "empty?" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let .Some(path) = path_text(mut vm, args[0]) else { return .Nil }
+        let items = std.sys.Fs.list(path) catch {
+            std.sys.IoError { kind: .NotDir, .. } => { return .False },
+            std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, path) },
+        }
+        return boolean(items.is_empty())
+    }
+    if name == "chdir" { return chdir_method(mut vm, args, block) }
+    if name is "pwd" | "getwd" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        return string_value(mut vm.heap, std.path.resolve(".") ?? ".")
+    }
+    if name == "exist?" { return file_query(mut vm, "directory?", args) }
+    if name == "home" && (args.is_empty() || args[0] == .Nil) {
+        let .Some(home) = env_string(mut vm, "HOME") else { return problem(mut vm, "ArgumentError", "couldn't find HOME environment") }
+        return string_value(mut vm.heap, home)
+    }
+    if !(name is "mkdir" | "delete" | "unlink" | "rmdir" | "entries" | "children" | "foreach" | "each_child") {
+        return no_method(mut vm, .Class(k), name)
+    }
+    let iter = name == "foreach" || name == "each_child"
+    let list = iter || name == "entries" || name == "children"
+    let opts = list && args.len() == 2 && args[1] is .Hash(_)
+    if args.len() != 1 && !(name == "mkdir" && args.len() == 2) && !opts { return wrong_count(mut vm, args.len(), 1) }
+    if iter && block == .Nil { return enumerator(mut vm, .Class(k), name, args) }
+    let .Some(path) = path_text(mut vm, args[0]) else { return .Nil }
+    if name == "mkdir" {
+        let mode: i64 = 511
+        if args.len() == 2 {
+            let value = implicit_int(mut vm, args[1])
+            if vm.signal.kind != .Normal { return .Nil }
+            let .Int(n) = value else { return too_large(mut vm) }
+            mode = n
+        }
+        std.sys.Fs.create_dir_mode(path, (mode & 4095).to_u32()) catch {
+            std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, path) }
+        }
+        return .Int(0)
+    }
+    if !list {
+        remove_path(path, true) catch {
+            std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, path) }
+        }
+        return .Int(0)
+    }
+    let entries = std.sys.Fs.list(path) catch {
+        std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, path) }
+    }
+    let names: Vec<str> = []
+    if name == "entries" || name == "foreach" { names.push("."); names.push("..") }
+    for entry in entries { names.push(entry.name.clone()) }
+    let encoding = Charset.Utf8
+    if opts {
+        let requested = pack_option(vm, args[1], "encoding")
+        if requested != .Nil {
+            let .Some(enc) = charset(vm, requested) else { return problem(mut vm, "ArgumentError", "unknown encoding name") }
+            encoding = enc
+        }
+    }
+    let out: Vec<Value> = []
+    for text in names {
+        let entry = if encoding == .Utf8 { string_value(mut vm.heap, text.clone()) }
+            else { encoded_value(mut vm.heap, std.path.OsPath.from_str(text).view_of(), encoding) }
+        if iter {
+            let _ = call_block(mut vm, block, [entry])
+            if vm.signal.kind != .Normal { return .Nil }
+        } else { out.push(entry) }
+    }
+    if iter { .Nil } else { array_value(mut vm.heap, out) }
+}
+
+priv fn file_mutation(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "unlink" || name == "delete" {
+        for item in args {
+            let .Some(path) = path_text(mut vm, item) else { return .Nil }
+            remove_path(path, false) catch {
+                std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, path) }
+            }
+        }
+        return .Int(args.len().to_i64())
+    }
+    let n: u64 = if name == "readlink" { 1 } else { 2 }
+    if args.len() != n { return wrong_count(mut vm, args.len(), n) }
+    let .Some(file) = path_text(mut vm, args[0]) else { return .Nil }
+    if name == "readlink" {
+        let target = std.sys.Fs.read_link(file) catch {
+            std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, file) }
+        }
+        return string_value(mut vm.heap, target)
+    }
+    let .Some(other) = path_text(mut vm, args[1]) else { return .Nil }
+    try {
+        if name == "symlink" { std.sys.Fs.symlink(file, other)? }
+        else if name == "link" { std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(other))? }
+        else { std.sys.Fs.rename(file, other)? }
+    } catch {
+        std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, "($file, $other)") }
+    }
+    .Int(0)
+}
+priv fn chdir_method(mut vm: Vm, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
+    let dir = ""
+    if args.is_empty() {
+        let .Some(home) = env_string(mut vm, "HOME") else { return problem(mut vm, "ArgumentError", "HOME not set") }
+        dir = home
+    } else {
+        let .Some(path) = path_text(mut vm, args[0]) else { return .Nil }
+        dir = path
+    }
+    let previous = std.path.resolve(".") catch { std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, ".") } }
+    HostFiles.chdir(dir) catch { std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, dir) } }
+    if block == .Nil { return .Int(0) }
+    let path = string_value(mut vm.heap, dir)
+    let result = call_block(mut vm, block, [path])
+    HostFiles.chdir(previous) catch {
+        std.sys.IoError { kind, .. } => {
+            if vm.signal.kind == .Normal { return file_problem(mut vm, kind, previous) }
+        }
+    }
+    result
+}
+
+// Dir uses the Fs directory snapshot and refreshes it on rewind. A cursor
+// is only meaningful within its directory, so it never becomes a host fd.
+priv fn open_directory(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if args.is_empty() || args.len() > 2 { return wrong_count(mut vm, args.len(), 1) }
+    let .Some(path) = path_text(mut vm, args[0]) else { return .Nil }
+    let id = alloc(mut vm.heap, Cell { klass: k, text: path, extra: arg_at(args, 1) })
+    let obj = Value.Object(id)
+    let _ = directory_method(mut vm, id, "rewind", [], .Nil)
+    if vm.signal.kind != .Normal { return .Nil }
+    if block == .Nil { return obj }
+    vm.roots.push(obj)
+    let result = call_block(mut vm, block, [obj])
+    vm.heap.cells[id].flag = true
+    let _ = vm.roots.pop() ?? Value.Nil
+    result
+}
+
+priv fn directory_name(name: str) -> bool {
+    name is "path" | "to_path" | "close" | "read" | "rewind" | "seek" | "pos" | "pos=" | "tell" | "each" | "entries" |
+            "children" | "each_child" | "to_a" | "inspect"
+}
+
+priv fn directory_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let obj = Value.Object(id)
+    if name == "close" { vm.heap.cells[id].flag = true; return .Nil }
+    if name == "path" || name == "to_path" { return string_value(mut vm.heap, vm.heap.cells[id].text.clone()) }
+    if name == "inspect" { return string_value(mut vm.heap, "#<Dir:${vm.heap.cells[id].text}>") }
+    if vm.heap.cells[id].flag { return problem(mut vm, "IOError", "closed directory") }
+    let pos = vm.heap.cells[id].meta
+    if name == "pos" || name == "tell" { return .Int(pos.to_i64()) }
+    if name == "seek" || name == "pos=" {
+        let .Int(n) = implicit_int(mut vm, arg_at(args, 0)) else { return .Nil }
+        if n >= 0 { vm.heap.cells[id].meta = n.to_u64() }
+        return if name == "seek" { obj } else { .Int(n) }
+    }
+    if name == "read" {
+        if pos >= vm.heap.cells[id].items.len() { return .Nil }
+        vm.heap.cells[id].meta += 1
+        let item = cell_id(vm.heap.cells[id].items[pos])
+        return string_copy(mut vm.heap, item)
+    }
+    let iter = name == "each" || name == "each_child"
+    if iter && block == .Nil { return enumerator(mut vm, obj, name, args) }
+    let file = string_value(mut vm.heap, vm.heap.cells[id].text.clone())
+    let k = vm.dir_class
+    let opts = vm.heap.cells[id].extra
+    let entries = if opts == .Nil { dir_method(mut vm, k, "entries", [file], .Nil) }
+                  else { dir_method(mut vm, k, "entries", [file, opts], .Nil) }
+    if entries is .Array(items) { vm.heap.cells[id].items = vm.heap.cells[items].items.clone() }
+    if vm.signal.kind != .Normal { return .Nil }
+    vm.heap.cells[id].meta = 0
+    if name == "rewind" { return obj }
+    let children = name == "children" || name == "each_child"
+    let out: Vec<Value> = []
+    while vm.heap.cells[id].meta < vm.heap.cells[id].items.len() {
+        let index = vm.heap.cells[id].meta
+        vm.heap.cells[id].meta += 1
+        if children && index < 2 { continue }
+        let item = cell_id(vm.heap.cells[id].items[index])
+        let entry = string_copy(mut vm.heap, item)
+        if iter {
+            let _ = call_block(mut vm, block, [entry])
+            if vm.signal.kind != .Normal || vm.heap.cells[id].flag { break }
+        } else { out.push(entry) }
+    }
+    if iter { obj } else { array_value(mut vm.heap, out) }
+}

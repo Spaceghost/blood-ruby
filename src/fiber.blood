@@ -1,0 +1,293 @@
+namespace blood_ruby
+
+// A fiber never borrows a native stack. When it yields, retain just its
+// part of the interpreter's frame, register and handler stacks. The caller
+// can then resume it at a different depth, including after a collection.
+priv const FRESH: u64 = 0
+priv const RUNNING: u64 = 1
+priv const SUSPENDED: u64 = 2
+priv const TERMINATED: u64 = 3
+
+priv struct Suspension {
+    base: u64
+    dest: u64
+    frames: Vec<Frame>
+    regs: Vec<Value>
+    handlers: Vec<Handler>
+    exception: Value
+    last_match: Value
+}
+
+priv fn mark_stack(mut work: Vec<Value>, regs: Vec<Value>, frames: Vec<Frame>, handlers: Vec<Handler>) {
+    for v in regs { mark(mut work, v) }
+    for f in frames {
+        mark(mut work, f.receiver)
+        mark(mut work, f.outer)
+        mark(mut work, f.env)
+        mark(mut work, f.given)
+        mark(mut work, f.block)
+        mark(mut work, f.saved_match)
+        mark(mut work, f.keywords)
+    }
+    for h in handlers {
+        mark(mut work, h.saved.value)
+        mark(mut work, h.previous)
+    }
+}
+
+priv fn mark_suspension(mut work: Vec<Value>, saved: Suspension) {
+    mark_stack(mut work, saved.regs, saved.frames, saved.handlers)
+    mark(mut work, saved.exception)
+    mark(mut work, saved.last_match)
+}
+
+priv fn init_fibers(mut vm: Vm, error: u64) {
+    let _ = create_class(mut vm, "FiberError", error, false)
+    let _ = create_class(mut vm, "ThreadError", error, false)
+    vm.fiber_class = create_class(mut vm, "Fiber", 0, false)
+    let root = Cell { klass: vm.fiber_class, meta: RUNNING, flag: true, items: [.Nil] }
+    vm.fiber = .Object(alloc(mut vm.heap, root))
+}
+
+priv fn fiber_values(mut heap: Heap, args: [Value]) -> Value {
+    if args.len() < 2 { return arg_at(args, 0) }
+    array_value(mut heap, args.to_vec())
+}
+
+priv fn park_fiber(mut vm: Vm, id: u64, depth: u64, base: u64, handlers: u64) {
+    let saved = Suspension {
+        base, dest: vm.signal.dest - base,
+        frames: vm.frames.slice(depth, vm.frames.len()),
+        regs: vm.regs.slice(base, vm.regs.len()),
+        handlers: vm.handlers.slice(handlers, vm.handlers.len()),
+        exception: vm.exception, last_match: vm.last_match,
+    }
+    // A closure passed out through Fiber.yield must still see its locals,
+    // including writes made while its frame is off the register stack.
+    for f in saved.frames {
+        if f.env is .Env(env) {
+            let n = vm.code.functions[f.fun].nlocals
+            vm.heap.cells[env].items = vm.regs.slice(f.base, f.base+n)
+            vm.heap.cells[env].meta = 0
+        }
+    }
+    vm.frames.truncate(depth)
+    vm.handlers.truncate(handlers)
+    vm.heap.parked.insert(id, saved)
+    vm.heap.cells[id].meta = SUSPENDED
+}
+
+priv fn restore_fiber(mut vm: Vm, id: u64, args: [Value]) -> bool {
+    let .Some(saved) = vm.heap.parked.remove(id) else {
+        let _ = problem(mut vm, "FiberError", "no suspended frame")
+        return false
+    }
+    let base = vm.regs.len()
+    for r in saved.regs { vm.regs.push(r) }
+    let root = true
+    for f in saved.frames {
+        let offset = base + (f.base - saved.base)
+        let dest = if root { 0 } else { base + (f.dest - saved.base) }
+        if f.env is .Env(env) {
+            for i in 0..vm.heap.cells[env].items.len() {
+                vm.regs[offset+i] = vm.heap.cells[env].items[i]
+            }
+            vm.heap.cells[env].items.clear()
+            vm.heap.cells[env].meta = offset+1
+        }
+        vm.frames.push(Frame { base: offset, dest, ..f })
+        root = false
+    }
+    for h in saved.handlers { vm.handlers.push(h.clone()) }
+    vm.last_match = saved.last_match
+    vm.exception = saved.exception
+    vm.regs[base+saved.dest] = fiber_values(mut vm.heap, args)
+    true
+}
+
+priv fn start_fiber(mut vm: Vm, id: u64, args: [Value]) -> bool {
+    let .Proc(proc) = vm.heap.cells[id].extra else {
+        let _ = problem(mut vm, "FiberError", "uninitialized fiber")
+        return false
+    }
+    let f = proc_frame(vm, proc, .Nil, 0)
+    let base = vm.regs.len()
+    for v in args { vm.regs.push(v) }
+    push_frame(mut vm, f, base, args.len())
+}
+
+priv fn run_fiber(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let state = vm.heap.cells[id].meta
+    if name == "kill" && state != RUNNING && state != SUSPENDED {
+        vm.heap.cells[id].meta = TERMINATED
+        vm.heap.cells[id].extra = .Nil
+        return .Object(id)
+    }
+    if state == TERMINATED { return problem(mut vm, "FiberError", "attempt to resume a terminated fiber") }
+    if state == RUNNING { return problem(mut vm, "FiberError", "attempt to resume a resuming fiber") }
+    if name == "raise" && state == FRESH { return problem(mut vm, "FiberError", "cannot raise exception on unborn fiber") }
+    let current = vm.fiber
+    let level = vm.fiber_level
+    let start = vm.fiber_start
+    let catches = vm.fiber_catches
+    let base = vm.regs.len()
+    let depth = vm.frames.len()
+    let handlers = vm.handlers.len()
+    let roots = vm.roots.len()
+    let exception = vm.exception
+    let last_match = vm.last_match
+    let line = vm.line
+    vm.roots.push(current)
+    vm.roots.push(exception)
+    vm.roots.push(last_match)
+    vm.roots.push(.Object(id))
+    vm.fiber = .Object(id)
+    vm.fiber_level = vm.nested+1
+    vm.fiber_start = depth
+    vm.fiber_catches = vm.catches.len()
+    vm.exception = .Nil
+    vm.last_match = .Nil
+    vm.heap.cells[id].meta = RUNNING
+    let ready = if state == FRESH { start_fiber(mut vm, id, args) } else { restore_fiber(mut vm, id, args) }
+    let result = Value.Nil
+    if ready {
+        if name == "kill" {
+            vm.signal = Signal { kind: .Cancel }
+        } else if name == "raise" {
+            let _ = builtin(mut vm, .Nil, "raise", args, .Nil)
+        }
+        result = run_frames(mut vm, depth)
+    }
+    if vm.signal.kind == .Suspend {
+        park_fiber(mut vm, id, depth, base, handlers)
+        result = vm.signal.value
+        vm.signal = Signal {}
+    } else {
+        vm.heap.cells[id].meta = TERMINATED
+        vm.heap.cells[id].extra = .Nil
+        if vm.signal.kind == .Cancel { vm.signal = Signal {} }
+        if vm.signal.kind is .Break | .Return | .Next {
+            result = problem(mut vm, "LocalJumpError", "unexpected control transfer across fiber")
+        }
+    }
+    vm.regs.truncate(base)
+    vm.roots.truncate(roots)
+    vm.fiber = current
+    vm.fiber_level = level
+    vm.fiber_start = start
+    vm.fiber_catches = catches
+    vm.exception = exception
+    vm.last_match = last_match
+    vm.line = line
+    if name == "kill" { .Object(id) } else { result }
+}
+
+priv fn validate_storage(mut vm: Vm, storage: Value) -> bool {
+    if storage == .Nil { return true }
+    let .Hash(id) = storage else {
+        let _ = problem(mut vm, "TypeError", "storage must be a hash")
+        return false
+    }
+    let i: u64 = 0
+    while i < vm.heap.cells[id].items.len() {
+        if !(vm.heap.cells[id].items[i] is .Symbol(_)) {
+            let _ = problem(mut vm, "TypeError", "fiber storage keys must be symbols")
+            return false
+        }
+        i += 2
+    }
+    true
+}
+
+priv fn new_fiber(mut vm: Vm, args: [Value], block: Value) -> Value {
+    let .Proc(id) = block else { return problem(mut vm, "ArgumentError", "tried to create Proc object without a block") }
+    if vm.heap.cells[id].callback != .Ruby { return problem(mut vm, "ArgumentError", "expected a Ruby block") }
+    let blocking = false
+    let storage = Value.True
+    if args.len() > 0 {
+        let .Hash(options) = args[0] else { return wrong_count(mut vm, args.len(), 0) }
+        if args.len() > 1 || !vm.heap.cells[options].keywords { return wrong_count(mut vm, args.len(), 0) }
+        let i: u64 = 0
+        while i < vm.heap.cells[options].items.len() {
+            let key = vm.heap.cells[options].items[i]
+            let val = vm.heap.cells[options].items[i+1]
+            if key is .Symbol(sym) && vm.code.names[sym] == "blocking" { blocking = truth(val) }
+            else if key is .Symbol(sym) && vm.code.names[sym] == "storage" { storage = val }
+            else { return problem(mut vm, "ArgumentError", "unknown keyword for Fiber.new") }
+            i += 2
+        }
+    }
+    if storage == .True { storage = vm.heap.cells[cell_id(vm.fiber)].items[0] }
+    if !validate_storage(mut vm, storage) { return .Nil }
+    let copy = duplicate(mut vm, storage, false)
+    .Object(alloc(mut vm.heap, Cell { klass: vm.fiber_class, meta: FRESH, flag: blocking, extra: block, items: [copy] }))
+}
+
+priv fn fiber_local(mut vm: Vm, id: u64, args: [Value], write: bool) -> Value {
+    let count: u64 = if write { 2 } else { 1 }
+    if args.len() != count { return wrong_count(mut vm, args.len(), count) }
+    let key = args[0]
+    if key is .String(s) {
+        let text = vm.heap.cells[s].text.clone()
+        key = .Symbol(symbol_id(mut vm, text))
+    }
+    if !(key is .Symbol(_)) { return problem(mut vm, "TypeError", "expected a symbol or string") }
+    let storage = vm.heap.cells[id].items[0]
+    if write {
+        if storage == .Nil {
+            storage = .Hash(alloc(mut vm.heap, Cell {}))
+            vm.heap.cells[id].items[0] = storage
+        }
+        return index_write(mut vm, storage, key, args[1])
+    }
+    if storage == .Nil { .Nil } else { index_read(mut vm, storage, key, .Nil) }
+}
+
+priv fn fiber_class_method(mut vm: Vm, name: str, args: [Value], block: Value) -> Option<Value> {
+    let current = cell_id(vm.fiber)
+    match name {
+        "new" => .Some(new_fiber(mut vm, args, block)),
+        "current" => .Some(vm.fiber),
+        "blocking?" => .Some(if vm.heap.cells[current].flag { Value.Int(1) } else { Value.False }),
+        "scheduler" | "current_scheduler" => .Some(.Nil),
+        "[]" | "[]=" => .Some(fiber_local(mut vm, current, args, name == "[]=")),
+        "yield" => {
+            if vm.fiber_level == 0 {
+                return .Some(problem(mut vm, "FiberError", "attempt to yield on a not resumed fiber"))
+            }
+            if vm.fiber_level != vm.nested {
+                return .Some(problem(mut vm, "FiberError", "cannot yield across a native callback"))
+            }
+            let value = fiber_values(mut vm.heap, args)
+            vm.signal = Signal { kind: .Suspend, value }
+            .Some(.Nil)
+        },
+        _ => .None,
+    }
+}
+
+priv fn fiber_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Option<Value> needs { RubyRuntime } {
+    match name {
+        "alive?" => .Some(boolean(vm.heap.cells[id].meta != TERMINATED)),
+        "blocking?" => .Some(boolean(vm.heap.cells[id].flag)),
+        "kill" if vm.fiber == .Object(id) && vm.fiber_level > 0 => {
+            vm.signal = Signal { kind: .Cancel }
+            .Some(.Nil)
+        },
+        "resume" | "raise" | "kill" => .Some(run_fiber(mut vm, id, name, args)),
+        "storage" | "storage=" => {
+            if vm.fiber != .Object(id) {
+                return .Some(problem(mut vm, "ArgumentError", "Fiber storage can only be accessed from the Fiber it belongs to"))
+            }
+            if name == "storage=" {
+                if args.len() != 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }
+                if !validate_storage(mut vm, args[0]) { return .Some(.Nil) }
+                vm.heap.cells[id].items[0] = args[0]
+                return .Some(args[0])
+            }
+            let storage = vm.heap.cells[id].items[0]
+            .Some(duplicate(mut vm, storage, false))
+        },
+        _ => .None,
+    }
+}

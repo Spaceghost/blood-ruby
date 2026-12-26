@@ -1,0 +1,343 @@
+namespace blood_ruby
+
+// Thread.pass and waits are ordinary Ruby frame transitions, so the WASI build
+// and the native engine can use the same scheduling and cleanup rules.
+priv fn thread_name(name: str) -> bool {
+    match name {
+        "Thread" | "Mutex" | "Queue" | "SizedQueue" | "ConditionVariable" |
+        "::Thread" | "::Mutex" | "::Queue" | "::SizedQueue" | "::ConditionVariable" => true,
+        _ => name.starts_with("Thread::"),
+    }
+}
+
+priv fn ensure_threads(mut vm: Vm) needs { RubyRuntime } {
+    if vm.threads { return }
+    vm.threads = true
+    eval_library(mut vm, "<internal:thread>", thread_source())
+}
+
+priv fn thread_clock(mut vm: Vm, name: str, duration: Value) -> Value needs { std.sys.Clock } {
+    if name == "__clock" { return .Float(monotonic_ns().to_f64() / 1000000000.0) }
+    if std.os.target() is .Wasm { return problem(mut vm, "ThreadError", "timed waits need a host clock") }
+    if !numeric(duration) { return problem(mut vm, "TypeError", "expected a time interval") }
+    let seconds = floating(vm.heap, duration)
+    if !seconds.is_finite() || seconds < 0.0 || seconds >= 9223372036.0 {
+        return problem(mut vm, "ArgumentError", "invalid time interval")
+    }
+    std.sys.Clock.sleep(std.time.nanos((seconds * 1000000000.0).ceil().to_i64().to_u64()))
+    .Nil
+}
+
+priv fn thread_source() -> str {
+    r##"
+# Cooperative threads share one VM and enter another worker at a scheduling point.
+class Thread
+  class << self
+    attr_accessor :current, :main, :report_on_exception, :abort_on_exception
+    attr_reader :workers
+
+    def list
+      [@main] + @workers
+    end
+
+    def start(*args, &block)
+      new(*args, &block)
+    end
+
+    def fork(*args, &block)
+      new(*args, &block)
+    end
+
+    def kill(thread)
+      thread.kill
+    end
+
+    def exit
+      current.kill
+    end
+
+    def pass
+      if @current.equal?(@main)
+        dispatch
+      else
+        Fiber.yield
+      end
+      nil
+    end
+
+    def stop
+      current.park(nil)
+      nil
+    end
+
+    def dispatch
+      # A worker may replace the queue while running, so rotate before resuming it.
+      n = @workers.size
+      while n > 0
+        worker = @workers.shift
+        @workers << worker
+        if worker.ready?
+          worker.step
+          return true
+        end
+        n -= 1
+      end
+      false
+    end
+
+    def wait_for(deadline)
+      return if dispatch
+      first = deadline
+      @workers.each do |t|
+        time = t.wake_at
+        first = time if time && (!first || time < first)
+      end
+      raise ThreadError, "No live threads left. Deadlock?" unless first
+      delta = first - __clock
+      __wait(delta) if delta > 0
+    end
+  end
+
+  attr_reader :wake_at, :result
+  attr_accessor :name, :report_on_exception, :abort_on_exception, :priority
+
+  def initialize(*args, &task)
+    @variables = {}
+    @priority = 0
+    @report_on_exception = Thread.report_on_exception
+    @abort_on_exception = false
+    @status = "run"
+    if Thread.main
+      raise ThreadError, "must be called with a block" unless task
+      @args = args
+      @fiber = Fiber.new(blocking: true, &task)
+      Thread.workers << self
+    else
+      @fiber = Fiber.current
+    end
+  end
+
+  @workers = []
+  @report_on_exception = true
+  @abort_on_exception = false
+  @main = new
+  @current = @main
+
+  def alive?
+    @fiber.alive?
+  end
+
+  def stop?
+    !alive? || @status == "sleep"
+  end
+
+  def status
+    return @status if alive?
+    @error ? nil : false
+  end
+
+  def ready?
+    @status == "run" || (@wake_at && @wake_at <= Thread.__clock)
+  end
+
+  def step(action = :resume, args = [])
+    old = Thread.current
+    Thread.current = self
+    @wake_at = nil
+    @status = "run"
+    begin
+      if action == :kill
+        @fiber.kill
+      elsif action == :raise
+        @result = @fiber.raise(*args)
+      elsif @args
+        first = @args
+        @args = nil
+        @result = @fiber.resume(*first)
+      else
+        @result = @fiber.resume
+      end
+    rescue Exception => e
+      @error = e
+      raise e if @abort_on_exception || Thread.abort_on_exception
+    ensure
+      Thread.current = old
+      Thread.workers.delete(self) unless alive?
+    end
+    self
+  end
+
+  def park(seconds)
+    raise ArgumentError, "time interval must not be negative" if seconds && seconds < 0
+    start = Thread.__clock
+    @wake_at = seconds ? start + seconds : nil
+    @status = "sleep"
+    begin
+      if self.equal?(Thread.main)
+        while @status == "sleep" && (!@wake_at || Thread.__clock < @wake_at)
+          Thread.wait_for(@wake_at)
+        end
+      else
+        Fiber.yield
+      end
+    ensure
+      @status = "run"
+      @wake_at = nil
+    end
+    (Thread.__clock - start).to_i
+  end
+
+  def wakeup
+    raise ThreadError, "killed thread" unless alive?
+    @wake_at = nil
+    @status = "run"
+    self
+  end
+
+  def run
+    wakeup
+    Thread.pass
+    self
+  end
+
+  def join(limit = nil)
+    raise ThreadError, "Target thread must not be current thread" if self.equal?(Thread.current)
+    deadline = limit ? Thread.__clock + limit : nil
+    while alive?
+      return nil if deadline && Thread.__clock >= deadline
+      if Thread.current.equal?(Thread.main)
+        Thread.wait_for(deadline)
+      else
+        Thread.pass
+      end
+    end
+    raise @error if @error
+    self
+  end
+
+  def value
+    join
+    @result
+  end
+
+  def kill
+    return self unless alive?
+    return @fiber.kill if self.equal?(Thread.current)
+    step(:kill)
+  end
+  alias terminate kill
+  alias exit kill
+
+  def thread_variable_set(key, value)
+    @variables[key.to_sym] = value
+  end
+
+  def thread_variable_get(key)
+    @variables[key.to_sym]
+  end
+
+  def thread_variable?(key)
+    !thread_variable_get(key).nil?
+  end
+
+  def thread_variables
+    @variables.keys
+  end
+
+  def locals
+    fiber = self.equal?(Thread.current) ? Fiber.current : @fiber
+    vars = fiber.instance_variable_get(:@__thread_locals)
+    return vars if vars
+    fiber.instance_variable_set(:@__thread_locals, {})
+  end
+
+  def [](key)
+    locals[key.to_sym]
+  end
+
+  def []=(key, value)
+    if value.nil?
+      locals.delete(key.to_sym)
+      nil
+    else
+      locals[key.to_sym] = value
+    end
+  end
+
+  def keys
+    locals.keys
+  end
+
+  def key?(key)
+    locals.key?(key.to_sym)
+  end
+end
+
+class Thread::Mutex
+  def locked?
+    !@owner.nil?
+  end
+
+  def owned?
+    @owner.equal?(Fiber.current)
+  end
+
+  def try_lock
+    return false if locked?
+    @owner = Fiber.current
+    true
+  end
+
+  def lock
+    raise ThreadError, "deadlock; recursive locking" if owned?
+    Thread.pass until try_lock
+    self
+  end
+
+  def unlock
+    raise ThreadError, "Attempt to unlock a mutex which is not locked" unless locked?
+    raise ThreadError, "Attempt to unlock a mutex which is locked by another thread/fiber" unless owned?
+    @owner = nil
+    self
+  end
+
+  def synchronize
+    lock
+    begin
+      yield
+    ensure
+      unlock
+    end
+  end
+
+  def sleep(timeout = nil)
+    unlock
+    begin
+      Thread.current.park(timeout)
+    ensure
+      lock
+    end
+  end
+end
+Mutex = Thread::Mutex
+
+module Kernel
+  def sleep(duration = nil)
+    Thread.current.park(duration)
+  end
+end
+class Thread::Backtrace
+  class Location
+    attr_reader :path, :absolute_path, :lineno, :label, :base_label
+
+    def to_s
+      @description
+    end
+
+    def inspect
+      to_s.inspect
+    end
+  end
+end
+    "##
+}

@@ -1,0 +1,186 @@
+namespace blood_ruby
+
+// Default English noun endings in Rails 7.2 through 8.1.
+// See notices/ActiveSupport-MIT-LICENSE. Only the replacement bytes are
+// lowercase. A captured part of the input always retains its original case.
+priv fn noun_fold(c: u8) -> u8 { if inf_upper(c) { c + 32 } else { c } }
+
+priv fn noun_ends(word: [u8], suffix: [u8]) -> bool {
+    if suffix.len() > word.len() { return false }
+    let i = suffix.len()
+    let start = word.len() - i
+    while i != 0 {
+        i -= 1
+        if noun_fold(word[start+i]) != suffix[i] { return false }
+    }
+    true
+}
+
+priv fn noun_word(word: [u8], ending: [u8]) -> bool {
+    if !noun_ends(word, ending) { return false }
+    if word.len() == ending.len() { return true }
+    let c = noun_fold(word[word.len() - ending.len() - 1])
+    !inf_lower(c) && !inf_digit(c) && c != '_'
+}
+
+priv fn uncountable_ascii(word: [u8]) -> bool {
+    noun_word(word, "equipment") || noun_word(word, "information") || noun_word(word, "rice") ||
+    noun_word(word, "money") || noun_word(word, "species") || noun_word(word, "series") ||
+    noun_word(word, "fish") || noun_word(word, "sheep") || noun_word(word, "jeans") ||
+    noun_word(word, "police")
+}
+
+priv fn noun_tail(mut out: [u8], keep: u64, addition: [u8]) -> i64 {
+    if keep > out.len() || addition.len() > out.len() - keep { return -1 }
+    for i in 0..addition.len() { out[keep+i] = addition[i] }
+    (keep + addition.len()).to_i64()
+}
+
+priv fn noun_consonant(word: [u8]) -> bool {
+    if word.is_empty() { return false }
+    let c = noun_fold(word[word.len() - 1])
+    !(c is 'a' | 'e' | 'i' | 'o' | 'u' | 'y') || noun_ends(word, "qu")
+}
+
+priv fn plural_tail(word: [u8], mut out: [u8]) -> i64 {
+    let n = word.len()
+    if noun_ends(word, "quiz") { return noun_tail(mut out, n, "zes") }
+    if n == 4 && noun_ends(word, "oxen") { return 4 }
+    if n == 2 && noun_ends(word, "ox") { return noun_tail(mut out, n, "en") }
+    if (n == 4 && (noun_ends(word, "mice") || noun_ends(word, "lice"))) ||
+       (n == 5 && (noun_ends(word, "mouse") || noun_ends(word, "louse"))) {
+        return noun_tail(mut out, 1, "ice")
+    }
+    if n >= 2 && (noun_ends(word, "ix") || noun_ends(word, "ex")) {
+        let stem = word[..n-2]
+        if noun_ends(stem, "matr") || noun_ends(stem, "vert") || noun_ends(stem, "ind") {
+            return noun_tail(mut out, n-2, "ices")
+        }
+    }
+    if noun_ends(word, "x") || noun_ends(word, "ch") || noun_ends(word, "ss") || noun_ends(word, "sh") {
+        return noun_tail(mut out, n, "es")
+    }
+    if noun_ends(word, "y") && noun_consonant(word[..n-1]) {
+        return noun_tail(mut out, n-1, "ies")
+    }
+    if noun_ends(word, "hive") { return noun_tail(mut out, n, "s") }
+    if noun_ends(word, "fe") && n > 2 && noun_fold(word[n-3]) != 'f' {
+        return noun_tail(mut out, n-2, "ves")
+    }
+    if noun_ends(word, "lf") || noun_ends(word, "rf") {
+        return noun_tail(mut out, n-1, "ves")
+    }
+    if noun_ends(word, "sis") { return noun_tail(mut out, n-3, "ses") }
+    if noun_ends(word, "ta") || noun_ends(word, "ia") { return noun_tail(mut out, n-1, "a") }
+    if noun_ends(word, "tum") || noun_ends(word, "ium") { return noun_tail(mut out, n-2, "a") }
+    if noun_ends(word, "buffalo") || noun_ends(word, "tomato") { return noun_tail(mut out, n-1, "oes") }
+    if noun_ends(word, "bus") { return noun_tail(mut out, n-1, "ses") }
+    if noun_ends(word, "alias") || noun_ends(word, "status") { return noun_tail(mut out, n, "es") }
+    if noun_ends(word, "octopi") || noun_ends(word, "viri") { return noun_tail(mut out, n-1, "i") }
+    if noun_ends(word, "octopus") || noun_ends(word, "virus") { return noun_tail(mut out, n-2, "i") }
+    if (n == 4 && noun_ends(word, "axis")) || (n == 6 && noun_ends(word, "testis")) {
+        return noun_tail(mut out, n-2, "es")
+    }
+    noun_tail(mut out, if noun_ends(word, "s") { n-1 } else { n }, "s")
+}
+priv fn singular_tail(word: [u8], mut out: [u8]) -> i64 {
+    let n = word.len()
+    if noun_ends(word, "databases") { return (n-1).to_i64() }
+    if noun_ends(word, "quizzes") { return (n-3).to_i64() }
+    if noun_ends(word, "matrices") { return noun_tail(mut out, n-4, "ix") }
+    if noun_ends(word, "vertices") || noun_ends(word, "indices") { return noun_tail(mut out, n-4, "ex") }
+    // The original oxen rule is anchored only at the beginning.
+    if n >= 4 && noun_ends(word[..4], "oxen") {
+        for i in 4..n { out[i-2] = word[i] }
+        return (n-2).to_i64()
+    }
+    if noun_ends(word, "aliases") || noun_ends(word, "statuses") { return (n-2).to_i64() }
+    if noun_ends(word, "alias") || noun_ends(word, "status") { return n.to_i64() }
+    if noun_ends(word, "octopi") || noun_ends(word, "viri") { return noun_tail(mut out, n-1, "us") }
+    if noun_ends(word, "octopus") || noun_ends(word, "virus") { return noun_tail(mut out, n-2, "us") }
+    if n == 4 && (noun_ends(word, "axis") || noun_ends(word, "axes")) {
+        return noun_tail(mut out, 1, "xis")
+    }
+    if noun_ends(word, "crisis") || noun_ends(word, "crises") || noun_ends(word, "testis") || noun_ends(word, "testes") {
+        return noun_tail(mut out, n-2, "is")
+    }
+    if noun_ends(word, "shoes") { return (n-1).to_i64() }
+    if noun_ends(word, "oes") { return (n-2).to_i64() }
+    if noun_ends(word, "buses") { return (n-2).to_i64() }
+    if noun_ends(word, "bus") { return n.to_i64() }
+    if n == 4 && (noun_ends(word, "mice") || noun_ends(word, "lice")) {
+        return noun_tail(mut out, 1, "ouse")
+    }
+    if noun_ends(word, "xes") || noun_ends(word, "ches") || noun_ends(word, "sses") || noun_ends(word, "shes") {
+        return (n-2).to_i64()
+    }
+    if noun_ends(word, "movies") { return noun_tail(mut out, n-5, "ovie") }
+    if noun_ends(word, "series") { return noun_tail(mut out, n-5, "eries") }
+    if noun_ends(word, "ies") && noun_consonant(word[..n-3]) { return noun_tail(mut out, n-3, "y") }
+    if noun_ends(word, "lves") || noun_ends(word, "rves") { return noun_tail(mut out, n-3, "f") }
+    if noun_ends(word, "tives") || noun_ends(word, "hives") { return (n-1).to_i64() }
+    if noun_ends(word, "ves") && n > 3 && noun_fold(word[n-4]) != 'f' {
+        return noun_tail(mut out, n-3, "fe")
+    }
+    if noun_ends(word, "sis") || noun_ends(word, "ses") {
+        let stem = word[..n-3]
+        if noun_ends(stem, "analy") || noun_ends(stem, "ba") || noun_ends(stem, "diagno") ||
+           noun_ends(stem, "parenthe") || noun_ends(stem, "progno") || noun_ends(stem, "synop") ||
+           noun_ends(stem, "the") { return noun_tail(mut out, n-3, "sis") }
+    }
+    if noun_ends(word, "ta") || noun_ends(word, "ia") { return noun_tail(mut out, n-1, "um") }
+    if noun_ends(word, "news") { return noun_tail(mut out, n-3, "ews") }
+    if noun_ends(word, "ss") { return n.to_i64() }
+    if noun_ends(word, "s") { return (n-1).to_i64() }
+    n.to_i64()
+}
+
+priv fn number_ascii(word: [u8], mut out: [u8], plural: bool, stock_uncountables: bool) -> i64 {
+    if word.len() > out.len() { return -1 }
+    let n = word.len()
+    for i in 0..n {
+        if word[i] >= 128 || word[i] == '\n' { return -1 }
+        out[i] = word[i]
+    }
+    if n == 0 || (stock_uncountables && uncountable_ascii(word)) { return n.to_i64() }
+    if noun_ends(word, "zombie") || noun_ends(word, "zombies") {
+        let cut = if noun_ends(word, "s") { 6 } else { 5 }
+        return noun_tail(mut out, n-cut, if plural { "ombies" } else { "ombie" })
+    }
+    if noun_ends(word, "move") || noun_ends(word, "moves") {
+        let cut = if noun_ends(word, "s") { 4 } else { 3 }
+        return noun_tail(mut out, n-cut, if plural { "oves" } else { "ove" })
+    }
+    if noun_ends(word, "sex") || noun_ends(word, "sexes") {
+        let cut = if noun_ends(word, "s") { 4 } else { 2 }
+        return noun_tail(mut out, n-cut, if plural { "exes" } else { "ex" })
+    }
+    if noun_ends(word, "child") || noun_ends(word, "children") {
+        let cut = if noun_ends(word, "n") { 7 } else { 4 }
+        return noun_tail(mut out, n-cut, if plural { "hildren" } else { "hild" })
+    }
+    if noun_ends(word, "man") || noun_ends(word, "men") {
+        return noun_tail(mut out, n-2, if plural { "en" } else { "an" })
+    }
+    if noun_ends(word, "person") || noun_ends(word, "people") {
+        return noun_tail(mut out, n-5, if plural { "eople" } else { "erson" })
+    }
+    if plural { plural_tail(word, mut out) } else { singular_tail(word, mut out) }
+}
+
+test "English number inflection preserves captures and case in Rails identifiers" {
+    let out: Vec<u8> = []
+    out.resize_u8(64, 0)
+    assert number_ascii("Blog::PERSON", mut out, true, true) == 12
+    assert std.bytes.to_str(out[..12])? == "Blog::People"
+    assert number_ascii("issue_queries", mut out, false, true) == 11
+    assert std.bytes.to_str(out[..11])? == "issue_query"
+    assert number_ascii("red fish", mut out, true, true) == 8
+    assert number_ascii("red_fish", mut out, true, true) == 10
+    assert number_ascii("fish", mut out, true, false) == 6
+    assert number_ascii("THESIS", mut out, true, true) == 6
+    assert std.bytes.to_str(out[..6])? == "THEses"
+    assert number_ascii("User", mut out[..4], true, true) < 0
+    assert number_ascii("東", mut out, false, true) < 0
+    assert number_ascii("a\nb", mut out, true, true) < 0
+}

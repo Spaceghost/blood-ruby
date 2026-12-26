@@ -100,7 +100,15 @@ priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -
         }
         return text_array(mut vm.heap, parts)
     }
-    if name == "lines" || name == "each_line" {
+    if (name == "grapheme_clusters" || name == "each_grapheme_cluster") && vm.heap.cells[id].encoding == .Utf8 {
+        if vm.heap.cells[id].octets { return problem(mut vm, "ArgumentError", "invalid byte sequence in UTF-8") }
+        let i: u64 = 0
+        while i < text.len() {
+            let end = std.text.next_grapheme_bytes(text, i)
+            items.push(string_value(mut vm.heap, text[i..end].clone()))
+            i = end
+        }
+    } else if name == "lines" || name == "each_line" {
         let i: u64 = 0
         while i < text.len() {
             let end = if (try text.find_from("\n", i)) is .Ok(j) { j + 1 } else { text.len() }
@@ -113,12 +121,21 @@ priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -
         } else {
             for i in 0..text.len() { items.push(.Int(text.byte(i).to_i64())) }
         }
-    } else if vm.heap.cells[id].octets && vm.heap.cells[id].encoding == .Utf8 {
-        if name == "codepoints" || name == "each_codepoint" { return problem(mut vm, "ArgumentError", "invalid byte sequence in UTF-8") }
+    } else if vm.heap.cells[id].octets && (vm.heap.cells[id].encoding is .Utf8 | .Gb18030) {
+        let enc = vm.heap.cells[id].encoding
         let bytes = string_bytes(vm.heap.cells[id])
-        let indices = octet_indices(bytes)
+        let points = name == "codepoints" || name == "each_codepoint"
+        if points && (enc == .Utf8 || !gb_valid(bytes)) {
+            return problem(mut vm, "ArgumentError", "invalid byte sequence in ${encoding_name(enc)}")
+        }
+        let indices = octet_indices(bytes, enc)
         for i in 1..indices.len() {
-            items.push(encoded_value(mut vm.heap, bytes[indices[i-1]..indices[i]], .Utf8))
+            let span = bytes[indices[i-1]..indices[i]]
+            if points {
+                let value: i64 = 0
+                for byte in span { value = value*256 + byte.to_i64() }
+                items.push(.Int(value))
+            } else { items.push(encoded_value(mut vm.heap, span, enc)) }
         }
     } else {
         for c in text.chars() {
@@ -145,6 +162,16 @@ priv fn reverse_text(s: str) -> str {
     rev
 }
 
+// String#strip trims Ruby's ASCII whitespace set and NUL, independent
+// of the broader Unicode White_Space property used by ActiveSupport.
+priv fn ruby_strip(text: str, left: bool, right: bool) -> str {
+    let lo: u64 = 0
+    let hi = text.len()
+    while left && lo < hi && (text.byte(lo) == 0 || ascii_space(text.byte(lo))) { lo += 1 }
+    while right && hi > lo && (text.byte(hi-1) == 0 || ascii_space(text.byte(hi-1))) { hi -= 1 }
+    text[lo..hi].clone()
+}
+
 priv fn changed_text(mut vm: Vm, id: u64, name: str, move value: str) -> Value {
     if name.ends_with("!") || name == "clear" || name == "replace" || name == "prepend" {
         if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
@@ -155,9 +182,36 @@ priv fn changed_text(mut vm: Vm, id: u64, name: str, move value: str) -> Value {
     string_like(mut vm.heap, id, value)
 }
 
-priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.String(id)
     let first = arg_at(args, 0)
+    if (name is "strip" | "strip!" | "lstrip" | "lstrip!" | "rstrip" | "rstrip!") &&
+       vm.heap.cells[id].octets && vm.heap.cells[id].encoding == .Utf8 {
+        let bytes = string_bytes(vm.heap.cells[id])
+        let indices = octet_indices(bytes, .Utf8)
+        if !name.starts_with("r") {
+            for j in 0..indices.len()-1 {
+                let pos = indices[j]
+                if bytes[pos] == 0 || ascii_space(bytes[pos]) { continue }
+                if utf8_span(bytes, pos) == 0 { return problem(mut vm, "ArgumentError", "invalid byte sequence in UTF-8") }
+                break
+            }
+        }
+        if !name.starts_with("l") {
+            let i = indices.len()-1
+            while i > 0 {
+                i -= 1
+                let pos = indices[i]
+                if bytes[pos] == 0 || ascii_space(bytes[pos]) { continue }
+                if utf8_span(bytes, pos) == 0 {
+                    return problem(mut vm, "Encoding::CompatibilityError", "invalid byte sequence in UTF-8")
+                }
+                break
+            }
+        }
+    }
+    if name == "insert" || name == "slice!" { return splice_string(mut vm, id, name, args) }
+    if name == "unpack" || name == "unpack1" { return unpack_string(mut vm, id, args, name == "unpack1") }
     if is_regexp(vm, first) && (name == "split" || name == "scan" || name == "sub" || name == "sub!" ||
                                  name == "gsub" || name == "gsub!") {
         return regexp_string(mut vm, id, name, args, block)
@@ -167,12 +221,15 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         return bytes_method(mut vm, id, name, args)
     }
     if name == "length" || name == "size" {
-        if vm.heap.cells[id].octets && vm.heap.cells[id].encoding == .Utf8 {
-            return .Int(octet_indices(string_bytes(vm.heap.cells[id])).len().to_i64() - 1)
+        if vm.heap.cells[id].octets && (vm.heap.cells[id].encoding is .Utf8 | .Gb18030) {
+            return .Int(octet_indices(string_bytes(vm.heap.cells[id]), vm.heap.cells[id].encoding).len().to_i64() - 1)
         }
         return .Int(vm.heap.cells[id].text.char_count().to_i64())
     }
     if name == "empty?" { return boolean(vm.heap.cells[id].text.is_empty()) }
+    if name is "tr" | "tr!" | "tr_s" | "tr_s!" | "squeeze" | "squeeze!" | "delete" | "delete!" | "count" {
+        return translated_text(mut vm, id, name, args)
+    }
     if name == "concat" {
         for v in args {
             let _ = binary(mut vm, .Shl, recv, v)
@@ -183,6 +240,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let s = vm.heap.cells[id].text.clone()
     let needle = if first is .String(i) { vm.heap.cells[i].text.clone() } else { "" }
     match name {
+        "dump" => string_value(mut vm.heap, quoted_text(s)),
         "to_str" => if vm.heap.cells[id].klass != 0 { string_copy(mut vm.heap, id) } else { recv },
         "succ" | "succ!" | "next" | "next!" => changed_text(mut vm, id, name, string_successor(s)),
         "to_i" => string_integer(mut vm, s, int_or(first, 10), false),
@@ -218,9 +276,9 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             changed_text(mut vm, id, name, out)
         },
         "reverse" | "reverse!" => changed_text(mut vm, id, name, reverse_text(s)),
-        "strip" | "strip!" => changed_text(mut vm, id, name, s.trim()),
-        "rstrip" | "rstrip!" => changed_text(mut vm, id, name, s.trim_end()),
-        "lstrip" | "lstrip!" => changed_text(mut vm, id, name, s.trim_start()),
+        "strip" | "strip!" => changed_text(mut vm, id, name, ruby_strip(s, true, true)),
+        "rstrip" | "rstrip!" => changed_text(mut vm, id, name, ruby_strip(s, false, true)),
+        "lstrip" | "lstrip!" => changed_text(mut vm, id, name, ruby_strip(s, true, false)),
         "clear" => changed_text(mut vm, id, name, ""),
         "prepend" => changed_text(mut vm, id, name, "$needle$s"),
         "replace" => changed_text(mut vm, id, name, needle),
@@ -237,19 +295,26 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         },
         "sub" | "sub!" | "gsub" | "gsub!" => {
             if !(first is .String(_)) { return problem(mut vm, "TypeError", "expected a String pattern") }
-            let replacement = show_value(vm, arg_at(args, 1), false)
+            let encoding = replacement_encoding(vm.heap.cells[id])
+            let replace = arg_at(args, 1)
             let out = ""
             let at_byte: u64 = 0
+            let replaced = false
             while at_byte <= s.len() {
                 let found = s.find_from(needle, at_byte) ?? NO_SLOT
                 if found == NO_SLOT { break }
+                replaced = true
                 out.push(s[at_byte..found])
-                if block == .Nil {
-                    out.push(replacement)
+                if replace is .Hash(h) {
+                    let value = hash_read(mut vm, h, first)
+                    if vm.signal.kind != .Normal { return .Nil }
+                    if !append_substitution(mut vm, mut encoding, mut out, value) { return .Nil }
+                } else if block == .Nil || args.len() >= 2 {
+                    if !append_substitution(mut vm, mut encoding, mut out, replace) { return .Nil }
                 } else {
                     let result = call_block(mut vm, block, [first])
                     if vm.signal.kind != .Normal { return .Nil }
-                    out.push(show_value(vm, result, false))
+                    if !append_substitution(mut vm, mut encoding, mut out, result) { return .Nil }
                 }
                 at_byte = found + needle.len()
                 if name.starts_with("sub") { break }
@@ -261,9 +326,9 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                 }
             }
             out.push(s[at_byte..])
-            changed_text(mut vm, id, name, out)
+            finish_substitution(mut vm, id, name, encoding, replaced, out)
         },
-        "split" | "lines" | "chars" | "bytes" | "codepoints" | "each_line" | "each_char" | "each_byte" | "each_codepoint" => {
+        "split" | "lines" | "chars" | "bytes" | "codepoints" | "grapheme_clusters" | "each_grapheme_cluster" | "each_line" | "each_char" | "each_byte" | "each_codepoint" => {
             if name.starts_with("each_") && block == .Nil { return enumerator(mut vm, recv, name, args) }
             let result = string_parts(mut vm, id, name, s, args)
             if vm.signal.kind != .Normal { return .Nil }

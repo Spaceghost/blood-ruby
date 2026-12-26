@@ -1,0 +1,371 @@
+namespace blood_ruby
+
+test "named calls retain the last capture and exclude punctuation at both ends" {
+    check_ruby(r##"
+        pattern = /\A\.?(?<label>(?!-)[-A-Za-z0-9]+(?<!-))(?:\.\g<label>)*\z/
+        ["a", ".abc", "a--z", "a.test-1.io", "www.xx", "-abc", "x-", "a.-b", "a.b-", "abc.", "..a", "", ".", "www.例.com"].each do |s|
+          hit = pattern.match(s)
+          p [s, pattern.match?(s), hit && hit[:label], hit && hit.captures, hit && hit.begin("label")]
+        end
+        m = /(?<tag>[a-z]+)-\g<tag>-(?<digit>\d+)/.match("a-b-23")
+        p [m.to_a, m[:tag], m["digit"]]
+        "##, "[\"a\", true, \"a\", [\"a\"], 0]\n[\".abc\", true, \"abc\", [\"abc\"], 1]\n[\"a--z\", true, \"a--z\", [\"a--z\"], 0]\n[\"a.test-1.io\", true, \"io\", [\"io\"], 9]\n[\"www.xx\", true, \"xx\", [\"xx\"], 4]\n[\"-abc\", false, nil, nil, nil]\n[\"x-\", false, nil, nil, nil]\n[\"a.-b\", false, nil, nil, nil]\n[\"a.b-\", false, nil, nil, nil]\n[\"abc.\", false, nil, nil, nil]\n[\"..a\", false, nil, nil, nil]\n[\"\", false, nil, nil, nil]\n[\".\", false, nil, nil, nil]\n[\"www.例.com\", false, nil, nil, nil]\n[[\"a-b-23\", \"b\", \"23\"], \"b\", \"23\"]\n")?
+}
+
+test "atomic prefixes commit each repetition and POSIX classes respect Unicode" {
+    check_ruby(r##"
+        a = /\A((?>.+?\s+){2}.+?)\s+.*/m
+        ["a b c d", "a\tb c \n  d", "a b", "a  b   c", "a b   c d e", "  a  b  c", "one　two", "x\n y\tz 1 "].each do |s|
+          m = a.match(s)
+          p [m && m.to_a, a.match?(s)]
+        end
+        p [/\A(?>a|ab)c/.match?("abc"), /\A(?>ab|a)c/.match?("abc")]
+        ["é", "９", "　", " A"].each do |s|
+          p [/\s/.match?(s), /\d/.match?(s), /\w/.match?(s), /[[:space:]]/.match?(s), /[[:digit:]]/.match?(s), /[[:alpha:]]/.match?(s), /[[:word:]]/.match?(s)]
+        end
+        "##, "[[\"a b c d\", \"a b c\"], true]\n[[\"a\\tb c \\n  d\", \"a\\tb c\"], true]\n[nil, false]\n[nil, false]\n[[\"a b   c d e\", \"a b   c\"], true]\n[[\"  a  b  c\", \"  a  b\"], true]\n[nil, false]\n[[\"x\\n y\\tz 1 \", \"x\\n y\\tz\"], true]\n[false, true]\n[false, false, false, false, false, true, true]\n[false, false, false, false, true, false, true]\n[false, false, false, true, false, false, false]\n[true, false, true, true, false, true, true]\n")?
+}
+
+test "SystemExit is rescuable and carries the exit status" {
+    check_ruby(r##"
+        def quit_now(status)
+          exit status
+        rescue SystemExit => e
+          p [e.class,e.message,e.status,e.success?]
+        ensure
+          puts "ensure"
+        end
+        [true,false,0,7].each { |status| quit_now(status) }
+        p [SystemExit.new.success?,SystemExit.new(1,"stop").message]
+        "##, "[SystemExit, \"exit\", 0, true]\nensure\n[SystemExit, \"exit\", 1, false]\nensure\n[SystemExit, \"exit\", 0, true]\nensure\n[SystemExit, \"exit\", 7, false]\nensure\n[true, \"stop\"]\n")?
+}
+
+test "Module.nesting, inherited constants and respond_to_missing?" {
+    check_ruby(r##"
+        module Outer
+          module Inner
+            PATH = "here"
+            def self.scopes
+              Module.nesting
+            end
+          end
+          class Base
+            include Inner
+            def get; PATH; end
+          end
+        end
+        p [Outer::Inner.scopes,Outer::Base::PATH,Outer::Base.new.get,Outer::Base.const_get(:PATH)]
+        p [Outer::Base.const_defined?(:PATH,false), Kernel.private_instance_methods(false).include?(:Array)]
+        k = Class.new do
+          def to_int; 12; end
+          def respond_to_missing?(name, secret)
+            name == :hello && secret
+          end
+        end
+        p [k.new.respond_to?(:hello),k.new.respond_to?(:hello,true),[3].fetch(k.new, false)]
+        "##, "[[Outer::Inner, Outer], \"here\", \"here\", \"here\"]\n[false, true]\n[false, true, false]\n")?
+}
+
+test "collection constructors preserve subclasses and array replacement preserves identity" {
+    check_ruby(r##"
+        class List < Array; end
+        class Book < Hash; end
+        p [List[:a, :b].class, List[5].first, Book[:a, 1].class, Book[[:a,1],:x].size]
+        p [Hash[[[:a], [:b,3]]][:a],Hash[{:a=>1}][:a]]
+        a = [1,2]
+        p [a.replace([8,9,10]).equal?(a),a]
+        begin
+          a.fetch(-5)
+        rescue IndexError => e
+          puts e.message
+        end
+        "##, "[List, 5, Book, 1]\n[nil, 1]\n[true, [8, 9, 10]]\nindex -5 outside of array bounds: -3...3\n")?
+}
+
+test "string insertion and indexed replacement share character and octet offsets" {
+    check_ruby(r##"
+        s = "x猫z".dup
+        s.insert(-2,"!")
+        p s
+        s[0..1] = "é"
+        s[1,1] = "🎬"
+        p [s,s.slice!(1),s]
+        s["z"] = "fin"
+        s[/f(i)n/,1] = "I"
+        p s
+        x = "\xff\x61\x62".b
+        x[0..1] = "\x80".b
+        p x.bytes
+        "##, "\"x猫!z\"\n[\"éz\", \"🎬\", \"éz\"]\n\"éfIn\"\n[128, 98]\n")?
+}
+
+test "version-style ranges call the Ruby comparator" {
+    check_ruby(r##"
+        class Token
+          include Comparable
+          attr_reader :value
+          def initialize(v); @value = v; end
+          def <=>(other); value <=> other.value; end
+          def to_int; value; end
+        end
+        t = Token.new(5)
+        r = Token.new(0)...Token.new(5)
+        p [r.include?(Token.new(3)), r.include?(t), r === t, (t..).cover?(Token.new(6))]
+        "##, "[true, false, false, true]\n")?
+}
+
+test "nested file paths and extensions support to_path" {
+    check_ruby(r##"
+        class DiskPath
+          def to_path; "lib/index.rb"; end
+        end
+        p File.join("", "app", ["lib/", "/a.rb"])
+        p File.join("foo/", "//bar", ["", "x"])
+        p [File.dirname("lib/models/account.rb",2),File.basename(DiskPath.new, ".rb"), File.split("/lib.rb")]
+        p [File.extname(".gitignore"),File.extname("path/a.tar.gz")]
+        "##, "\"/app/lib/a.rb\"\n\"foo//bar/x\"\n[\"lib\", \"index\", [\"/\", \"lib.rb\"]]\n[\"\", \".gz\"]\n")?
+}
+
+test "stat snapshots survive rename and directory deletion cannot remove children" {
+    check_ruby(r##"
+        d = "archive"
+        p Dir.mkdir(d)
+        file = File.join([d, "a.rb"])
+        p File.write(file, "print 17\n")
+        s = File.stat(file)
+        p [s.file?, s.size, s.directory?, s.zero?, s.ftype, FileTest.exist?(file)]
+        p [File.stat(d).directory?, Dir.entries(d).sort, Dir.children(d)]
+        begin
+          Dir.rmdir(d)
+        rescue SystemCallError => error
+          p error.class
+        end
+        p File.read(file)
+        p File.rename(file, d + "/b")
+        p File.delete(d + "/b")
+        p Dir.rmdir(d)
+        p [s.file?, s.size, File.exist?(file), Dir.exist?(d)]
+        "##, "0\n9\n[true, 9, false, false, \"file\", true]\n[true, [\".\", \"..\", \"a.rb\"], [\"a.rb\"]]\nErrno::ENOTEMPTY\n\"print 17\\n\"\n0\n1\n0\n[true, 9, false, false]\n")?
+}
+
+test "File block lifetime, line tracking, offsets and exclusive creation" {
+    check_ruby(r##"
+        c = nil
+        result = File.open("sample", "w+") do |f|
+          c = f
+          p [f.closed?, f.respond_to?(:write), f.write("café", "\n"), f.tell]
+          f << "two" << "\n"
+          f.rewind
+          p [f.gets(chomp: true), f.pos, f.lineno, f.size, f.stat.file?, f.eof?]
+          f.pos = 2
+          p [f.read(3).bytes, f.read, f.eof?, f.read(1), f.read(0)]
+          42
+        end
+        p [c.closed?, c.path, result]
+        File.open("sample","a"){ |f| f.puts "three" }
+        p File.read("sample")
+        begin
+          File.open("sample","wx") {|f| f.write("bad") }
+        rescue => e
+          p e.class
+        end
+        begin
+          File.open("sample") {|f| c=f; raise "stop" }
+        rescue => e
+          p [c.closed?, e.message]
+        end
+        "##, "[false, true, 6, 6]\n[\"café\", 6, 1, 10, true, false]\n[[102, 195, 169], \"\\ntwo\\n\", true, nil, \"\"]\n[true, \"sample\", 42]\n\"café\\ntwo\\nthree\\n\"\nErrno::EEXIST\n[true, \"stop\"]\n")?
+}
+
+test "StringIO preserves its byte buffer, position and read length" {
+    check_ruby(r##"
+        require "stringio"
+        buffer = "hé\nab\r\n".dup
+        s = StringIO.new(buffer)
+        p [s.string.equal?(buffer), s.getc, s.getc, s.pos, s.eof?]
+        s.rewind
+        p s.readlines(chomp: true)
+        s.pos=2
+        out = "xxx".dup
+        p [s.read(1, out).equal?(out), out.bytes, s.read.bytes, s.read(2, out), out]
+        s.rewind
+        s << "abc"
+        s.pos=10
+        s.write("x")
+        p [s.size, buffer.bytes, s.pos]
+        s.truncate(3)
+        s.rewind
+        p [s.each_byte.to_a, s.eof?, s.closed?]
+        s.close
+        p [s.closed?, s.closed_read?, s.closed_write?, s.string]
+        a = StringIO.open("abc") { |io| io }
+        p [a.closed?, a.string]
+        "##, "[true, \"h\", \"é\", 3, false]\n[\"hé\", \"ab\"]\n[true, [169], [10, 97, 98, 13, 10], nil, \"\"]\n[11, [97, 98, 99, 10, 97, 98, 13, 10, 0, 0, 120], 11]\n[[97, 98, 99], true, false]\n[true, true, true, \"abc\"]\n[true, nil]\n")?
+}
+
+test "Kernel output respects redirected streams and Enumerable" {
+    check_ruby(r##"
+        require "stringio"
+        io = StringIO.new
+        old = $stdout
+        begin
+          $stdout = io
+          puts "ok", ["hi", nil]
+          printf "%s:%02d\n", "n", 7
+          print "a"
+          p [1,2]
+        ensure
+          $stdout = old
+        end
+        io.printf("num=%d", 4)
+        p io.string
+        p StringIO.new("a,b,c").each_line(",").to_a
+        p StringIO.new("a\nb\n").map { |line| line.strip }
+        p StringIO.new("hello").read(2).encoding.name
+        "##, "\"ok\\nhi\\n\\nn:07\\na[1, 2]\\nnum=4\"\n[\"a,\", \"b,\", \"c\"]\n[\"a\", \"b\"]\n\"ASCII-8BIT\"\n")?
+}
+
+test "File descriptors survive collection with holes, seek and truncate" {
+    check_ruby(r##"
+        path = "data"
+        File.open(path,File::RDWR|File::CREAT|File::EXCL,0600) do |f|
+          f.write("one")
+          f.seek(1)
+          f << "X"
+          f.rewind
+          p [f.read, f.size, f.eof?]
+          f.truncate(2)
+          f.seek(1,IO::SEEK_END)
+          f.putc 65
+          f.rewind
+          p [f.read.bytes, f.tell, f.read(1), f.closed?]
+        end
+        p File.binread(path).bytes
+        f=File.new(path,"rb")
+        GC.start
+        p f.read(2).bytes
+        f.close
+        begin
+          f.read
+        rescue IOError => e
+          p e.class
+        end
+        "##, "[\"oXe\", 3, true]\n[[111, 88, 0, 65], 4, nil, false]\n[111, 88, 0, 65]\n[111, 88]\nIOError\n")?
+}
+
+test "File class and IO transfers honor offsets, modes and line options" {
+    check_ruby(r##"
+        File.write("data","a\r\nb\nc\n")
+        p File.readlines("data", chomp: true)
+        p File.foreach("data").map { |s| s.strip }
+        p IO.read("data", 3, 2).bytes
+        p File.binwrite("data","123",2)
+        p File.binread("data").bytes
+        p File.write("data", 99, mode: "a")
+        p File.read("data")
+        p File.truncate("data",4)
+        p File.read("data")
+        p IO.readlines("data",nil)
+        p File.open("data","r+") { |f| f.each_line {|s| break s.strip } }
+        "##, "[\"a\", \"b\", \"c\"]\n[\"a\", \"b\", \"c\"]\n[10, 98, 10]\n3\n[97, 13, 49, 50, 51, 99, 10]\n2\n\"a\\r123c\\n99\"\n0\n\"a\\r12\"\n[\"a\\r12\"]\n\"a\\r12\"\n")?
+}
+
+test "Directory snapshots rewind, enumerate and close when their block returns" {
+    check_ruby(r##"
+        Dir.mkdir("tree")
+        File.write("tree/a","a")
+        File.write("tree/b","b")
+        dir = nil
+        p Dir.open("tree") { |d|
+          dir = d
+          p [d.path,d.to_path,d.children.sort,d.entries.sort]
+          d.rewind
+          p [d.read != nil,d.tell > 0,d.rewind.equal?(d), d.each_child.to_a.sort]
+          :done
+        }
+        begin
+          dir.read
+        rescue => e
+          p e.class
+        end
+        "##, "[\"tree\", \"tree\", [\"a\", \"b\"], [\".\", \"..\", \"a\", \"b\"]]\n[true, true, true, [\"a\", \"b\"]]\n:done\nIOError\n")?
+}
+
+test "Dir glob walks gem layouts in order, preserving base paths, braces and dotfiles" {
+    check_ruby(r##"
+        Dir.mkdir "lib"
+        Dir.mkdir "lib/ext"
+        Dir.mkdir "lib/.hidden"
+        ["lib/entry.rb","lib/ext/a.rb","lib/ext/é.rb","lib/ext/version.rb","lib/ext/info.txt","lib/.secret.rb","lib/.hidden/no.rb","lib/root.txt"].each { |name| File.write(name, "") }
+        p Dir["lib/**/*.rb"]
+        p Dir["lib/**/*.{txt,rb}"]
+        p Dir.glob(["lib/*/?.rb","lib/*.txt"])
+        p Dir.glob("**/*.rb", File::FNM_DOTMATCH, base: "lib")
+        p Dir.glob("lib/**/")
+        p Dir["lib/**/*"]
+        p Dir["./lib/*.rb","./lib/.s*"]
+        p Dir.glob("lib/ext/[!av]*.rb") { |name| p name }
+        p Dir.glob("lib/none/*")
+        p [Dir.empty?("lib"), Dir.empty?("lib/entry.rb")]
+        "##, "[\"lib/entry.rb\", \"lib/ext/a.rb\", \"lib/ext/version.rb\", \"lib/ext/é.rb\"]\n[\"lib/entry.rb\", \"lib/ext/a.rb\", \"lib/ext/info.txt\", \"lib/ext/version.rb\", \"lib/ext/é.rb\", \"lib/root.txt\"]\n[\"lib/ext/a.rb\", \"lib/ext/é.rb\", \"lib/root.txt\"]\n[\".hidden/no.rb\", \".secret.rb\", \"entry.rb\", \"ext/a.rb\", \"ext/version.rb\", \"ext/é.rb\"]\n[\"lib/\", \"lib/ext/\"]\n[\"lib/entry.rb\", \"lib/ext\", \"lib/ext/a.rb\", \"lib/ext/info.txt\", \"lib/ext/version.rb\", \"lib/ext/é.rb\", \"lib/root.txt\"]\n[\"./lib/entry.rb\", \"./lib/.secret.rb\"]\n\"lib/ext/é.rb\"\nnil\n[]\n[false, false]\n")?
+}
+
+test "File.fnmatch handles Unicode, escaping, ranges and filename flags" {
+    check_ruby(r##"
+        f = File::FNM_PATHNAME
+        p File.fnmatch("lib/**/*.rb", "lib/test.rb", f)
+        p File.fnmatch?("lib/**/*.rb", "lib/other/a.rb", f)
+        p File.fnmatch("lib/*", "lib/other/a.rb", f)
+        p File.fnmatch("lib/*", "lib/other/a.rb")
+        p File.fnmatch("lib/**/.a", "lib/.x/.a", f)
+        p File.fnmatch("lib/**/.a", "lib/.x/.a", f|File::FNM_DOTMATCH)
+        p File.fnmatch("?.rb", "é.rb")
+        p File.fnmatch("file.[!a-z]", "file.9")
+        p File.fnmatch("file.[a-z]", "FILE.A", File::FNM_CASEFOLD)
+        p File.fnmatch("a{b,{c,d}}", "ad", File::FNM_EXTGLOB)
+        p File.fnmatch("foo\\*", "foo*")
+        p File.fnmatch("*", ".foo")
+        "##, "true\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\n")?
+}
+
+test "Cyclic comparisons visit each pair and preserve element comparators" {
+    check_ruby(r##"
+        a = []
+        b = []
+        6.times { a << a; b << b }
+        p [a == a, a <=> a, a == b, a <=> b]
+        a << 1
+        b << 2
+        p [a == b, a <=> b, b <=> a]
+        h={};g={}
+        h[:a]=h
+        g[:a]=g
+        p h == g
+        g[:x]=1
+        p h == g
+        class Cmp
+          def <=>(v)
+            19
+          end
+          def to_ary
+            [2]
+          end
+        end
+        p [[Cmp.new] <=> [1],[1] <=> Cmp.new, [] <=> false]
+        "##, "[true, 0, true, 0]\n[false, -1, 1]\ntrue\nfalse\n[19, -1, nil]\n")?
+}
+
+test "Ruby and native aliases compare by method identity and receiver" {
+    check_ruby(r##"
+        class AliasTest
+          def first; 1; end
+          alias second first
+        end
+        a = AliasTest.new
+        p [a.method(:first) == a.method(:second),a.method(:first)==AliasTest.new.method(:first)]
+        p Dir.method(:pwd) == Dir.method(:getwd)
+        p File.method(:fnmatch?) == File.method(:fnmatch)
+        p File.method(:delete) == File.method(:unlink)
+        p File.method(:write) == File.method(:read)
+        "##, "[true, false]\ntrue\ntrue\ntrue\nfalse\n")?
+}

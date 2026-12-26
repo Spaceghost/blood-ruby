@@ -1,0 +1,103 @@
+namespace blood_ruby
+
+// Character ranges keep a compact representation even for a long span
+// of Unicode. Positions in the source list map to the replacement list.
+priv struct CharList {
+    ranges: Vec<(u32, u32)> = []
+    length: u64 = 0
+    invert: bool = false
+}
+
+priv fn char_list(text: str, complement: bool) -> Option<CharList> {
+    let chars: Vec<u32> = []
+    for c in text.chars() { chars.push(c.to_u64().to_u32()) }
+    let list = CharList { invert: complement && chars.len() > 1 && chars[0] == '^' }
+    let i: u64 = if list.invert { 1 } else { 0 }
+    while i < chars.len() {
+        if chars[i] == '\\' && i+1 < chars.len() { i += 1 }
+        let lo = chars[i]
+        let hi = lo
+        i += 1
+        if i+1 < chars.len() && chars[i] == '-' {
+            i += 1
+            if chars[i] == '\\' && i+1 < chars.len() { i += 1 }
+            hi = chars[i]
+            i += 1
+            if hi < lo { return .None }
+        }
+        list.ranges.push((lo, hi))
+        list.length += (hi-lo).to_u64()+1
+    }
+    .Some(list)
+}
+
+priv fn char_rank(list: CharList, c: u32) -> u64 {
+    let found = NO_SLOT
+    let pos: u64 = 0
+    for pair in list.ranges {
+        if c >= pair.0 && c <= pair.1 { found = pos + (c - pair.0).to_u64() }
+        pos += (pair.1 - pair.0).to_u64()+1
+    }
+    if list.invert { return if found == NO_SLOT { NO_SLOT-1 } else { NO_SLOT } }
+    found
+}
+
+priv fn char_replacement(list: CharList, index: u64) -> u32 {
+    let pos = std.num.min(index, list.length-1)
+    for pair in list.ranges {
+        let n = (pair.1-pair.0).to_u64()+1
+        if pos < n { return pair.0+pos.to_u32() }
+        pos -= n
+    }
+    0
+}
+
+priv fn translated_text(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
+    let trans = name.starts_with("tr")
+    let squeeze = name.starts_with("squeeze")
+    let count = name == "count"
+    if trans && args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
+    if !squeeze && args.is_empty() { return wrong_count(mut vm, 0, 1) }
+    if name.ends_with("!") && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+    if vm.heap.cells[id].octets && vm.heap.cells[id].encoding != .Binary {
+        return problem(mut vm, "ArgumentError", "expected a valid single-byte or UTF-8 string")
+    }
+    let lists: Vec<CharList> = []
+    for i in 0..args.len() {
+        let .String(key) = args[i] else { return problem(mut vm, "TypeError", "expected a String") }
+        let .Some(list) = char_list(vm.heap.cells[key].text, !trans || i == 0) else {
+            return problem(mut vm, "ArgumentError", "invalid character range")
+        }
+        lists.push(list)
+    }
+    let total: i64 = 0
+    let prev: u32 = 0xffffffff
+    let out = ""
+    for ch in vm.heap.cells[id].text.chars() {
+        let c = ch.to_u64().to_u32()
+        let rank: u64 = 0
+        for i in 0..(if trans { 1 } else { lists.len() }) {
+            rank = char_rank(lists[i], c)
+            if rank == NO_SLOT { break }
+        }
+        if rank == NO_SLOT {
+            if !count { out.push_scalar(c) }
+            prev = 0xffffffffu32
+            continue
+        }
+        total += 1
+        if count { continue }
+        if squeeze {
+            if c != prev { out.push_scalar(c) }
+            prev = c
+        } else if trans && lists[1].length != 0 {
+            let replacement = char_replacement(lists[1], rank)
+            if replacement != prev || !name.starts_with("tr_s") { out.push_scalar(replacement) }
+            prev = replacement
+        }
+    }
+    if count { return .Int(total) }
+    // tr! reports a substitution even if it maps a character to itself.
+    if trans && total > 0 && name.ends_with("!") { return changed_text(mut vm, id, "replace", out) }
+    changed_text(mut vm, id, name, out)
+}

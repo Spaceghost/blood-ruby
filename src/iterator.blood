@@ -9,7 +9,7 @@ priv fn enumerator(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
 
 // Drive the original method only when the enumerator is consumed. An each
 // forwarding its block directly must preserve the number of yielded values.
-priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let id = cell_id(recv)
     if vm.heap.cells[id].klass == vm.enum_class {
         let sym = vm.heap.cells[id].meta
@@ -19,12 +19,14 @@ priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Val
         for arg in args { all.push(arg) }
         return send(mut vm, target, sym, all, block)
     }
+    if vm.heap.cells[id].klass == vm.dir_class { return directory_method(mut vm, id, "each", args, block) }
+    if stream_class(vm, vm.heap.cells[id].klass) { return stream_each(mut vm, id, "each", args, block) }
     let key = symbol_id(mut vm, "each")
     if find_method(vm, recv, key).is_none() { return no_method(mut vm, recv, "each") }
     send(mut vm, recv, key, args, block)
 }
 
-priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     if name == "each" {
         if block == .Nil { return recv }
         return each_source(mut vm, recv, args, block)
@@ -52,7 +54,7 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     enumerate(mut vm, out, name, args, block)
 }
 
-priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value needs { RubyRuntime } {
     let target = vm.heap.cells[id].extra
     let mode = vm.heap.cells[id].callback
     if mode == .Bound {

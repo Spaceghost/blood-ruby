@@ -1,0 +1,138 @@
+namespace blood_ruby
+
+// Allocate the conversion tables on the first non-ASCII transcode. Merely
+// querying Encoding::GB18030 or using byte operations needs no table.
+priv struct GbTable {
+    singles: Vec<u32> = []
+    reverse: Vec<u32> = []
+}
+
+priv const GB_PAIRS: u64 = 23940
+priv const GB_BMP: u64 = 39420
+priv const GB_PLANE: u64 = 189000
+
+priv fn init_gb(mut table: GbTable) -> bool {
+    if !table.reverse.is_empty() { return true }
+    let text = gb18030_deltas().replace("\n", "").trim()
+    let packed = std.enc.base64_decode_vec(text, .Standard) catch { std.Malformed { .. } => { return false } }
+    let reverse = Vec.filled(65536, 0u32)
+    let singles: Vec<u32> = Vec.with_capacity(GB_PAIRS+GB_BMP)
+    let run: u64 = 0
+    let code: i64 = 0
+    for b in packed {
+        run = (run << 7) | (b & 127).to_u64()
+        if b >= 128 { continue }
+        if run & 1 != 0 { code -= (run / 2).to_i64()+1 } else { code += (run / 2).to_i64() }
+        run = 0
+        if code < 128 || code >= 65536 || reverse[code.to_u64()] != 0 { return false }
+        singles.push(code.to_u32())
+        reverse[code.to_u64()] = singles.len().to_u32()
+    }
+    if singles.len() != GB_PAIRS { return false }
+    for i in 128..65536 {
+        if reverse[i] != 0 || (i >= 0xd800 && i < 0xe000) { continue }
+        singles.push(i.to_u32())
+        reverse[i] = singles.len().to_u32()
+    }
+    if singles.len() != GB_PAIRS+GB_BMP { return false }
+    table.singles = singles
+    table.reverse = reverse
+    true
+}
+
+priv fn gb_span(bytes: [u8], pos: u64) -> u64 {
+    let lead = bytes[pos]
+    if lead < 128 { return 1 }
+    if lead == 128 || lead == 255 || bytes.len() - pos < 2 { return 0 }
+    let b = bytes[pos+1]
+    if b >= 64 && b != 127 && b <= 254 { return 2 }
+    if !digit(b) || bytes.len() - pos < 4 { return 0 }
+    if bytes[pos+2] < 129 || bytes[pos+2] > 254 || !digit(bytes[pos+3]) { return 0 }
+    4
+}
+
+priv fn gb_valid(bytes: [u8]) -> bool {
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        let width = gb_span(bytes, pos)
+        if width == 0 { return false }
+        pos += width
+    }
+    true
+}
+
+priv fn gb_encoded(table: GbTable, text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(text.len())
+    for c in text.chars() {
+        if c < 128 { bytes.push(c.to_u8()); continue }
+        let slot = if c < 65536 { table.reverse[c.to_u64()].to_u64() - 1 }
+                   else { GB_PAIRS + GB_PLANE + c.to_u64() - 65536 }
+        if slot < GB_PAIRS {
+            bytes.push(129 + (slot / 190).to_u8())
+            let b = (slot % 190).to_u8()
+            bytes.push(if b < 63 { b + 64 } else { b + 65 })
+        } else {
+            let index = slot - GB_PAIRS
+            bytes.push(129 + (index / 12600).to_u8())
+            bytes.push(48 + (index / 1260 % 10).to_u8())
+            bytes.push(129 + (index / 10 % 126).to_u8())
+            bytes.push(48 + (index % 10).to_u8())
+        }
+    }
+    bytes
+}
+
+priv fn gb_scalar(table: GbTable, bytes: [u8]) -> u32 {
+    if bytes.len() == 1 { return bytes[0].to_u32() }
+    let a = (bytes[0] - 129).to_u64()
+    let b = bytes[1].to_u64()
+    if bytes.len() == 2 {
+        let index = a*190 + b - (if b < 127 { 64 } else { 65 })
+        return table.singles[index]
+    }
+    let index = ((a*10 + b-48)*126 + (bytes[2]-129).to_u64())*10 + (bytes[3]-48).to_u64()
+    if index < GB_BMP { return table.singles[index+GB_PAIRS] }
+    if index >= GB_PLANE && index < GB_PLANE+1048576 { return (index-GB_PLANE+65536).to_u32() }
+    0xffffffff
+}
+
+priv fn replace_option(vm: Vm, options: Value, key: str) -> bool {
+    let .Hash(id) = options else { return false }
+    let .Some(sym) = vm.code.symbols.lookup(key) else { return false }
+    let pos = dict_find(vm.heap, id, .Symbol(sym))
+    pos != NO_SLOT && method_text(vm, vm.heap.cells[id].items[pos+1]) == "replace"
+}
+
+priv fn gb_transcode(mut vm: Vm, id: u64, target: Charset, options: Value, change: bool) -> Value {
+    if !init_gb(mut vm.gb) { return problem(mut vm, "EncodingError", "invalid GB18030 mapping") }
+    let bytes: Vec<u8> = []
+    if target == .Gb18030 {
+        if vm.heap.cells[id].octets { return problem(mut vm, "Encoding::InvalidByteSequenceError", "invalid UTF-8") }
+        bytes = gb_encoded(vm.gb, vm.heap.cells[id].text)
+    } else {
+        let input = string_bytes(vm.heap.cells[id])
+        let text = ""
+        let i: u64 = 0
+        while i < input.len() {
+            let width = gb_span(input, i)
+            if width == 0 {
+                if !replace_option(vm, options, "invalid") {
+                    return problem(mut vm, "Encoding::InvalidByteSequenceError", "invalid GB18030 byte sequence")
+                }
+                text.push_scalar(0xfffd)
+                i += 1
+                continue
+            }
+            let scalar = gb_scalar(vm.gb, input[i..i+width])
+            if scalar == 0xffffffff && !replace_option(vm, options, "undef") {
+                return problem(mut vm, "Encoding::UndefinedConversionError", "undefined GB18030 character")
+            }
+            text.push_scalar(if scalar == 0xffffffff { 0xfffd } else { scalar })
+            i += width
+        }
+        append_bytes(mut bytes, text, false)
+    }
+    if !change { return encoded_value(mut vm.heap, bytes, target) }
+    replace_bytes(mut vm.heap.cells[id], bytes, target)
+    .String(id)
+}

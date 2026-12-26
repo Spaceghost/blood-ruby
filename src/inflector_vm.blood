@@ -3,7 +3,19 @@ namespace blood_ruby
 priv fn require_inflector(mut vm: Vm) -> Value {
     if vm.constants.lookup("BloodRuby::Inflector").is_some() { return .False }
     if !vm.constants.lookup("BloodRuby").is_some() { let _ = create_class(mut vm, "BloodRuby", 0, true) }
-    let _ = create_class(mut vm, "BloodRuby::Inflector", 0, true)
+    let mod = create_class(mut vm, "BloodRuby::Inflector", 0, true)
+    // Register the entry points on the module itself so Rails' Object#blank?
+    // cannot shadow the component's one-argument blank? function.
+    let owner = singleton_owner(mut vm, .Class(mod))
+    let methods: Vec<str> = [
+        "same_rules?", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
+        "humanize", "titleize", "parameterize", "dasherize", "inflect_number", "truncate",
+        "truncate_words", "truncate_bytes", "remove", "xml_name", "json_escape", "html_escape_once",
+    ]
+    for name in methods {
+        let id = symbol_id(mut vm, name)
+        vm.classes[owner].methods.insert(id, Method { owner, id, kind: .Native })
+    }
     if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
         let entry = string_value(mut vm.heap, "blood_ruby/inflector.rb")
         vm.heap.cells[id].items.push(entry)
@@ -11,16 +23,44 @@ priv fn require_inflector(mut vm: Vm) -> Value {
     .True
 }
 
+// Pattern objects are immutable. Replacements can be edited in place or
+// re-encoded after installation. Do not use Array#==, which considers
+// ASCII strings equal across different compatible encodings.
+priv fn same_english_rules(h: Heap, live: Value, saved: Value) -> bool {
+    let .Array(a) = live else { return false }
+    let .Array(b) = saved else { return false }
+    if h.cells[a].klass != 0 || h.cells[a].singleton != NO_SLOT ||
+       h.cells[a].items.len() != h.cells[b].items.len() { return false }
+    for i in 0..h.cells[a].items.len() {
+        let .Array(x) = h.cells[a].items[i] else { return false }
+        let .Array(y) = h.cells[b].items[i] else { return false }
+        if h.cells[x].klass != 0 || h.cells[x].singleton != NO_SLOT ||
+           h.cells[x].items.len() != 2 || h.cells[y].items.len() != 2 ||
+           h.cells[x].items[0] != h.cells[y].items[0] { return false }
+        let .String(p) = h.cells[x].items[1] else { return false }
+        let .String(q) = h.cells[y].items[1] else { return false }
+        if p == q { continue }
+        if h.cells[p].klass != 0 || h.cells[p].singleton != NO_SLOT ||
+           h.cells[p].encoding != h.cells[q].encoding || h.cells[p].octets != h.cells[q].octets ||
+           h.cells[p].text != h.cells[q].text { return false }
+    }
+    true
+}
+
 priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    if name == "same_rules?" {
+        if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
+        return boolean(same_english_rules(vm.heap, args[0], args[1]))
+    }
     let n: u64 = match name {
-        "json_escape" | "underscore" | "blank?" | "squish" | "strip_heredoc" | "xml_name" => 1,
-        "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
-        "parameterize" | "humanize" => 3,
+        "html_escape_once" | "dasherize" | "json_escape" | "underscore" | "blank?" | "squish" | "strip_heredoc" | "xml_name" => 1,
+        "truncate" | "remove" | "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
+        "parameterize" | "humanize" | "inflect_number" => 3,
         _ => { return no_method(mut vm, .Class(k), name) },
     }
     if args.len() != n { return wrong_count(mut vm, args.len(), n) }
     let .String(id) = args[0] else { return .Nil }
-    let copies_ivars = name is "underscore" | "json_escape" | "truncate_bytes" | "squish" | "humanize" | "parameterize" | "truncate_words"
+    let copies_ivars = name is "remove" | "truncate" | "inflect_number" | "underscore" | "json_escape" | "truncate_bytes" | "squish" | "humanize" | "parameterize" | "truncate_words"
     if vm.heap.cells[id].klass != 0 || vm.heap.cells[id].singleton != NO_SLOT ||
        vm.heap.cells[id].octets || (copies_ivars && vm.heap.cells[id].fields.len() != 0) {
         return .Nil
@@ -31,18 +71,32 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
         return boolean(blank_text(input) == 1)
     }
     if name == "xml_name" { return if xml_name_ascii(input) == 1 { args[0] } else { .Nil } }
-    if (name is "squish" | "truncate_words" | "json_escape") && vm.heap.cells[id].encoding != .Utf8 &&
+    if (name is "strip_heredoc" | "squish" | "truncate_words" | "json_escape" | "dasherize") && vm.heap.cells[id].encoding != .Utf8 &&
        !input.is_ascii() { return .Nil }
-    if name == "truncate_bytes" && vm.heap.cells[id].encoding != .Utf8 { return .Nil }
+    if (name is "truncate_bytes" | "truncate" | "remove" | "html_escape_once") && vm.heap.cells[id].encoding != .Utf8 { return .Nil }
     let out: Vec<u8> = []
     let capacity = match name {
         "underscore" | "camelize" | "titleize" => input.len()*2,
-        "truncate_words" => input.len()+3,
+        "truncate_words" | "inflect_number" => input.len()+3,
         "json_escape" => json_escape_text(input, mut out).to_u64(),
+        "html_escape_once" => html_escape_once_text(input, mut out).to_u64(),
         _ => input.len(),
     }
     out.resize_u8(capacity, 0)
     let size = match name {
+        "dasherize" => dasherize_text(input, mut out),
+        "html_escape_once" => html_escape_once_text(input, mut out),
+        "truncate" => {
+            let .Int(limit) = args[1] else { return .Nil }
+            truncate_text(input, mut out, limit)
+        },
+        "remove" => {
+            let .String(pat) = args[1] else { return .Nil }
+            if vm.heap.cells[pat].klass != 0 || vm.heap.cells[pat].singleton != NO_SLOT ||
+               vm.heap.cells[pat].octets || vm.heap.cells[pat].encoding != .Utf8 { return .Nil }
+            remove_literal(input, mut out, vm.heap.cells[pat].text)
+        },
+        "inflect_number" => number_ascii(input, mut out, truth(args[1]), truth(args[2])),
         "underscore" => underscore_ascii(input, mut out),
         "camelize" => camelize_ascii(input, mut out, truth(args[1])),
         "parameterize" => {
@@ -66,7 +120,7 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
         },
         "json_escape" => json_escape_text(input, mut out),
         "squish" => squish_text(input, mut out),
-        _ => strip_heredoc_ascii(input, mut out),
+        _ => strip_heredoc_text(input, mut out),
     }
     if size < 0 { return .Nil }
     out.truncate(size.to_u64())
@@ -77,7 +131,7 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
 }
 
 test "blood-ruby exposes the same inflector as its standalone component" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
         let run = drive(["-rblood_ruby/inflector", "-e", r#"
           p require('blood_ruby/inflector')
           p BloodRuby::Inflector.underscore('XMLHttpRequest')
@@ -89,7 +143,7 @@ test "blood-ruby exposes the same inflector as its standalone component" {
     }
 }
 test "text filters keep the receiver or preserve encoding and freeze semantics" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
         let run = drive(["-rblood_ruby/inflector", "-e", r#"
           f = BloodRuby::Inflector
           p [f.blank?("  \t"), f.blank?("a"), f.blank?("é")]
@@ -108,7 +162,7 @@ test "text filters keep the receiver or preserve encoding and freeze semantics" 
 }
 
 test "inflector shares label, slug and word kernels with Ruby" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
         let run = drive(["-rblood_ruby/inflector", "-e", r#"
           f = BloodRuby::Inflector
           p f.humanize("admin_user_id", true, false)
@@ -120,5 +174,25 @@ test "inflector shares label, slug and word kernels with Ruby" {
         "#], SearchPaths {})
         assert run.err == ""
         assert run.out == "\"Admin user\"\n\"Xml Reader Id\"\n\"born-in-blood\"\n\"BorninBlood\"\n\"as  easy...\"\n[nil, nil, nil]\n"
+    }
+}
+test "number shortcuts require the exact live Rails rules and encoding" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        let run = drive(["-rblood_ruby/inflector", "-e", r#"
+          f = BloodRuby::Inflector
+          pattern = /person$/
+          snapshot = [[pattern, "people".freeze]]
+          s = "people".dup
+          live = [[pattern, s]]
+          p [f.same_rules?(live, snapshot), f.same_rules?([[]], snapshot)]
+          s.force_encoding("US-ASCII")
+          p f.same_rules?(live, snapshot)
+          live[0] = [pattern, "staff"]
+          p f.same_rules?(live, snapshot)
+          live[0] = [/person$/, "people"]
+          p f.same_rules?(live, snapshot)
+        "#], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "[true, false]\nfalse\nfalse\nfalse\n"
     }
 }

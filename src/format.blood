@@ -1,0 +1,120 @@
+namespace blood_ruby
+
+// Shared by String#%, Kernel#format, sprintf and printf. Keep the format
+// cursor separate from the value index because %% consumes no argument.
+priv fn format_count(fmt: str, mut i: u64) -> u64 {
+    let count: u64 = 0
+    while digit(byte_at(fmt, i)) {
+        count = std.num.min(1048577, count*10+(fmt.byte(i)-'0').to_u64())
+        i += 1
+    }
+    count
+}
+
+priv fn ruby_format(mut vm: Vm, id: u64, args: [Value]) -> Value {
+    let fmt = vm.heap.cells[id].text.clone()
+    let out = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    while start < fmt.len() {
+        let percent = fmt.find_from("%", start) ?? fmt.len()
+        out.push(fmt[start..percent])
+        if percent == fmt.len() { break }
+        let i = percent+1
+        if byte_at(fmt, i) == '%' { out.push("%"); start = i+1; continue }
+        let named = byte_at(fmt, i) is '<' | '{'
+        let literal = byte_at(fmt, i) == '{'
+        let value = Value.Nil
+        if named {
+            let end = fmt.find_from(if literal { "}" } else { ">" }, i+1) ?? fmt.len()
+            if end == fmt.len() { return problem(mut vm, "ArgumentError", "unterminated format name") }
+            let key = fmt[i+1..end].clone()
+            let .Hash(hash) = arg_at(args,0) else { return problem(mut vm, "ArgumentError", "named format requires a Hash") }
+            let symbol = symbol_id(mut vm, key)
+            let pos = dict_find(vm.heap, hash, .Symbol(symbol))
+            if pos == NO_SLOT { return problem(mut vm, "KeyError", "key not found: :$key") }
+            value = vm.heap.cells[hash].items[pos+1]
+            i = end+1
+        } else {
+            let index = at
+            let before = i
+            let arg = format_count(fmt, mut i)
+            if byte_at(fmt, i) == '$' && arg > 0 { index = arg-1; i += 1 }
+            else { i = before; at += 1 }
+            if index >= args.len() { return problem(mut vm, "ArgumentError", "too few arguments") }
+            value = args[index]
+        }
+        let zero = false
+        let left = false
+        let plus = false
+        let space = false
+        let alternate = false
+        while !literal && i < fmt.len() {
+            let c = fmt.byte(i)
+            if c == '-' { left = true }
+            else if c == '0' { zero = true }
+            else if c == '+' { plus = true }
+            else if c == ' ' { space = true }
+            else if c == '#' { alternate = true }
+            else { break }
+            i += 1
+        }
+        let width = if literal { 0 } else { format_count(fmt, mut i) }
+        let precise = !literal && byte_at(fmt, i) == '.'
+        let precision: u64 = 0
+        if precise { i += 1; precision = format_count(fmt, mut i) }
+        if width > 1048576 || precision > 1048576 || out.len() > 67108864 {
+            return problem(mut vm, "ArgumentError", "format width or precision too large")
+        }
+        let spec = if literal { 's' } else { byte_at(fmt, i) }
+        start = if literal { i } else { i+1 }
+        let prefix = ""
+        let field = ""
+        if spec == 's' || spec == 'p' {
+            field = show_value(vm, value, spec == 'p')
+            zero = false
+            if precise && precision < field.char_count() { field = field[..char_pos(field,precision)].clone() }
+        } else if spec is 'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'b' | 'B' {
+            let base: u64 = match spec { 'x' | 'X' => 16, 'o' => 8, 'b' | 'B' => 2, _ => 10 }
+            if value is .String(s) {
+                let text = vm.heap.cells[s].text.clone()
+                value = string_integer(mut vm, text, 0, true)
+                if vm.signal.kind != .Normal { return .Nil }
+            }
+            if value is .Int(n) { field = integer_text(n, base) }
+            else if value is .Big(j) { field = vm.heap.cells[j].large.to_str_radix(base.to_u32()) }
+            else if value is .Float(x) && x.is_finite() { field = integer_text(x.to_i64(), base) }
+            else { return problem(mut vm, "TypeError", "expected an integer") }
+            if spec == 'X' { field = field.upper() }
+            if field.starts_with("-") { prefix = "-"; field = field[1..].clone() }
+            else if plus { prefix = "+" }
+            else if space { prefix = " " }
+            if precise {
+                zero = false
+                if precision == 0 && field == "0" { field = "" }
+                if precision > field.len() {
+                    let padded = std.text.repeat("0", precision-field.len())
+                    padded.push(field)
+                    field = padded
+                }
+            }
+            if alternate && field != "0" {
+                if base == 8 && !field.starts_with("0") { prefix.push("0") }
+                else if base == 16 || base == 2 { prefix.push("0"); prefix.push_scalar(spec.to_u32()) }
+            }
+        } else if spec == 'c' {
+            if value is .Int(code) && code >= 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) {
+                field.push_scalar(code.to_u32())
+            } else if value is .String(j) && vm.heap.cells[j].text.char_count() == 1 { field = vm.heap.cells[j].text.clone() }
+            else { return problem(mut vm, "ArgumentError", "invalid character") }
+        } else { return problem(mut vm, "ArgumentError", "unsupported or incomplete format directive") }
+        let size = prefix.len()+field.char_count()
+        let pad = if width > size { width-size } else { 0 }
+        if !left && !zero { out.push(std.text.repeat(" ", pad)) }
+        out.push(prefix)
+        if !left && zero { out.push(std.text.repeat("0", pad)) }
+        out.push(field)
+        if left { out.push(std.text.repeat(" ", pad)) }
+    }
+    string_like(mut vm.heap, id, out)
+}

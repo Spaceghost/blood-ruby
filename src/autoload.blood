@@ -1,0 +1,87 @@
+namespace blood_ruby
+
+// A placeholder in the constant table makes autoloads visible to defined?,
+// Module#constants and const_defined? without executing the feature.
+priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Value {
+    let query = name == "autoload?"
+    if args.is_empty() || args.len() > 2 || (!query && args.len() != 2) {
+        return wrong_count(mut vm, args.len(), if query { 1 } else { 2 })
+    }
+    let text = method_text(vm, args[0])
+    if text.is_empty() || !is_const(text) || text.contains("::") {
+        return problem(mut vm, "NameError", "wrong constant name $text")
+    }
+    if query {
+        let chain: Vec<u64> = if args.len() == 1 || truth(args[1]) { ancestors(vm, owner) } else { [owner] }
+        for k in chain {
+            let key = qualified(vm, k, text)
+            if vm.features.autoloads.lookup(key) is .Some(path) { return string_value(mut vm.heap, path) }
+            if vm.constants.contains(key) { return .Nil }
+        }
+        return .Nil
+    }
+    let .String(id) = args[1] else { return problem(mut vm, "TypeError", "expected a file name") }
+    let path = vm.heap.cells[id].text.clone()
+    if path.is_empty() { return problem(mut vm, "ArgumentError", "empty file name") }
+    let key = qualified(vm, owner, text)
+    if !vm.constants.contains(key) || vm.features.autoloads.contains(key) {
+        vm.features.autoloads.insert(key.clone(), path)
+        vm.constants.insert(key, .Nil)
+    }
+    .Nil
+}
+
+priv fn resolve_autoload(mut vm: Vm, key: str, value: Value) -> Value needs { RubyRuntime } {
+    if value != .Nil || vm.features.autoloads.is_empty() { return value }
+    let .Some(path) = vm.features.autoloads.remove(key) else { return value }
+    // Remove the placeholder before loading. A circular reference must not
+    // re-enter the feature or silently return a nil value for a missing name.
+    let _ = vm.constants.remove(key)
+    let _ = load_feature(mut vm, path, false, false)
+    if vm.signal.kind != .Normal {
+        if !vm.constants.contains(key) {
+            vm.features.autoloads.insert(key.clone(), path)
+            vm.constants.insert(key.clone(), .Nil)
+        }
+        return .Nil
+    }
+    if vm.constants.lookup(key) is .Some(loaded) { return loaded }
+    problem(mut vm, "NameError", "uninitialized constant $key")
+}
+
+test "autoload defers execution, retries exceptions, and loads a constant once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.write_text("greeting.rb", r##"
+            $hits += 1
+            raise 'retry' if $hits == 1
+            module Box
+              class Greeting
+                def self.value; 'ok'; end
+              end
+            end
+        "##)?
+        std.sys.write_text("cycle.rb", "Cycle")?
+        let code = r##"
+            $hits = 0
+            module Box
+              autoload :Greeting, 'greeting'
+            end
+            p [defined?(Box::Greeting), Box.autoload?(:Greeting), Box.const_defined?(:Greeting), $hits]
+            begin
+              Box::Greeting
+            rescue RuntimeError
+              p Box.autoload?(:Greeting)
+            end
+            p [Box.const_get(:Greeting).value, Box::Greeting.value, Box.autoload?(:Greeting), $hits]
+            autoload :Cycle, 'cycle'
+            begin
+              Cycle
+            rescue NameError
+              p :cycle
+            end
+        "##
+        let run = drive(["-I.", "-e", code], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "[\"constant\", \"greeting\", true, 0]\n\"greeting\"\n[\"ok\", \"ok\", nil, 2]\n:cycle\n"
+    }
+}

@@ -2,9 +2,15 @@
 
 require "active_support/inflector"
 require "blood_ruby/inflector"
+require "blood_ruby/inflector_methods" if RUBY_ENGINE == "blood-ruby"
 
 module BloodRuby
   module Inflector::XMLMethods
+    def html_escape_once(s)
+      result = BloodRuby::Inflector.html_escape_once(s)
+      result ? result.html_safe : super
+    end
+
     def json_escape(s)
       result = BloodRuby::Inflector.json_escape(s)
       return super unless result
@@ -15,20 +21,83 @@ module BloodRuby
   # Install during application initialization. Removing a method from the
   # prepended module restores the original owner without a forwarding call.
   module ActiveSupport
-    METHODS = %i[underscore camelize humanize titleize parameterize
-                 blank? squish squish! strip_heredoc truncate_words truncate_bytes xml_name_escape json_escape].freeze
+    METHODS = %i[pluralize singularize dasherize underscore camelize humanize titleize parameterize
+                 blank? squish squish! strip_heredoc truncate truncate_words truncate_bytes remove remove!
+                 xml_name_escape json_escape html_escape_once].freeze
     # Very short calls can cost more over FFI than Ruby's own matchers.
     # Keep them available for explicit selection and backend comparisons.
     DEFAULTS = case RUBY_ENGINE
                when "ruby" then METHODS
-               when "truffleruby" then %i[underscore humanize titleize squish squish! strip_heredoc truncate_bytes].freeze
-               else (METHODS - %i[blank? xml_name_escape json_escape]).freeze
+               when "blood-ruby"
+                 (METHODS - %i[xml_name_escape json_escape html_escape_once]).freeze
+               when "truffleruby"
+                 %i[pluralize singularize underscore camelize titleize
+                    squish squish! strip_heredoc truncate_bytes].freeze
+               else
+                 %i[pluralize singularize underscore camelize humanize titleize parameterize
+                    squish squish! strip_heredoc truncate_words truncate_bytes].freeze
                end
     module FastMethods; end
     module FastStrings; end
     module FastXML; end
 
+    # The order, regexp source and options, and exact replacement bytes
+    # of the default English rules agree across Rails 7.2, 8.0 and 8.1.
+    # Take a deep snapshot only at installation. Check the live rules on
+    # every call, including in-place edits to a replacement string.
+    module English
+      PLURALS = "e38d07b4004f440d0188383227928d7f9de6027492e5c2d804ae5af26f11e8af"
+      SINGULARS = "b0d4811c0ae799c7cea16a6c940945a575e97bf83d14f6f89719a7ee2eef47ee"
+
+      def self.snapshot(rules, fingerprint)
+        return unless rules.instance_of?(Array)
+        pairs = rules.map do |pair|
+          return unless pair.instance_of?(Array) && pair.size == 2
+          pattern, replacement = pair
+          return unless pattern.instance_of?(Regexp) && replacement.instance_of?(String)
+          return unless pattern.source.ascii_only? && replacement.ascii_only? &&
+            !pattern.source.match?(/[\0\1]/) && !replacement.match?(/[\0\1]/)
+          [pattern, replacement.frozen? ? replacement : replacement.dup.freeze].freeze
+        end.freeze
+        bytes = pairs.map { |p, s| [p.source, p.options, s].join("\0") }.join("\1")
+        pairs if Digest::SHA256.hexdigest(bytes) == fingerprint
+      end
+
+      def self.prepare
+        require "digest/sha2"
+        rules = ::ActiveSupport::Inflector.inflections
+        @plurals = snapshot(rules.plurals, PLURALS)
+        @singulars = snapshot(rules.singulars, SINGULARS)
+      end
+
+      def self.apply(word, plural)
+        return unless String === word && word.instance_of?(String) && word.ascii_only?
+        rules = ::ActiveSupport::Inflector.inflections
+        live = plural ? rules.plurals : rules.singulars
+        saved = plural ? @plurals : @singulars
+        return unless saved && Inflector.same_rules?(live, saved)
+        # Uncountables are independent of the rule arrays. Consult Rails'
+        # actual set so additions and removals both take effect immediately.
+        return if word.empty? || rules.uncountables.uncountable?(word)
+        Inflector.inflect_number(word, plural, false)
+      end
+    end
+
     module Naming
+      def dasherize(underscored_word)
+        BloodRuby::Inflector.dasherize(underscored_word) || super
+      end
+
+      def pluralize(word, locale = :en)
+        return super unless :en.equal?(locale)
+        English.apply(word, true) || super
+      end
+
+      def singularize(word, locale = :en)
+        return super unless :en.equal?(locale)
+        English.apply(word, false) || super
+      end
+
       def underscore(camel_cased_word)
         if BloodRuby::ActiveSupport.default_acronyms?
           result = BloodRuby::Inflector.underscore(camel_cased_word)
@@ -80,11 +149,14 @@ module BloodRuby
         methods.each do |name|
           raise ArgumentError, "unsupported method #{name.inspect}" unless METHODS.include?(name)
         end
+        English.prepare if methods.intersect?([:pluralize, :singularize])
         require "active_support/core_ext/object/blank" if methods.intersect?([:blank?, :xml_name_escape])
-        require "active_support/core_ext/string/filters" if methods.intersect?([:squish, :squish!, :truncate_words, :truncate_bytes])
+        require "active_support/core_ext/string/filters" if methods.intersect?(
+          [:squish, :squish!, :truncate, :truncate_words, :truncate_bytes, :remove, :remove!]
+        )
         require "active_support/core_ext/string/strip" if methods.include?(:strip_heredoc)
         require "active_support/core_ext/erb/util" if methods.include?(:xml_name_escape)
-        require "active_support/core_ext/string/output_safety" if methods.include?(:json_escape)
+        require "active_support/core_ext/string/output_safety" if methods.intersect?([:json_escape, :html_escape_once])
         select_methods(::ActiveSupport::Inflector.singleton_class, FastMethods, Naming, methods)
         select_methods(String, FastStrings, Inflector::StringMethods, methods)
         select_methods(defined?(::ERB::Util) && ::ERB::Util.singleton_class, FastXML, Inflector::XMLMethods, methods)

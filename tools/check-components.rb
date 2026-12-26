@@ -5,6 +5,19 @@
 require "blood_ruby/inflector"
 f = BloodRuby::Inflector
 checks = [
+  [f.dasherize("a_b_c"), "a-b-c"],
+  [f.remove("aaa:1.1.1", ".1"), "aaa:1"],
+  [f.remove("test", ""), nil],
+  [f.remove("abc", :a), nil],
+  [f.truncate("🎆étude", 5), "🎆é..."],
+  [f.truncate("漢字語", 3), "漢字語"],
+  [f.truncate_bytes("é tool box", 8), "é to…"],
+  [f.html_escape_once("<ruby> &amp; &#x26; &x2;"), "&lt;ruby&gt; &amp; &#x26; &amp;x2;"],
+  [f.inflect_number("Album::Person", true, true), "Album::People"],
+  [f.inflect_number("issue_queries", false, true), "issue_query"],
+  [f.inflect_number("fish", true, true), "fish"],
+  [f.inflect_number("fish", true, false), "fishes"],
+  [f.inflect_number("Édition", true, true), nil],
   [f.underscore("API::ProjectID"), "api/project_id"],
   [f.camelize("issue/custom_field", true), "Issue::CustomField"],
   [f.camelize("issue/custom_field", false), "issue::CustomField"],

@@ -58,7 +58,11 @@ priv fn gen_defined(mut b: Builder, mut prog: Program, nodes: Vec<Node>, start: 
 
 priv fn defined_constant(vm: Vm, f: Frame, name: str) -> Option<Value> {
     if name == "" { return .None }
-    if name.starts_with("::") { return vm.constants.lookup(name[2..]) }
+    if name.starts_with("::") {
+        if vm.private_constants.contains(name[2..]) { return .None }
+        return vm.constants.lookup(name[2..])
+    }
+    if name.contains("::") && vm.private_constants.contains(name) { return .None }
     let k = class_scope(vm, f.owner)
     if k != 0 {
         if vm.constants.lookup(qualified(vm, k, name)) is .Some(value) { return .Some(value) }

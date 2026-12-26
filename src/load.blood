@@ -12,6 +12,7 @@ priv struct Features {
     load_path: u64 = 0
     loaded: u64 = 0
     loading: Map<str, bool> = Map.new()
+    autoloads: Map<str, str> = Map.new()
     catalog: GemCatalog = GemCatalog {}
     gems: Vec<str> = []
 }
@@ -111,8 +112,22 @@ priv fn compile_file(mut program: Program, file: str, source: str) -> u64 fails 
     fun
 }
 
-priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Value needs { RubyRuntime } {
     if feature.contains("\0") { return problem(mut vm, "ArgumentError", "path name contains null byte") }
+    if !reload && !relative && (feature is "stringio" | "stringio.rb") { return require_stringio(mut vm) }
+    if !reload && !relative && (feature is "rbconfig" | "rbconfig.rb") { return .False }
+    if !reload && !relative && (feature is "digest" | "digest.rb" | "digest/sha2" | "digest/sha2.rb") {
+        return require_sha2(mut vm)
+    }
+    if !reload && !relative && (feature == "set" || feature == "set.rb") {
+        ensure_set(mut vm)
+        return .False
+    }
+    if !reload && !relative && (feature == "thread" || feature == "thread.rb") {
+        ensure_threads(mut vm)
+        return .False
+    }
+    if !reload && !relative && (feature == "fiber" || feature == "fiber.rb") { return .False }
     if !reload && !relative && (feature == "blood_ruby/inflector" || feature == "blood_ruby/inflector.rb") {
         return require_inflector(mut vm)
     }
@@ -153,7 +168,7 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     .True
 }
 test "require shares globals, preserves source paths and loads only once" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("src/more")?
         std.sys.write_text("src/demo.rb", r##"
             $loads = ($loads || 0) + 1
@@ -184,7 +199,7 @@ test "require shares globals, preserves source paths and loads only once" {
 }
 
 test "nested require, cycles, errors and retry" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
         std.sys.write_text("a.rb", r##"p require_relative 'b'"##)?
         std.sys.write_text("b.rb", r##"p require_relative 'a'"##)?
         std.sys.write_text("retry.rb", r##"raise 'retry' unless $ok"##)?
@@ -208,7 +223,7 @@ test "nested require, cycles, errors and retry" {
 }
 
 test "pure Ruby gem search prefers newer versions and explicit load paths" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("home/gems/demo-0.9.0/lib")?
         std.sys.Fs.make_dir_all("home/gems/demo-0.10.0/lib")?
         std.sys.write_text("home/gems/demo-0.9.0/lib/demo.rb", "def demo; 9; end")?
@@ -222,10 +237,44 @@ test "pure Ruby gem search prefers newer versions and explicit load paths" {
     }
 }
 test "the loaded file remains the diagnostic source for its methods" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
         std.sys.write_text("error.rb", "def crash\n  raise 'bad'\nend\n")?
         let run = drive(["-I.", "-rerror", "-e", "crash"], SearchPaths {})
         assert run.err.contains("error.rb:2: bad (RuntimeError)")
         assert run.status == 1
     }
+}
+
+// Compile embedded Ruby only on first use. Its methods are normal Ruby
+// frames and can yield, unwind and be overridden by later definitions.
+priv fn eval_library(mut vm: Vm, file: str, source: str) needs { RubyRuntime } {
+    let fn_id = compile_file(mut vm.code, file, source) catch {
+        Syntax { line, col, msg } => {
+            let _ = problem(mut vm, "SyntaxError", "$file:$line:$col: $msg")
+            return
+        }
+    }
+    let frame = Frame { fun: fn_id, receiver: vm.frames[0].receiver }
+    let _ = call_frame(mut vm, frame, [])
+}
+// Report only values the interpreter actually provides. There is no
+// CRuby C ABI, ruby.h directory or shared libruby in a Blood installation.
+priv fn init_rbconfig(mut vm: Vm) {
+    let _ = create_class(mut vm, "RbConfig", 0, true)
+    let platform = platform_name()
+    let dash = platform.find("-") ?? platform.len()
+    let ruby = "blood-ruby"
+    let exe = if std.os.target() is .Windows { ".exe" } else { "" }
+    let options: Vec<(str, str)> = [
+        ("ruby_version", RUBY_TARGET.clone()), ("arch", platform.clone()), ("host", platform.clone()),
+        ("host_cpu", platform[..dash].clone()), ("host_os", platform[dash+1..].clone()),
+        ("ruby_install_name", ruby.clone()), ("RUBY_INSTALL_NAME", ruby), ("EXEEXT", exe),
+    ]
+    let config = alloc(mut vm.heap, Cell {})
+    for pair in options {
+        let key = string_value(mut vm.heap, pair.0.clone())
+        let value = string_value(mut vm.heap, pair.1.clone())
+        dict_put(mut vm.heap, config, key, value)
+    }
+    vm.constants.insert("RbConfig::CONFIG", .Hash(config))
 }

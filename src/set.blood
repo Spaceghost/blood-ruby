@@ -1,0 +1,175 @@
+namespace blood_ruby
+
+// Use the VM dictionary for ordered membership, including Ruby string keys.
+priv fn ensure_set(mut vm: Vm) needs { RubyRuntime } {
+    if vm.set_loaded { return }
+    vm.set_loaded = true
+    eval_library(mut vm, "<internal:set>", r##"
+class Set
+  include Enumerable
+
+  def self.[](*items)
+    new(items)
+  end
+
+  def initialize(items = nil)
+    @members = {}
+    return unless items
+    if block_given?
+      items.each { |item| add(yield(item)) }
+    else
+      merge(items)
+    end
+  end
+
+  def to_a
+    @members.keys
+  end
+
+  def to_set(klass = Set, *args, &block)
+    return self if self.class == klass && args.empty? && !block
+    klass.new(self, *args, &block)
+  end
+
+  def dup
+    self.class.new(self)
+  end
+
+  def each
+    return enum_for(:each) unless block_given?
+    @members.each_key { |key| yield key }
+    self
+  end
+
+  def size
+    @members.size
+  end
+  alias length size
+
+  def empty?
+    @members.empty?
+  end
+
+  def include?(item)
+    @members.key?(item)
+  end
+  alias member? include?
+  alias_method :===, :include?
+
+  def add(item)
+    raise FrozenError, "can't modify frozen Set" if frozen?
+    @members[item] = true
+    self
+  end
+  alias_method :<<, :add
+
+  def add?(item)
+    return nil if include?(item)
+    add(item)
+  end
+
+  def delete(item)
+    raise FrozenError, "can't modify frozen Set" if frozen?
+    @members.delete(item)
+    self
+  end
+
+  def delete?(item)
+    return nil unless include?(item)
+    delete(item)
+  end
+
+  def clear
+    raise FrozenError, "can't modify frozen Set" if frozen?
+    @members.clear
+    self
+  end
+
+  def merge(*others)
+    others.each do |items|
+      raise ArgumentError, "value must be enumerable" unless items.respond_to?(:each)
+      items.each { |item| add(item) }
+    end
+    self
+  end
+
+  def replace(items)
+    return self if equal?(items)
+    clear
+    merge(items)
+  end
+
+  def subtract(items)
+    items.to_a.each { |item| delete(item) }
+    self
+  end
+
+  def union(items)
+    dup.merge(items)
+  end
+  alias_method :|, :union
+  alias_method :+, :union
+
+  def difference(items)
+    dup.subtract(items)
+  end
+  alias_method :-, :difference
+
+  def intersection(items)
+    out = self.class.new
+    items.each { |item| out.add(item) if include?(item) }
+    out
+  end
+  alias_method :&, :intersection
+
+  def intersect?(items)
+    items.any? { |item| include?(item) }
+  end
+
+  def disjoint?(items)
+    !intersect?(items)
+  end
+
+  def subset?(other)
+    raise ArgumentError, "value must be a set" unless other.is_a?(Set)
+    size <= other.size && @members.keys.all? { |item| other.include?(item) }
+  end
+  alias_method :<=, :subset?
+
+  def proper_subset?(other)
+    size < other.size && subset?(other)
+  end
+  alias_method :<, :proper_subset?
+
+  def superset?(other)
+    other.subset?(self)
+  end
+  alias_method :>=, :superset?
+
+  def proper_superset?(other)
+    other.proper_subset?(self)
+  end
+  alias_method :>, :proper_superset?
+
+  def ==(other)
+    equal?(other) || (other.is_a?(Set) && size == other.size && subset?(other))
+  end
+  alias eql? ==
+
+  def join(separator = "")
+    to_a.join(separator)
+  end
+
+  def inspect
+    "#{self.class.name}#{to_a.inspect}"
+  end
+  alias to_s inspect
+end
+
+module Enumerable
+  def to_set(klass = Set, *args, &block)
+    klass.new(self, *args, &block)
+  end
+end
+    "##)
+}

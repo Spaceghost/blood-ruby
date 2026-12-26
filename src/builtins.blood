@@ -2,9 +2,13 @@ namespace blood_ruby
 
 priv fn arg_at(args: [Value], i: u64) -> Value { if i < args.len() { args[i] } else { .Nil } }
 
-priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let stream = if class_of(vm, recv) == vm.io_class { recv }
                  else { vm.globals.lookup(if name == "warn" { vm.stderr_id } else { vm.stdout_id }) ?? Value.Nil }
+    if stream != .Nil && class_of(vm, stream) != vm.io_class {
+        let path: Vec<u64> = []
+        return stream_output(mut vm, stream, name, args, mut path)
+    }
     let err = if stream is .Object(i) && vm.heap.cells[i].klass == vm.io_class { vm.heap.cells[i].flag } else { name == "warn" }
     let written: u64 = 0
     let path: Vec<u64> = []
@@ -26,8 +30,52 @@ priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value n
     array_value(mut vm.heap, args.to_vec())
 }
 
-priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let first = arg_at(args, 0)
+    // Objects rooted directly at BasicObject don't inherit Kernel.
+    if recv is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0) &&
+       !(name is "__send__" | "__id__" | "==" | "!=" | "equal?" | "!" | "instance_eval" | "instance_exec" | "initialize") {
+        return no_method(mut vm, recv, name)
+    }
+    if recv is .Class(k) && (name == "__clock" || name == "__wait") && vm.classes[k].name == "Thread" {
+        return thread_clock(mut vm, name, first)
+    }
+    if recv is .Object(id) && (vm.heap.cells[id].klass == vm.method_class || vm.heap.cells[id].klass == vm.unbound_class) {
+        if method_operation(mut vm, id, name, args, block) is .Some(out) { return out }
+    }
+    if recv is .Object(id) && vm.heap.cells[id].klass == vm.dir_class && directory_name(name) {
+        return directory_method(mut vm, id, name, args, block)
+    }
+    if recv is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) {
+        return stream_method(mut vm, id, name, args, block)
+    }
+    if recv is .Object(id) && vm.heap.cells[id].klass == vm.stat_class {
+        if stat_method(mut vm, id, name, args) is .Some(v) { return v }
+    }
+    if name == "to_set" && !vm.set_loaded {
+        ensure_set(mut vm)
+        if vm.signal.kind != .Normal { return .Nil }
+        let sym = symbol_id(mut vm, "to_set")
+        if find_method(vm, recv, sym) is .Some(m) { return invoke_method(mut vm, m, recv, args, block) }
+    }
+    if name == "sleep" && !vm.threads {
+        ensure_threads(mut vm)
+        if vm.signal.kind != .Normal { return .Nil }
+        let sym = symbol_id(mut vm, "sleep")
+        if find_method(vm, recv, sym) is .Some(m) { return invoke_method(mut vm, m, recv, args, block) }
+    }
+    if recv is .Class(k) && k == vm.fiber_class {
+        if fiber_class_method(mut vm, name, args, block) is .Some(value) { return value }
+    }
+    if recv is .Object(id) && vm.heap.cells[id].klass == vm.fiber_class {
+        if fiber_method(mut vm, id, name, args) is .Some(value) { return value }
+    }
+    if name == "autoload" || name == "autoload?" {
+        return autoload_method(mut vm, if recv is .Class(k) { k } else { 0 }, name, args)
+    }
+    if (name == "include" || name == "prepend") && recv is .Object(id) && vm.heap.cells[id].klass == 0 && vm.heap.cells[id].flag {
+        return mix_modules(mut vm, .Class(0), name, args)
+    }
     if name == "extend" { return mix_modules(mut vm, recv, name, args) }
     if name == "gem" { return activate_gem(mut vm, args) }
     if name == "require" || name == "require_relative" || name == "load" {
@@ -35,6 +83,27 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         let .String(i) = first else { return problem(mut vm, "TypeError", "expected a file name") }
         let feature = vm.heap.cells[i].text.clone()
         return load_feature(mut vm, feature, name == "require_relative", name == "load")
+    }
+    if name == "__method__" || name == "__callee__" {
+        let f = vm.frames[vm.frames.len()-1]
+        let fun = f.fun
+        let called = if name == "__callee__" && f.callee != 0 { f.callee } else { f.called }
+        let link = f.outer
+        while vm.code.functions[fun].is_block && link is .Env(env) && !f.lambda {
+            fun = vm.heap.cells[env].home
+            called = vm.code.functions[fun].name
+            link = vm.heap.cells[env].extra
+        }
+        if fun == vm.code.entry || vm.code.functions[fun].is_class || called == 0 { return .Nil }
+        return .Symbol(called)
+    }
+    if name == "caller" || name == "caller_locations" { return caller_trace(mut vm, args, name == "caller_locations") }
+    if name is "==" | "!=" | "===" | "<=>" | "<" | "<=" | ">" | ">=" | "=~" | "!~" | "+" | "-" |
+               "*" | "/" | "%" | "**" | "<<" | ">>" | "&" | "|" | "^" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let op = binary_op(name, Node { k: .Nil, line: 0 }) ?? Op.Eq
+        if op is .Match | .NotMatch { return regexp_op(mut vm, op, recv, first) }
+        return operator_value(mut vm, op, recv, first)
     }
     if name == "__dir__" {
         let path = source_directory(vm)
@@ -69,6 +138,11 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         if name == "options" { return .Int(vm.heap.cells[id].home.to_i64()) }
     }
     match name {
+        "sprintf" | "printf" | "format" => { return format_output(mut vm, recv, name, args) },
+        "open" if !(recv is .Class(_)) => {
+            let file = vm.file_class
+            return stream_constructor(mut vm, file, args, block)
+        },
         "p" | "puts" | "print" | "warn" => { return print_args(mut vm, recv, name, args) },
         "write" if class_of(vm, recv) == vm.io_class => { return print_args(mut vm, recv, name, args) },
         "reopen" if class_of(vm, recv) == vm.io_class => {
@@ -103,14 +177,16 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
             vm.at_exit.push(block)
             return block
         },
-        "exit" => {
-            let code = if first == .False { Value.Int(1) } else { first }
-            vm.signal = Signal { kind: .Exit, value: code }
-            return .Nil
-        },
+        "exit" | "exit!" | "abort" => { return request_exit(mut vm, name, args) },
+        "fork" | "system" => { return problem(mut vm, "NotImplementedError", "$name is unavailable in this runtime") },
         "raise" | "fail" => {
             if args.len() == 0 && vm.exception != .Nil { return raise_value(mut vm, vm.exception) }
             if first is .Object(_) { return raise_value(mut vm, first) }
+            if first is .Class(k) && inherits(vm, k, vm.system_exit_class) {
+                let ex = system_exit(mut vm, k, args[1..])
+                if vm.signal.kind != .Normal { return .Nil }
+                return raise_value(mut vm, ex)
+            }
             let cls = if first is .Class(i) { vm.classes[i].name.clone() } else { "RuntimeError" }
             let msg = if first is .Class(_) { arg_at(args, 1) } else { first }
             let text = if msg == .Nil { cls.clone() } else { show_value(vm, msg, false) }
@@ -130,7 +206,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         },
         "throw" => {
             let i = vm.catches.len()
-            while i > 0 {
+            while i > vm.fiber_catches {
                 i -= 1
                 if vm.catches[i] == first {
                     vm.signal = Signal { kind: .Throw, target: i, value: arg_at(args, 1), line: vm.line }
@@ -152,9 +228,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
             let sym = vm.heap.cells[id].meta
             return send(mut vm, obj, sym, args, block)
         },
-        "[]" if recv is .Class(_) => (),
+        "[]" | "[]=" if recv is .Class(_) => (),
         "[]" if recv is .Hash(_) => { return hash_read(mut vm, cell_id(recv), first) },
         "[]" => { return index_read(mut vm, recv, first, arg_at(args, 1)) },
+        "[]=" if recv is .String(_) => { return splice_string(mut vm, cell_id(recv), name, args) },
         "[]=" => { return index_write(mut vm, recv, first, arg_at(args, 1)) },
         _ => (),
     }

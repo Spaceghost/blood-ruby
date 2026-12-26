@@ -78,13 +78,13 @@ priv fn enumerable_name(name: str) -> bool {
     }
 }
 
-priv fn reduce_pair(mut vm: Vm, sym: u64, a: Value, b: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn reduce_pair(mut vm: Vm, sym: u64, a: Value, b: Value) -> Value needs { RubyRuntime } {
     let name = vm.code.names[sym].clone()
     let n = Node { k: .Binary, line: vm.line }
     let op = binary_op(name, n) catch {
         Syntax { .. } => { return send(mut vm, a, sym, [b], .Nil) },
     }
-    binary(mut vm, op, a, b)
+    operator_value(mut vm, op, a, b)
 }
 
 priv fn sorted(mut vm: Vm, items: Vec<Value>, keys: Vec<Value>) -> Value {
@@ -102,7 +102,7 @@ priv fn sorted(mut vm: Vm, items: Vec<Value>, keys: Vec<Value>) -> Value {
     array_value(mut vm.heap, out)
 }
 
-priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let .Some(it) = iteration(vm, recv, name, args) else { return no_method(mut vm, recv, name) }
     if it.step == 0 { return problem(mut vm, "ArgumentError", "step can't be 0") }
     let first = arg_at(args, 0)
@@ -235,7 +235,7 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
         } else if count_arg && (name == "count" || name == "find_index") {
             result = boolean(value_equal(vm.heap, first, item, 0))
         } else if count_arg && (name == "any?" || name == "all?" || name == "none?" || name == "one?") {
-            result = boolean(case_equal(vm, first, item))
+            result = operator_value(mut vm, .CaseEq, first, item)
         }
         if vm.signal.kind != .Normal { return .Nil }
         let yes = truth(result)

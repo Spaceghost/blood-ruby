@@ -1,6 +1,7 @@
 namespace blood_ruby
 
-priv const VERSION: str = "blood-ruby 0.3.0 (Blood Ruby interpreter)"
+priv const ENGINE_VERSION: str = "0.4.0"
+priv const VERSION: str = "blood-ruby 0.4.0 (Blood Ruby interpreter)"
 priv const USAGE: str = """
     Usage: blood-ruby [options] [file.rb | -] [arguments]
       -e CODE       evaluate Ruby code (repeatable)
@@ -34,7 +35,7 @@ priv fn disassemble(p: Program) -> str {
     s
 }
 
-priv fn run_source(source: str, file: str, args: Vec<str>, check: bool, dump: bool, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Clock } {
+priv fn run_source(source: str, file: str, args: Vec<str>, check: bool, dump: bool, paths: SearchPaths) -> Output needs { RubyRuntime } {
     let prog = compile(source, file) catch {
         Syntax { line, col, msg } => {
             return Output { out: "", err: "$file:$line:$col: $msg (SyntaxError)\n", status: 1 }
@@ -50,7 +51,7 @@ priv fn cli_error(msg: str) -> Output {
     Output { out: "", err: "blood-ruby: $msg\n", status: 1 }
 }
 
-priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.Stdio, RubyRuntime } {
     let paths = SearchPaths {}
     let source = ""
     let file = "-"
@@ -131,7 +132,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     if std.os.target() is .Wasm {
         return playground()
     } else {
-        let result = native_drive(std.os.args(), environment_paths())
+        let result = provide { std.os.Libc, PosixFiles, HostFiles.Live } { native_drive(std.os.args(), environment_paths()) }
         return write_result(result)
     }
 }
@@ -148,7 +149,7 @@ priv fn playground() -> u8 needs { std.sys.Stdio } {
     let marker = "#!blood-ruby --dump\n"
     let dump = source.starts_with(marker)
     let code = if dump { source[marker.len()..].clone() } else { source }
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory } {
         let result = run_source(code, "(playground)", args, false, dump, SearchPaths {})
         write_result(result)
     }
@@ -165,7 +166,7 @@ priv fn write_result(result: Output) -> u8 needs { std.sys.Stdio } {
 }
 
 test "CLI handles repeated eval, ARGV and syntax-only mode" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
         let run = drive(["-e", "x = 2", "-e", "puts x, ARGV[0]", "--", "hi"], SearchPaths {})
         assert run.err == ""
         assert run.out == "2\nhi\n"

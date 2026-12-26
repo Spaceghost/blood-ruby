@@ -10,12 +10,14 @@ priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     }
     let id = cell_id(v)
     if id == NO_SLOT { return v }
+    if v is .Object(_) && vm.heap.cells[id].klass == vm.fiber_class { return problem(mut vm, "FiberError", "uninitialized fiber") }
     let clone = vm.heap.cells[id].clone()
     if !keep_frozen {
         clone.frozen = false
         clone.singleton = NO_SLOT
     }
     let i = alloc(mut vm.heap, clone)
+    if vm.heap.saved_methods.lookup(id) is .Some(m) { vm.heap.saved_methods.insert(i, m) }
     match v {
         .Array(_) => .Array(i), .Hash(_) => .Hash(i), .String(_) => .String(i),
         .Range(_) => .Range(i), .Object(_) => .Object(i), .Proc(_) => .Proc(i),
@@ -24,17 +26,49 @@ priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
 }
 
 priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
-    if vm.code.symbols.lookup(name) is .Some(id) && find_method(vm, obj, id).is_some() { return true }
+    if vm.code.symbols.lookup(name) is .Some(id) {
+        if find_method(vm, obj, id).is_some() { return true }
+        if native_hidden(vm, obj, id) { return false }
+    }
+    if obj is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) { return true }
+    if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }
+    if obj is .Class(k) && (k == vm.file_class || vm.classes[k].name == "FileTest") && file_test(name) { return true }
+    if (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && (name is "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") { return true }
+    if obj == .Class(vm.file_class) && (name is "fnmatch" | "fnmatch?" | "join" | "basename" | "dirname" | "expand_path" | "realpath" | "realdirpath" |
+        "unlink" | "delete" | "rename" | "stat" | "lstat" | "ftype" |
+        "extname" | "split" | "path" | "symlink" | "readlink" | "link" | "absolute_path" | "absolute_path?" | "umask" | "chmod") { return true }
+    if obj is .Object(id) && vm.heap.cells[id].klass == vm.dir_class && directory_name(name) { return true }
+    if obj == .Class(vm.dir_class) && (name is "glob" | "[]" | "empty?" | "chdir" | "open" | "pwd" | "getwd" | "mkdir" | "rmdir" | "entries" | "each_child" |
+        "foreach" | "children" | "home" | "delete" | "unlink" | "exist?") { return true }
+    if obj is .Class(k) && vm.classes[k].name == "Warning" && (name == "[]" || name == "[]=") { return true }
+    if obj == .Class(vm.fiber_class) {
+        match name {
+            "yield" | "current" | "blocking?" | "scheduler" | "current_scheduler" | "[]" | "[]=" => { return true },
+            _ => {},
+        }
+    }
+    if obj is .Object(id) && vm.heap.cells[id].klass == vm.fiber_class {
+        match name {
+            "resume" | "alive?" | "blocking?" | "storage" | "storage=" | "raise" | "kill" => { return true },
+            _ => {},
+        }
+    }
     match name {
-        "to_s" | "class" | "inspect" | "nil?" | "object_id" | "dup" | "respond_to?" | "freeze" |
+        "to_s" | "class" | "inspect" | "nil?" | "hash" | "object_id" | "dup" | "respond_to?" | "freeze" |
         "instance_variable_get" | "instance_variable_set" | "instance_variable_defined?" | "instance_variables" |
         "require" | "eval" | "binding" | "puts" | "print" | "p" | "tap" | "then" | "extend" | "send" | "is_a?" | "kind_of?" | "equal?" | "frozen?" => true,
-        "new" | "name" | "superclass" | "ancestors" | "included_modules" | "include" => obj is .Class(_),
+        "new" | "name" | "superclass" | "ancestors" | "included_modules" | "include" | "method_defined?" | "public_method_defined?" |
+        "private_method_defined?" | "protected_method_defined?" | "instance_methods" | "public_instance_methods" |
+        "private_instance_methods" | "protected_instance_methods" => obj is .Class(_),
+        "nesting" => obj == .Class(14),
         "call" | "arity" | "lambda?" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
-        "encoding" | "valid_encoding?" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
+        "encoding" | "valid_encoding?" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "grapheme_clusters" | "each_grapheme_cluster" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
+        "unpack" | "unpack1" | "dump" => obj is .String(_),
+        "pack" => obj is .Array(_),
+        "compare_by_identity" | "compare_by_identity?" | "rehash" => obj is .Hash(_),
         "each" | "map" | "select" | "inject" | "reduce" => obj is .Array(_) | .Hash(_) | .Range(_),
         "push" | "pop" | "join" | "to_ary" => obj is .Array(_),
         "times" | "even?" | "odd?" => obj is .Int(_),
@@ -91,7 +125,7 @@ priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value {
     problem(mut vm, "TypeError", "cannot convert value to $name")
 }
 
-priv fn dig(mut vm: Vm, recv: Value, args: [Value]) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn dig(mut vm: Vm, recv: Value, args: [Value]) -> Value needs { RubyRuntime } {
     let item = recv
     for arg in args {
         if item is .Hash(id) {
@@ -106,7 +140,7 @@ priv fn dig(mut vm: Vm, recv: Value, args: [Value]) -> Value needs { std.sys.Fs,
     item
 }
 
-priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Option<Value> needs { std.sys.Fs, std.sys.Clock } {
+priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Option<Value> needs { RubyRuntime } {
     let first = arg_at(args, 0)
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.binding_class {
         if name == "eval" { return .Some(eval_in(mut vm, id, first)) }
@@ -135,12 +169,34 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         "eql?" => .Some(boolean((numeric(recv) && numeric(first) && class_of(vm, recv) == class_of(vm, first) && value_equal(vm.heap, recv, first, 0)) ||
             (!numeric(recv) && value_equal(vm.heap, recv, first, 0)))),
         "object_id" | "__id__" => .Some(.Int(object_id(recv))),
+        "hash" => .Some(.Int(key_hash(vm.heap, recv).to_i64())),
+        "status" | "success?" if recv is .Object(_) && inherits(vm, class_of(vm, recv), vm.system_exit_class) => {
+            let status = vm.heap.cells[cell_id(recv)].extra
+            .Some(if name == "status" { status } else { boolean(status == .Int(0)) })
+        },
+        "public_methods" | "private_methods" | "protected_methods" | "methods" | "singleton_methods" => {
+            if args.len() > 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }
+            let k = if recv is .Class(_) { singleton_owner(mut vm, recv) } else { dispatch_class(vm, recv) }
+            if name == "singleton_methods" || (name == "methods" && !args.is_empty() && !truth(first)) {
+                if k == class_of(vm, recv) { return .Some(array_value(mut vm.heap, [])) }
+                return .Some(instance_query(mut vm, k, "instance_methods", [.False]))
+            }
+            let query = if name == "methods" { "instance_methods" } else { name }
+            .Some(instance_query(mut vm, k, query, args))
+        },
+        "respond_to_missing?" => .Some(.False),
         "respond_to?" => {
             let key = method_text(vm, first)
             if vm.code.symbols.lookup(key) is .Some(sym) && find_method(vm, recv, sym) is .Some(m) {
                 return .Some(boolean(m.visibility == .Public || truth(arg_at(args, 1))))
             }
-            .Some(boolean(responds(vm, recv, key)))
+            if responds(vm, recv, key) { return .Some(.True) }
+            if vm.code.symbols.lookup("respond_to_missing?") is .Some(hook) && find_method(vm, recv, hook) is .Some(method) {
+                let sym = symbol_id(mut vm, key)
+                let result = invoke_method(mut vm, method, recv, [.Symbol(sym), boolean(truth(arg_at(args, 1)))], .Nil)
+                return .Some(boolean(truth(result)))
+            }
+            .Some(.False)
         },
         "dup" | "clone" => .Some(duplicate(mut vm, recv, name == "clone")),
         "freeze" => {
@@ -205,6 +261,9 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             if !responds(vm, recv, text) || (name == "public_method" && find_method(vm, recv, sym) is .Some(m) && m.visibility != .Public) {
                 return .Some(problem(mut vm, "NameError", "undefined method '$text'"))
             }
+            if find_method(vm, recv, sym) is .Some(entry) {
+                return .Some(method_object(mut vm, sym, entry, recv, true))
+            }
             let method = Cell { klass: vm.method_class, extra: recv, meta: sym }
             .Some(.Object(alloc(mut vm.heap, method)))
         },
@@ -229,6 +288,8 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         },
         "to_sym" | "intern" if recv is .Symbol(_) => .Some(recv),
         "to_proc" if recv is .Symbol(_) | .Proc(_) => .Some(recv),
+        "empty?" if recv is .Symbol(_) => .Some(boolean(method_text(vm, recv).is_empty())),
+        "length" | "size" if recv is .Symbol(_) => .Some(.Int(method_text(vm, recv).char_count().to_i64())),
         "name" | "id2name" if recv is .Symbol(_) => {
             let text = method_text(vm, recv)
             .Some(string_value(mut vm.heap, text))

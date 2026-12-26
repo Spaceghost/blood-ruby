@@ -1,0 +1,95 @@
+namespace blood_ruby
+
+// Share one character-based operation for insertion, indexed assignment and
+// slice!. Convert bounds to bytes once and preserve malformed byte sequences.
+priv fn splice_string(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let insert = name == "insert"
+    let cut = name == "slice!"
+    let count = if cut { args.len() } else { if args.is_empty() { 0 } else { args.len()-1 } }
+    if count < 1 || count > 2 || (insert && count != 1) {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments")
+    }
+    let key = args[0]
+    let value = if cut { Value.Nil } else { implicit_string(mut vm, args[count]) }
+    if vm.signal.kind != .Normal { return .Nil }
+    vm.roots.push(value)
+    let second = if count > 1 { args[1] } else { Value.Nil }
+    if !is_regexp(vm, key) && (insert || count == 2 || !(key is .String(_) | .Range(_))) {
+        key = implicit_int(mut vm, key)
+        if vm.signal.kind != .Normal { return .Nil }
+        if key is .Big(_) { return too_large(mut vm) }
+        if count == 2 {
+            second = implicit_int(mut vm, second)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+    }
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+    let dest = replacement_encoding(vm.heap.cells[id])
+    let enc = dest.enc
+    let bytes = string_bytes(vm.heap.cells[id])
+    let wide = (enc is .Utf8 | .Gb18030) && !dest.ascii
+    let indices: Vec<u64> = if wide { octet_indices(bytes, enc) } else { [] }
+    let len = if wide { indices.len() - 1 } else { bytes.len() }
+    let lo: u64 = 0
+    let hi: u64 = 0
+    if is_regexp(vm, key) {
+        let found = regexp_find(mut vm, key, .String(id), 0, false)
+        if vm.signal.kind != .Normal { return .Nil }
+        let .Object(match_id) = found else {
+            if cut { return .Nil }
+            return problem(mut vm, "IndexError", "regexp not matched")
+        }
+        let slots = vm.heap.cells[match_id].bins.len()/2
+        let num = if count == 1 { 0 } else { int_or(match_index(vm, match_id, second), slots.to_i64()) }
+        let group = offset(slots, num)
+        if group >= slots || (group == 0 && num < 0) || vm.heap.cells[match_id].bins[group*2] == NO_SLOT {
+            if cut { return .Nil }
+            return problem(mut vm, "IndexError", "index $num out of regexp")
+        }
+        lo = vm.heap.cells[match_id].bins[2*group]
+        hi = vm.heap.cells[match_id].bins[2*group+1]
+        if hi > len { return problem(mut vm, "ArgumentError", "invalid byte sequence") }
+    } else if key is .String(j) {
+        let needle = vm.heap.cells[j].text
+        let s = vm.heap.cells[id].text
+        let start = s.find(needle) ?? NO_SLOT
+        if start == NO_SLOT {
+            if cut { return .Nil }
+            return problem(mut vm, "IndexError", "string not matched")
+        }
+        lo = s[..start].char_count()
+        hi = lo + needle.char_count()
+        if hi > len { return problem(mut vm, "ArgumentError", "invalid byte sequence") }
+    } else if key is .Range(_) {
+        let .Some(intervals) = interval(vm.heap, key, .Nil, len) else {
+            if cut { return .Nil }
+            return problem(mut vm, "RangeError", "${show_value(vm, key, true)} out of range")
+        }
+        lo = intervals.0
+        hi = intervals.1
+    } else if key is .Int(x) {
+        let index = if insert && x < -1 { x + 1 } else { x }
+        lo = if insert && x == -1 { len } else { offset(len, index) }
+        if lo > len || (cut && count == 1 && lo == len) {
+            if cut { return .Nil }
+            return problem(mut vm, "IndexError", "index $index out of string")
+        }
+        let n = if insert { 0 } else if count == 1 { 1 } else { int_or(second, 0) }
+        if n < 0 {
+            if cut { return .Nil }
+            return problem(mut vm, "IndexError", "negative length $n")
+        }
+        hi = lo + std.num.min(len - lo, n.to_u64())
+    }
+    let start = if wide { indices[lo] } else { lo }
+    let stop = if wide { indices[hi] } else { hi }
+    let out = bytes.slice(0, start)
+    if value is .String(j) {
+        if !check_substitution(mut vm, mut dest, value) { return .Nil }
+        append_bytes(mut out, vm.heap.cells[j].text, vm.heap.cells[j].octets)
+    }
+    for i in stop..bytes.len() { out.push(bytes[i]) }
+    replace_bytes(mut vm.heap.cells[id], out, dest.enc)
+    if cut { return encoded_value(mut vm.heap, bytes[start..stop], enc) }
+    if insert { .String(id) } else { value }
+}

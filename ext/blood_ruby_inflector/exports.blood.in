@@ -1,5 +1,30 @@
 namespace blood_ruby
 
+@export("bru_dasherize")
+pub fn bru_dasherize(input: [u8], mut out: [u8]) -> i64 {
+    dasherize_text(input, mut out)
+}
+
+@export("bru_html_escape_once")
+pub fn bru_html_escape_once(input: [u8], mut out: [u8]) -> i64 {
+    html_escape_once_text(input, mut out)
+}
+
+@export("bru_remove")
+pub fn bru_remove(input: [u8], mut out: [u8], pattern: [u8]) -> i64 {
+    remove_literal(input, mut out, pattern)
+}
+
+@export("bru_truncate")
+pub fn bru_truncate(input: [u8], mut out: [u8], limit: i64) -> i64 {
+    truncate_text(input, mut out, limit)
+}
+
+@export("bru_inflect_number")
+pub fn bru_inflect_number(input: [u8], mut out: [u8], plural: u8, defaults: u8) -> i64 {
+    number_ascii(input, mut out, plural != 0, defaults != 0)
+}
+
 @export("bru_underscore")
 pub fn bru_underscore(input: [u8], mut out: [u8]) -> i64 {
     underscore_ascii(input, mut out)
@@ -27,7 +52,7 @@ pub fn bru_squish(input: [u8], mut out: [u8]) -> i64 {
 
 @export("bru_strip_heredoc")
 pub fn bru_strip_heredoc(input: [u8], mut out: [u8]) -> i64 {
-    strip_heredoc_ascii(input, mut out)
+    strip_heredoc_text(input, mut out)
 }
 
 @export("bru_parameterize")

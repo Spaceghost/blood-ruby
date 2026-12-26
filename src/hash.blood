@@ -1,6 +1,6 @@
 namespace blood_ruby
 
-priv fn hash_read(mut vm: Vm, id: u64, key: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn hash_read(mut vm: Vm, id: u64, key: Value) -> Value needs { RubyRuntime } {
     let pos = dict_find(vm.heap, id, key)
     if pos != NO_SLOT { return vm.heap.cells[id].items[pos + 1] }
     let default_value = vm.heap.cells[id].extra
@@ -10,18 +10,26 @@ priv fn hash_read(mut vm: Vm, id: u64, key: Value) -> Value needs { std.sys.Fs, 
     default_value
 }
 
-priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.Hash(id)
     let len = vm.heap.cells[id].items.len()
     let key = arg_at(args, 0)
-    if (name.ends_with("!") || name == "clear" || name == "delete" || name == "store" || name == "update" || name == "default=") &&
+    if (name.ends_with("!") || name == "clear" || name == "delete" || name == "store" || name == "update" || name == "default=" ||
+        name == "compare_by_identity" || name == "rehash") &&
        vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
     match name {
         "size" | "length" => .Int((len / 2).to_i64()),
+        "compare_by_identity?" => boolean(vm.heap.cells[id].identity),
+        "compare_by_identity" | "rehash" => {
+            if name == "compare_by_identity" { vm.heap.cells[id].identity = true }
+            let cap = vm.heap.cells[id].bins.len()
+            dict_reindex(mut vm.heap, id, cap)
+            recv
+        },
         "empty?" => boolean(len == 0),
         "to_h" if vm.heap.cells[id].klass != 0 => {
             let cell = Cell { items: vm.heap.cells[id].items.clone(), bins: vm.heap.cells[id].bins.clone(),
-                              flag: vm.heap.cells[id].flag, extra: vm.heap.cells[id].extra }
+                              flag: vm.heap.cells[id].flag, extra: vm.heap.cells[id].extra, identity: vm.heap.cells[id].identity }
             .Hash(alloc(mut vm.heap, cell))
         },
         "to_h" | "to_hash" => recv,
@@ -115,7 +123,7 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
     }
 }
 
-priv fn range_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
+priv fn range_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let lo = vm.heap.cells[id].items[0]
     let hi = vm.heap.cells[id].items[1]
     let exclusive = vm.heap.cells[id].flag
@@ -125,7 +133,7 @@ priv fn range_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
         "begin" | "first" => lo,
         "end" | "last" => hi,
         "exclude_end?" => boolean(exclusive),
-        "include?" | "cover?" | "member?" => boolean(in_range(vm.heap, id, arg_at(args, 0))),
+        "include?" | "cover?" | "member?" => boolean(in_range(mut vm, id, arg_at(args, 0))),
         "size" => {
             if lo == .Nil || (lo is .Int(_) && hi == .Nil) { return .Float(std.f64.INFINITY) }
             if lo is .Int(a) && hi is .Int(b) { return .Int(integer_iter(a, b, 1, exclusive).count.to_i64()) }
@@ -133,4 +141,43 @@ priv fn range_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
         },
         _ => no_method(mut vm, .Range(id), name),
     }
+}
+priv fn hash_constructor(mut vm: Vm, klass: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let out = alloc(mut vm.heap, Cell { klass: if klass == 10 { 0 } else { klass } })
+    vm.roots.push(.Hash(out))
+    if args.len() == 1 {
+        let arg = args[0]
+        let src = if arg is .Hash(_) { arg } else { conversion(mut vm, arg, "to_hash") ?? Value.Nil }
+        if vm.signal.kind != .Normal { return .Nil }
+        if src is .Hash(i) {
+            vm.heap.cells[out].items = vm.heap.cells[i].items.clone()
+            vm.heap.cells[out].bins = vm.heap.cells[i].bins.clone()
+            vm.heap.cells[out].identity = vm.heap.cells[i].identity
+            return .Hash(out)
+        }
+        if src != .Nil { return problem(mut vm, "TypeError", "to_hash did not return a Hash") }
+        let list = if arg is .Array(_) { arg } else { conversion(mut vm, arg, "to_ary") ?? Value.Nil }
+        if vm.signal.kind != .Normal { return .Nil }
+        if list is .Array(i) {
+            vm.roots.push(list)
+            let count = vm.heap.cells[i].items.len()
+            for pos in 0..count {
+                let pair = item_at(vm.heap.cells[i].items, pos)
+                let entry = if pair is .Array(_) { pair } else { conversion(mut vm, pair, "to_ary") ?? Value.Nil }
+                if vm.signal.kind != .Normal { return .Nil }
+                let .Array(j) = entry else {
+                    return problem(mut vm, "ArgumentError", "wrong element type ${class_name(vm, pair)} at $pos (expected array)")
+                }
+                let n = vm.heap.cells[j].items.len()
+                if n < 1 || n > 2 { return problem(mut vm, "ArgumentError", "invalid number of elements ($n for 1..2)") }
+                let key = vm.heap.cells[j].items[0]
+                let value = item_at(vm.heap.cells[j].items, 1)
+                dict_put(mut vm.heap, out, key, value)
+            }
+            return .Hash(out)
+        }
+    }
+    if args.len() % 2 != 0 { return problem(mut vm, "ArgumentError", "odd number of arguments for Hash") }
+    for i in 0..args.len()/2 { dict_put(mut vm.heap, out, args[2*i], args[2*i+1]) }
+    .Hash(out)
 }

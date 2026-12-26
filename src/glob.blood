@@ -1,0 +1,302 @@
+namespace blood_ruby
+
+// Fnmatch and Dir.glob have different pathname rules but use one matcher
+// for individual components. A star retries the suffix at the next code
+// point. No recursive backtracking and no regexp interpretation of paths.
+priv fn glob_points(text: str, fold: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let point = c.to_u64().to_u32()
+        if fold && point >= 'A' && point <= 'Z' { point += 32 }
+        out.push(point)
+    }
+    out
+}
+
+priv fn glob_set(pattern: [u32], mut i: u64, c: u32, escape: bool) -> bool {
+    let negate = i < pattern.len() && (pattern[i] == '!' || pattern[i] == '^')
+    if negate { i += 1 }
+    let matched = false
+    while i < pattern.len() {
+        if pattern[i] == ']' { i += 1; return matched != negate }
+        if escape && pattern[i] == '\\' && i+1 < pattern.len() { i += 1 }
+        let lo = pattern[i]
+        i += 1
+        let hi = lo
+        if i+1 < pattern.len() && pattern[i] == '-' && pattern[i+1] != ']' {
+            i += 1
+            if escape && pattern[i] == '\\' && i+1 < pattern.len() { i += 1 }
+            hi = pattern[i]
+            i += 1
+        }
+        if c == lo || c == hi || (lo < c && c < hi) { matched = true }
+    }
+    false
+}
+
+priv fn glob_match(word: str, text: str, flags: i64) -> bool {
+    let escape = flags & 1 == 0
+    if flags & 4 == 0 && text.starts_with(".") && !word.starts_with(".") && !(escape && word.starts_with("\\.")) { return false }
+    let pat = glob_points(word, flags & 8 != 0)
+    let name = glob_points(text, flags & 8 != 0)
+    let star = NO_SLOT
+    let matched: u64 = 0
+    let i: u64 = 0
+    let j: u64 = 0
+    while j < name.len() {
+        if i < pat.len() {
+            let token = pat[i]
+            i += 1
+            if token == '*' { star = i; matched = j; continue }
+            let ok = false
+            if token == '?' { ok = true }
+            else if token == '[' { ok = glob_set(pat, mut i, name[j], escape) }
+            else if escape && token == '\\' {
+                if i < pat.len() { ok = name[j] == pat[i]; i += 1 }
+            } else { ok = name[j] == token }
+            if ok { j += 1; continue }
+        }
+        if star == NO_SLOT { return false }
+        matched += 1
+        j = matched
+        i = star
+    }
+    while i < pat.len() && pat[i] == '*' { i += 1 }
+    i == pat.len() || (escape && i+1 == pat.len() && pat[i] == '\\')
+}
+
+priv fn glob_parts(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '/' { out.push(text[start..i].clone()); start = i+1 }
+    }
+    out.push(text[start..].clone())
+    out
+}
+
+priv fn match_path(pattern: str, path: str, flags: i64) -> bool {
+    if flags & 2 == 0 { return glob_match(pattern, path, flags) }
+    let pat = glob_parts(pattern)
+    let parts = glob_parts(path)
+    let retry = NO_SLOT
+    let start: u64 = 0
+    let i: u64 = 0
+    let j: u64 = 0
+    while j < parts.len() {
+        if i+1 < pat.len() && pat[i] == "**" {
+            i += 1
+            retry = i
+            start = j
+        } else if i < pat.len() && glob_match(pat[i], parts[j], flags) {
+            i += 1
+            j += 1
+        } else if retry != NO_SLOT && start < parts.len() && (flags & 4 != 0 || !parts[start].starts_with(".")) {
+            start += 1
+            j = start
+            i = retry
+        } else { return false }
+    }
+    i == pat.len()
+}
+
+// Preserve the left-to-right order of brace alternatives and separate
+// pattern arguments. Bound both nesting and total output on huge products.
+priv fn brace_patterns(text: str, escape: bool, depth: u64, mut out: Vec<str>, mut budget: u64) -> bool {
+    if depth > 64 || budget < text.len()+1 || out.len() >= 65536 { return false }
+    budget -= text.len()+1
+    let start = NO_SLOT
+    let level: u64 = 0
+    let splits: Vec<u64> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if escape && c == '\\' { i += 2; continue }
+        if c == '{' {
+            if level == 0 { start = i; splits.push(i) }
+            level += 1
+        } else if c == ',' && level == 1 { splits.push(i) }
+        else if c == '}' && level != 0 {
+            level -= 1
+            if level == 0 {
+                splits.push(i)
+                for j in 1..splits.len() {
+                    let alt = text[..start].clone()
+                    alt.push(text[splits[j-1]+1..splits[j]])
+                    alt.push(text[i+1..])
+                    if !brace_patterns(alt, escape, depth+1, mut out, mut budget) { return false }
+                }
+                return true
+            }
+        }
+        i += 1
+    }
+    if level == 0 { out.push(text.clone()) }
+    true
+}
+
+priv fn file_fnmatch(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() < 2 || args.len() > 3 { return wrong_count(mut vm, args.len(), 2) }
+    let .String(p) = implicit_string(mut vm, args[0]) else { return .Nil }
+    let pattern = vm.heap.cells[p].text.clone()
+    if pattern.contains("\0") { return problem(mut vm, "ArgumentError", "string contains null byte") }
+    let .Some(path) = path_text(mut vm, args[1]) else { return .Nil }
+    let flags: i64 = 0
+    if args.len() == 3 {
+        let .Int(bits) = implicit_int(mut vm, args[2]) else { return .Nil }
+        flags = bits
+    }
+    if flags & 16 == 0 { return boolean(match_path(pattern, path, flags)) }
+    let patterns: Vec<str> = []
+    let budget: u64 = 16777216
+    if !brace_patterns(pattern, flags & 1 == 0, 0, mut patterns, mut budget) { return problem(mut vm, "ArgumentError", "too many glob alternatives") }
+    for pat in patterns { if match_path(pat, path, flags) { return .True } }
+    .False
+}
+priv struct Glob {
+    parts: Vec<str>
+    alternatives: Vec<str> = []
+    based: bool
+    flags: i64
+    sort: bool
+    dirs: bool
+}
+
+priv fn glob_dir(path: str, follow: bool) -> bool needs { std.sys.Fs, HostFiles } {
+    (try path_stat(path, follow)) is .Ok(info) && info.info.kind == .Dir
+}
+
+// Walk in per-directory order. **/ may match no components, or descend
+// through an actual directory, never a symlink. An explicitly named path
+// can still point to a symlink. Keep the displayed prefix apart from base.
+priv fn glob_walk(plan: Glob, at: u64, folder: str, prefix: str, depth: u64, nested: bool, mut out: Vec<str>, mut budget: u64) needs { std.sys.Fs, HostFiles } {
+    if depth > 192 || budget == 0 || at >= plan.parts.len() { return }
+    budget -= 1
+    let i = at
+    let shown = prefix.clone()
+    while i < plan.parts.len() && plan.parts[i].is_empty() { shown.push("/"); i += 1 }
+    if i >= plan.parts.len() {
+        if !shown.is_empty() && glob_dir(folder, true) { out.push(shown) }
+        return
+    }
+    let recurse = plan.parts[i] == "**" && (i+1 < plan.parts.len() || plan.dirs)
+    let tree = i
+    if recurse {
+        i += 1
+        while i < plan.parts.len() && (plan.parts[i].is_empty() || (plan.parts[i] == "**" && (i+1 < plan.parts.len() || plan.dirs))) { i += 1 }
+    }
+    let directories = i == plan.parts.len()
+    if directories && !nested && (!shown.is_empty() || plan.based) && glob_dir(folder, true) {
+        out.push(if shown.is_empty() { "/" } else { shown.clone() })
+    }
+    let pattern = if directories { "" } else { plan.parts[i] }
+    let literal = !recurse && !pattern.contains("*") && !pattern.contains("?") && !pattern.contains("[") &&
+                  (!pattern.contains("\\") || plan.flags & 1 != 0)
+    let names: Vec<str> = []
+    if literal { names.push(pattern.clone()) }
+    else {
+        let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => { return } }
+        if !directories && (!recurse || (!nested && plan.flags & 4 != 0)) { names.push(".") }
+        for entry in entries { names.push(entry.name.clone()) }
+        if plan.sort { names.sort() }
+    }
+    for name in names {
+        if budget == 0 { return }
+        budget -= 1
+        let file = std.path.join(folder, name)
+        let path = "$shown$name"
+        let hit = !directories && (literal || glob_match(pattern, name, plan.flags))
+        if !directories && i+1 == plan.parts.len() && !plan.alternatives.is_empty() {
+            hit = false
+            for option in plan.alternatives {
+                if glob_match(option, name, plan.flags) { hit = true; break }
+            }
+        }
+        if hit {
+            if i+1 == plan.parts.len() {
+                if plan.dirs {
+                    if glob_dir(file, true) { out.push("$path/") }
+                } else if !literal || (try path_stat(file, false)) is .Ok(_) { out.push(path.clone()) }
+            } else if glob_dir(file, true) {
+                glob_walk(plan, i+1, file, "$path/", depth+1, false, mut out, mut budget)
+            }
+        }
+        if recurse && name != "." && name != ".." && (plan.flags & 4 != 0 || !name.starts_with(".")) && glob_dir(file, false) {
+            if directories { out.push("$path/") }
+            glob_walk(plan, tree, file, "$path/", depth+1, true, mut out, mut budget)
+        }
+    }
+}
+
+priv fn directory_glob(mut vm: Vm, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let n = args.len()
+    let options = if n > 0 && args[n-1] is .Hash(_) { n -= 1; args[n] } else { Value.Nil }
+    let sort = pack_option(vm, options, "sort")
+    let has_sort = options is .Hash(h) && vm.code.symbols.lookup("sort") is .Some(s) && dict_find(vm.heap, h, .Symbol(s)) != NO_SLOT
+    if has_sort && !(sort is .True | .False) { return problem(mut vm, "ArgumentError", "expected true or false as sort") }
+    let base = "."
+    let root = pack_option(vm, options, "base")
+    if root != .Nil {
+        let .Some(dir) = path_text(mut vm, root) else { return .Nil }
+        if !dir.is_empty() { base = dir }
+    }
+    let flags: i64 = 0
+    let input: Vec<Value> = []
+    if name == "glob" {
+        if n < 1 || n > 2 { return wrong_count(mut vm, n, 1) }
+        let bits = pack_option(vm, options, "flags")
+        if bits == .Nil && n == 2 { bits = args[1] }
+        if bits != .Nil {
+            let .Int(mask) = implicit_int(mut vm, bits) else { return .Nil }
+            flags = mask
+        }
+        if args[0] is .Array(id) { input = vm.heap.cells[id].items.clone() } else { input.push(args[0]) }
+    } else { input = args[..n].to_vec() }
+    let patterns: Vec<str> = []
+    let budget: u64 = 16777216
+    let top = vm.roots.len()
+    for value in input { vm.roots.push(value) }
+    for value in input {
+        let .Some(text) = path_text(mut vm, value) else { vm.roots.truncate(top); return .Nil }
+        // Ruby expands braces inside the terminal **/ component while
+        // matching entries, preserving tree order and removing overlaps.
+        let brace = text.find("{") ?? NO_SLOT
+        if brace != NO_SLOT && !text[brace..].contains("/") && text[..brace].contains("**/") {
+            patterns.push(text)
+            continue
+        }
+        if !brace_patterns(text, flags & 1 == 0, 0, mut patterns, mut budget) {
+            vm.roots.truncate(top)
+            return problem(mut vm, "ArgumentError", "too many glob alternatives")
+        }
+    }
+    vm.roots.truncate(top)
+    let result: Vec<Value> = []
+    let yield_items = block != .Nil && name == "glob"
+    for pattern in patterns {
+        if pattern.is_empty() { continue }
+        let parts = glob_parts(pattern)
+        let absolute = pattern.starts_with("/")
+        let dirs = pattern.ends_with("/")
+        if dirs { let _ = parts.pop() ?? "" }
+        let alternatives: Vec<str> = []
+        if !parts.is_empty() && pattern.contains("**/") && parts[parts.len()-1].contains("{") {
+            if !brace_patterns(parts[parts.len()-1], flags & 1 == 0, 0, mut alternatives, mut budget) {
+                return problem(mut vm, "ArgumentError", "too many glob alternatives")
+            }
+        }
+        let plan = Glob { parts, flags, dirs, alternatives, based: root != .Nil && !absolute, sort: sort != .False }
+        let paths: Vec<str> = []
+        let folder = if absolute { "/" } else { base }
+        glob_walk(plan, 0, folder, "", 0, false, mut paths, mut budget)
+        if budget == 0 { return problem(mut vm, "ArgumentError", "glob traversal too large") }
+        for path in paths {
+            let item = string_value(mut vm.heap, path.clone())
+            if yield_items {
+                let _ = call_block(mut vm, block, [item])
+                if vm.signal.kind != .Normal { return .Nil }
+            } else { result.push(item) }
+        }
+    }
+    if yield_items { .Nil } else { array_value(mut vm.heap, result) }
+}

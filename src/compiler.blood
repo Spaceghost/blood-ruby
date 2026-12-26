@@ -23,6 +23,7 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
         b.parents.push(outer.locals.clone())
     }
     let file = prog.file.clone()
+    b.fun.line = n.line
     b.fun.file = intern(mut prog, file)
     b.fun.name = intern(mut prog, n.text)
     // Preserve lexical nesting across methods and blocks. A qualified class

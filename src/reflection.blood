@@ -1,0 +1,276 @@
+namespace blood_ruby
+
+priv fn method_visible_as(query: str, visibility: Visibility) -> bool {
+    if query.starts_with("private_") { return visibility == .Private }
+    if query.starts_with("protected_") { return visibility == .Protected }
+    if query.starts_with("public_") { return visibility == .Public }
+    visibility != .Private
+}
+
+// Core methods dispatched without a bytecode entry. Keep these separate from
+// Ruby definitions so undef_method can stop the walk before reaching a base.
+priv fn kernel_functions() -> str {
+    """
+     puts p print require load require_relative eval raise fail binding caller caller_locations
+     sleep loop block_given? lambda proc exit exit! abort fork system warn format sprintf printf
+     Integer Float Array Hash String Rational __callee__ __method__ __dir__ at_exit catch throw
+     gem local_variables
+    """
+}
+
+priv fn native_names(owner: str, private_names: bool) -> str {
+    if private_names {
+        if owner == "BasicObject" { return " initialize " }
+        if owner == "Kernel" { return "${kernel_functions()} respond_to_missing?" }
+        return ""
+    }
+    match owner {
+        "Kernel" => """
+             to_s class inspect nil? object_id dup clone respond_to? freeze frozen? instance_variable_get
+             instance_variable_set instance_variable_defined? instance_variables tap then extend send
+             is_a? kind_of? instance_of? method public_method public_send itself eql? hash
+             singleton_class methods public_methods private_methods protected_methods singleton_methods
+            """,
+        "String" => """
+             unpack unpack1 length size empty? [] []= encoding bytesize getbyte valid_encoding?
+             force_encoding to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub
+             sub match? start_with? end_with? strip replace to_sym intern succ tr << concat dump prepend
+             insert slice! gsub! sub! clear slice b reverse swapcase strip! downcase! upcase! capitalize
+             capitalize!
+            """,
+        "Array" => """
+             pack length size empty? [] []= to_a to_ary each map select push pop join shift unshift
+             delete include? first last clear sort reverse replace concat <<
+            """,
+        "Hash" => """
+             compare_by_identity compare_by_identity? rehash length size empty? [] []= to_a to_h to_hash
+             each each_pair keys values key? has_key? include? delete fetch clear merge update default
+             default_proc
+            """,
+        "Enumerable" => " map select reject inject reduce find count each_with_index all? any? to_a include? sort_by ",
+        "Range" => " begin end exclude_end? each include? to_a ",
+        "Numeric" => " coerce ",
+        "Integer" => " size bit_length even? odd? times [] to_i to_f succ upto downto ",
+        "Float" => " to_i to_f nan? finite? infinite? ceil floor round ",
+        "Symbol" => " empty? size length name id2name to_sym to_proc ",
+        "Proc" => " call yield [] arity lambda? to_proc curry ",
+        "Fiber" => " resume alive? blocking? storage storage= raise kill ",
+        "Module" => """
+             name ancestors included_modules include prepend include? const_get const_set const_defined?
+             class_eval module_eval method_defined? private_method_defined? protected_method_defined?
+             public_method_defined? instance_methods private_instance_methods public_instance_methods
+             protected_instance_methods
+            """,
+        "Class" => " new superclass ",
+        "BasicObject" => " equal? __id__ __send__ instance_eval instance_exec == != ! ",
+        "#<Class:Kernel>" => kernel_functions(),
+        "#<Class:Module>" => " nesting ",
+        "#<Class:Array>" => " [] ",
+        "#<Class:Hash>" => " [] ",
+        "Method" => " name arity owner receiver call [] === unbind source_location ",
+        "UnboundMethod" => " name arity owner bind bind_call source_location ",
+        "SystemExit" => " status success? ",
+        _ => "",
+    }
+}
+
+priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
+    if name.is_empty() || name.contains(" ") { return .None }
+    let klass = vm.classes[owner].name
+    if native_names(klass, false).split_whitespace().contains(name) { return .Some(.Public) }
+    if native_names(klass, true).split_whitespace().contains(name) { return .Some(.Private) }
+    .None
+}
+
+priv fn instance_query(mut vm: Vm, k: u64, query: str, args: [Value]) -> Value {
+    let listing = query.ends_with("_methods")
+    let required: u64 = if listing { 0 } else { 1 }
+    if args.len() < required || args.len() > required+1 { return wrong_count(mut vm, args.len(), required) }
+    let chain: Vec<u64> = if args.len() == required || truth(args[required]) { ancestors(vm, k) } else { [k] }
+    if listing {
+        let names: Vec<Value> = []
+        let seen: Map<u64, bool> = Map.new()
+        for owner in chain {
+            vm.classes[owner].methods.for_each { sym, m =>
+                if !seen.contains(sym) {
+                    seen.insert(sym, true)
+                    if m.id != NO_SLOT && method_visible_as(query, m.visibility) { names.push(.Symbol(sym)) }
+                }
+            }
+            let klass = vm.classes[owner].name.clone()
+            for i in 0..2 {
+                let vis: Visibility = if i == 0 { .Public } else { .Private }
+                let native = native_names(klass, i != 0)
+                for word in native.split_whitespace() {
+                    let sym = symbol_id(mut vm, word)
+                    if !seen.contains(sym) {
+                        seen.insert(sym, true)
+                        if method_visible_as(query, vis) { names.push(.Symbol(sym)) }
+                    }
+                }
+            }
+        }
+        return array_value(mut vm.heap, names)
+    }
+    if !(args[0] is .String(_) | .Symbol(_)) { return problem(mut vm, "TypeError", "expected a symbol or string") }
+    let name = method_text(vm, args[0])
+    let id = vm.code.symbols.lookup(name)
+    for owner in chain {
+        if id is .Some(sym) && vm.classes[owner].methods.lookup(sym) is .Some(m) {
+            return boolean(m.id != NO_SLOT && method_visible_as(query, m.visibility))
+        }
+        if native_visibility(vm, owner, name) is .Some(vis) { return boolean(method_visible_as(query, vis)) }
+    }
+    .False
+}
+
+// Names can be masked even when their original implementation lives in
+// builtin(). Cache only which symbols need a lookup. Ruby can redefine them.
+priv fn native_hidden(vm: Vm, recv: Value, sym: u64) -> bool {
+    if vm.masked.is_empty() || !vm.masked.contains(sym) { return false }
+    for k in ancestors(vm, dispatch_class(vm, recv)) {
+        if vm.classes[k].methods.lookup(sym) is .Some(m) { return m.id == NO_SLOT }
+    }
+    false
+}
+
+priv fn instance_definition(vm: Vm, k: u64, sym: u64) -> Option<Method> {
+    let name = vm.code.names[sym]
+    for owner in ancestors(vm, k) {
+        if vm.classes[owner].methods.lookup(sym) is .Some(m) {
+            return if m.id == NO_SLOT { .None } else { .Some(m) }
+        }
+        if native_visibility(vm, owner, name) is .Some(vis) {
+            return .Some(Method { owner, id: sym, visibility: vis, kind: .Native })
+        }
+    }
+    .None
+}
+
+// Module#alias_method and the visibility modifiers can copy an Object
+// method into a module on Ruby 3.4. Instance-method queries stay local.
+priv fn import_method(vm: Vm, k: u64, sym: u64) -> Option<Method> {
+    if instance_definition(vm, k, sym) is .Some(method) { return .Some(method) }
+    if vm.classes[k].is_module && !vm.classes[k].methods.contains(sym) {
+        return instance_definition(vm, 0, sym)
+    }
+    .None
+}
+
+priv fn constant_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    for arg in args {
+        let text = method_text(vm, arg)
+        if text.is_empty() { return problem(mut vm, "TypeError", "expected a constant name") }
+        let key = qualified(vm, k, text)
+        if !vm.constants.contains(key) { return problem(mut vm, "NameError", "constant $key not defined") }
+        if name == "deprecate_constant" { vm.deprecated.insert(key, true) }
+        else if name == "private_constant" { vm.private_constants.insert(key, true) }
+        else { let _ = vm.private_constants.remove(key) }
+    }
+    .Class(k)
+}
+
+priv fn constant_names(mut vm: Vm, k: u64, args: [Value]) -> Value {
+    if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
+    let chain: Vec<u64> = if args.is_empty() || truth(args[0]) { ancestors(vm, k) } else { [k] }
+    let names: Vec<str> = []
+    for owner in chain {
+        if owner == 0 && k != 0 { continue }
+        let prefix = qualified(vm, owner, "")
+        vm.constants.for_each { key, _v =>
+            if key.starts_with(prefix) && !vm.private_constants.contains(key) {
+                let tail = key[prefix.len()..]
+                if !tail.contains("::") && !names.contains(tail) { names.push(tail.clone()) }
+            }
+        }
+    }
+    let out: Vec<Value> = []
+    for name in names { out.push(.Symbol(symbol_id(mut vm, name))) }
+    array_value(mut vm.heap, out)
+}
+
+// Method objects retain the actual entry, even when the defining module
+// is reopened or the method is removed after it was captured.
+priv fn method_object(mut vm: Vm, sym: u64, entry: Method, receiver: Value, bound: bool) -> Value {
+    let kind = if bound { vm.method_class } else { vm.unbound_class }
+    let cell = Cell { klass: kind, extra: receiver, meta: sym, items: [entry.closure] }
+    let id = alloc(mut vm.heap, cell)
+    vm.heap.saved_methods.insert(id, entry)
+    .Object(id)
+}
+
+priv fn instance_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let text = method_text(vm, args[0])
+    let sym = symbol_id(mut vm, text)
+    if instance_definition(vm, k, sym) is .Some(entry) &&
+       (name == "instance_method" || entry.visibility == .Public) {
+        return method_object(mut vm, sym, entry, .Nil, false)
+    }
+    problem(mut vm, "NameError", "undefined method '$text'")
+}
+
+priv fn method_operation(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Option<Value> needs { RubyRuntime } {
+    let sym = vm.heap.cells[id].meta
+    let bound = vm.heap.cells[id].klass == vm.method_class
+    let receiver = vm.heap.cells[id].extra
+    if name == "eql?" { return .Some(boolean(same_method(vm, id, arg_at(args,0)))) }
+    if name == "name" { return .Some(.Symbol(sym)) }
+    if name == "receiver" && bound { return .Some(receiver) }
+    if name == "source_location" {
+        let .Some(entry) = vm.heap.saved_methods.lookup(id) else { return .Some(.Nil) }
+        if !(entry.kind is .Ruby | .Closure) { return .Some(.Nil) }
+        let fun = vm.code.functions[entry.id]
+        let path = string_value(mut vm.heap, vm.code.names[fun.file].clone())
+        return .Some(array_value(mut vm.heap, [path, .Int(fun.line.to_i64())]))
+    }
+    let .Some(m) = vm.heap.saved_methods.lookup(id) else { return .None }
+    if name == "owner" { return .Some(.Class(m.owner)) }
+    if name == "arity" {
+        if m.kind == .Reader { return .Some(.Int(0)) }
+        if m.kind == .Writer { return .Some(.Int(1)) }
+        if m.kind == .Native { return .Some(.Int(-1)) }
+        let fun = vm.code.functions[m.id]
+        let count = (fun.required + fun.post).to_i64()
+        return .Some(.Int(if fun.rest != NO_SLOT || fun.positional > fun.required { -count-1 } else { count }))
+    }
+    if bound {
+        if name == "unbind" { return .Some(method_object(mut vm, sym, m, .Nil, false)) }
+        if name is "call" | "[]" | "===" { return .Some(invoke_method(mut vm, m, receiver, args, block)) }
+    } else if name is "bind" | "bind_call" {
+        if args.is_empty() || (name == "bind" && args.len() != 1) { return .Some(wrong_count(mut vm, args.len(), 1)) }
+        if !vm.classes[m.owner].is_module && !object_is_a(vm, args[0], m.owner) {
+            return .Some(problem(mut vm, "TypeError", "incompatible method receiver"))
+        }
+        if name == "bind" { return .Some(method_object(mut vm, sym, m, args[0], true)) }
+        return .Some(invoke_method(mut vm, m, args[0], args[1..], block))
+    }
+    .None
+}
+priv fn native_identity(vm: Vm, receiver: Value, name: str) -> str {
+    if receiver == .Class(vm.dir_class) {
+        if name == "getwd" { return "pwd" }
+        if name == "rmdir" || name == "unlink" { return "delete" }
+    }
+    if receiver == .Class(vm.file_class) {
+        if name == "fnmatch?" { return "fnmatch" }
+        if name == "unlink" { return "delete" }
+    }
+    name.clone()
+}
+
+priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
+    let .Object(right) = other else { return false }
+    let recv = vm.heap.cells[left].extra
+    if vm.heap.cells[left].klass != vm.heap.cells[right].klass || recv != vm.heap.cells[right].extra { return false }
+    let x = vm.heap.saved_methods.lookup(left)
+    let y = vm.heap.saved_methods.lookup(right)
+    if x is .Some(a) && y is .Some(b) {
+        return a.owner == b.owner && a.kind == b.kind && a.id == b.id && a.closure == b.closure
+    }
+    if x.is_some() || y.is_some() { return false }
+    let a = vm.heap.cells[left].meta
+    let b = vm.heap.cells[right].meta
+    if a >= vm.code.names.len() || b >= vm.code.names.len() { return false }
+    native_identity(vm, recv, vm.code.names[a]) == native_identity(vm, recv, vm.code.names[b])
+}

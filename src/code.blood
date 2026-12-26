@@ -50,6 +50,7 @@ priv struct Keyword {
 }
 
 priv struct Function {
+    line: u64 = 1
     file: u64 = 0
     nesting: Vec<u64> = []
     name: u64 = 0

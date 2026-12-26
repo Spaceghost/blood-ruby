@@ -1,0 +1,44 @@
+namespace blood_ruby
+
+// Implicit conversions use the private protocol (to_int, to_str, to_path,
+// to_ary...), without consulting a user override of respond_to?.
+priv fn conversion(mut vm: Vm, obj: Value, name: str) -> Option<Value> needs { RubyRuntime } {
+    if vm.code.symbols.lookup(name) is .Some(sym) && find_method(vm, obj, sym) is .Some(entry) {
+        return .Some(invoke_method(mut vm, entry, obj, [], .Nil))
+    }
+    .None
+}
+
+priv fn type_label(vm: Vm, obj: Value) -> str {
+    if obj is .True | .False | .Nil { return show_value(vm, obj, true) }
+    class_name(vm, obj)
+}
+
+priv fn implicit_conversion(mut vm: Vm, obj: Value, name: str, target: str) -> Value needs { RubyRuntime } {
+    let .Some(value) = conversion(mut vm, obj, name) else {
+        return problem(mut vm, "TypeError", "no implicit conversion of ${type_label(vm, obj)} into $target")
+    }
+    if vm.signal.kind != .Normal { return .Nil }
+    if (target == "Integer" && (value is .Int(_) | .Big(_))) || (target == "String" && value is .String(_)) ||
+       (target == "Array" && value is .Array(_)) || (target == "Hash" && value is .Hash(_)) {
+        return value
+    }
+    let source = class_name(vm, obj)
+    problem(mut vm, "TypeError", "can't convert $source to $target ($source#$name gives ${class_name(vm,value)})")
+}
+
+priv fn implicit_string(mut vm: Vm, obj: Value) -> Value needs { RubyRuntime } {
+    if obj is .String(_) { return obj }
+    implicit_conversion(mut vm, obj, "to_str", "String")
+}
+
+priv fn implicit_int(mut vm: Vm, obj: Value) -> Value needs { RubyRuntime } {
+    if obj is .Int(_) | .Big(_) { return obj }
+    if obj is .Float(f) {
+        if f.is_nan() || f.is_infinite() { return problem(mut vm, "FloatDomainError", show_value(vm, obj, false)) }
+        if f < -9223372036854775808.0 || f >= 9223372036854775808.0 { return too_large(mut vm) }
+        return .Int(f.to_i64())
+    }
+    if obj is .Rational(_) { return ratio_round(mut vm, obj, "truncate", 0) }
+    implicit_conversion(mut vm, obj, "to_int", "Integer")
+}

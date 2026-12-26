@@ -446,6 +446,9 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
         let bp = precedence(p)
         if p.depth == p.block_default && at(p, "|") { break }
         if bp == 0 || (bp < min_bp && !(bp == 4 && (p.nodes[left].k is .Name | .Ivar | .Global | .Const | .Send))) { break }
+        if p.nodes[left].k is .Return | .Next | .Break | .Redo {
+            fail syntax(p.nodes[left], "void value expression")
+        }
         let line = here(p)
         let text = token_text(mut p)
         newlines(mut p)

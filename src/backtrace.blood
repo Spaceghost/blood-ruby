@@ -1,0 +1,91 @@
+namespace blood_ruby
+
+// The current instruction lives in vm.line and parent PCs point just past
+// the call. Only walk Ruby frames on this fiber's side of the resume.
+priv fn trace_label(vm: Vm, i: u64) -> (str, str) {
+    let frame = vm.frames[i]
+    let fun = vm.code.functions[frame.fun]
+    if frame.fun == vm.code.entry || fun.name == 0 { return ("<main>", "<main>") }
+    if fun.is_block {
+        let j = i
+        while j > vm.fiber_start {
+            j -= 1
+            if vm.frames[j].serial == frame.home && !vm.code.functions[vm.frames[j].fun].is_block {
+                let outer = trace_label(vm, j)
+                return ("block in ${outer.0}", outer.1)
+            }
+        }
+        return ("block in <main>", "<main>")
+    }
+    let name = vm.code.names[fun.name].clone()
+    if fun.is_class { return ("<class:$name>", "<class:$name>") }
+    let owner = vm.classes[frame.owner].name
+    if frame.receiver is .Class(k) { return ("${vm.classes[k].name}.$name", name) }
+    ("$owner#$name", name)
+}
+
+priv fn trace_field(mut vm: Vm, mut fields: Vec<Value>, key: str, value: Value) {
+    let sym = symbol_id(mut vm, key)
+    field_store(mut fields, sym, value)
+}
+
+priv fn caller_trace(mut vm: Vm, args: [Value], locations: bool) -> Value needs { RubyRuntime } {
+    if args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (expected 0..2)") }
+    let len = vm.frames.len()-vm.fiber_start
+    let start = if args.is_empty() { Value.Int(1) } else { args[0] }
+    let count = arg_at(args, 1)
+    let lo: u64 = 0
+    let hi = len
+    if start is .Range(_) && args.len() == 1 {
+        let .Some(part) = interval(vm.heap, start, .Nil, len) else { return .Nil }
+        lo = part.0
+        hi = part.1
+    } else {
+        let .Int(offset) = start else { return problem(mut vm, "TypeError", "expected an Integer") }
+        if offset < 0 { return problem(mut vm, "ArgumentError", "negative level ($offset)") }
+        lo = offset.to_u64()
+        if count is .Int(n) {
+            if n < 0 { return problem(mut vm, "ArgumentError", "negative size ($n)") }
+            if n == 0 { return array_value(mut vm.heap, []) }
+            hi = std.num.min(len, lo+n.to_u64())
+        } else if count != .Nil { return problem(mut vm, "TypeError", "expected an Integer") }
+        if lo > len { return .Nil }
+    }
+    let current = vm.line
+    let cls: u64 = 0
+    if locations {
+        ensure_threads(mut vm)
+        let .Some(.Class(k)) = vm.constants.lookup("Thread::Backtrace::Location") else { return .Nil }
+        cls = k
+    }
+    let items: Vec<Value> = []
+    for index in lo..hi {
+        let i = vm.frames.len()-1-index
+        let f = vm.frames[i]
+        let fn_id = f.fun
+        let labels = trace_label(vm, i)
+        let path = vm.code.names[vm.code.functions[fn_id].file].clone()
+        let line = if index == 0 { current } else if f.pc == 0 { 1 } else { vm.code.functions[fn_id].code[f.pc-1].line }
+        let formatted = string_value(mut vm.heap, "$path:$line:in '${labels.0}'")
+        if locations {
+            let fields: Vec<Value> = []
+            let label = string_value(mut vm.heap, labels.0)
+            let base = string_value(mut vm.heap, labels.1)
+            let absolute = if path.starts_with("-") || path.starts_with("<") || path.starts_with("(") {
+                Value.Nil
+            } else {
+                let file = std.path.resolve(path) ?? path.clone()
+                string_value(mut vm.heap, file)
+            }
+            let relative = string_value(mut vm.heap, path)
+            trace_field(mut vm, mut fields, "@label", label)
+            trace_field(mut vm, mut fields, "@base_label", base)
+            trace_field(mut vm, mut fields, "@path", relative)
+            trace_field(mut vm, mut fields, "@absolute_path", absolute)
+            trace_field(mut vm, mut fields, "@lineno", .Int(line.to_i64()))
+            trace_field(mut vm, mut fields, "@description", formatted)
+            items.push(.Object(alloc(mut vm.heap, Cell { klass: cls, fields })))
+        } else { items.push(formatted) }
+    }
+    array_value(mut vm.heap, items)
+}

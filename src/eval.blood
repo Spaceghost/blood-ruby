@@ -1,7 +1,10 @@
 namespace blood_ruby
 
 priv fn capture_binding(mut vm: Vm) -> Value {
-    let fi = vm.frames.len() - 1
+    binding_at(mut vm, vm.frames.len() - 1)
+}
+
+priv fn binding_at(mut vm: Vm, fi: u64) -> Value {
     let frame = vm.frames[fi]
     let env = capture_frame(mut vm, fi)
     let record = Cell {
@@ -67,7 +70,7 @@ priv fn compile_eval(mut program: Program, source: str, outer: Builder) -> u64 f
     result
 }
 
-priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { RubyRuntime } {
     let .String(text) = source else { return problem(mut vm, "TypeError", "expected Ruby source text") }
     let outer = Builder {}
     let env = vm.heap.cells[id].extra
@@ -108,7 +111,7 @@ priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { std.sys.Fs,
     result
 }
 
-priv fn eval_under(mut vm: Vm, recv: Value, k: u64, source: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn eval_under(mut vm: Vm, recv: Value, k: u64, source: Value) -> Value needs { RubyRuntime } {
     let env = capture_binding(mut vm)
     let id = cell_id(env)
     vm.heap.cells[id].items[1] = recv

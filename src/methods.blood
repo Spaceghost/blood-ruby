@@ -15,7 +15,7 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
             }
             chain.push(cursor)
             if vm.classes[cursor].is_module { parent = 14; break }
-            if cursor == 0 { break }
+            if cursor == vm.basic { break }
             cursor = vm.classes[cursor].parent
         }
         while !chain.is_empty() {
@@ -44,10 +44,12 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
 
 priv fn define_singleton(mut vm: Vm, obj: Value, name: u64, fun: u64) {
     let owner = singleton_owner(mut vm, obj)
+    if vm.code.names[name] is "[]" | "[]=" { vm.custom_index = true }
     if owner != NO_SLOT { vm.classes[owner].methods.insert(name, Method { owner, id: fun }) }
 }
 
 priv fn install_method(mut vm: Vm, k: u64, name: u64, method: Method) {
+    if vm.code.names[name] is "[]" | "[]=" { vm.custom_index = true }
     let visibility = if vm.frames.is_empty() { Visibility.Public } else { vm.frames[vm.frames.len() - 1].visibility }
     if visibility == .ModuleFunction {
         let owner = singleton_owner(mut vm, .Class(k))
@@ -80,7 +82,7 @@ priv fn set_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
     for arg in args {
         let text = method_text(vm, arg)
         let key = symbol_id(mut vm, text)
-        let .Some(method) = lookup_method(vm, target, key, false) else {
+        let .Some(method) = import_method(vm, target, key) else {
             return problem(mut vm, "NameError", "undefined method '$text'")
         }
         let visibility = vis
@@ -96,6 +98,15 @@ priv fn set_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
 
 priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value {
     let closure = if args.len() == 2 { args[1] } else { block }
+    if closure is .Object(obj) && vm.heap.saved_methods.lookup(obj) is .Some(entry) {
+        if !vm.classes[entry.owner].is_module && !inherits(vm, k, entry.owner) {
+            return problem(mut vm, "TypeError", "incompatible method owner")
+        }
+        let text = method_text(vm, args[0])
+        let called = symbol_id(mut vm, text)
+        install_method(mut vm, k, called, Method { owner: k, called, ..entry })
+        return .Symbol(called)
+    }
     let .Proc(id) = closure else { return problem(mut vm, "ArgumentError", "expected a block or Proc") }
     if vm.heap.cells[id].callback != .Ruby { return problem(mut vm, "TypeError", "expected a Ruby block") }
     let text = method_text(vm, arg_at(args, 0))
@@ -106,7 +117,7 @@ priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value
     .Symbol(called)
 }
 
-priv fn eval_block(mut vm: Vm, obj: Value, owner: u64, block: Value, args: [Value]) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn eval_block(mut vm: Vm, obj: Value, owner: u64, block: Value, args: [Value]) -> Value needs { RubyRuntime } {
     let .Proc(id) = block else { return problem(mut vm, "ArgumentError", "expected a block") }
     if vm.heap.cells[id].callback != .Ruby { return call_block(mut vm, block, args) }
     let f = Frame {

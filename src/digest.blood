@@ -1,0 +1,25 @@
+namespace blood_ruby
+
+// Use Blood's standard-library digest over the original byte string, even
+// for embedded NULs and binary data.
+priv fn require_sha2(mut vm: Vm) -> Value {
+    if vm.constants.contains("Digest::SHA256") { return .False }
+    if !vm.constants.contains("Digest") { let _ = create_class(mut vm, "Digest", 0, true) }
+    let _ = create_class(mut vm, "Digest::SHA256", 0, false)
+    let _ = create_class(mut vm, "Digest::SHA2", 0, false)
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "digest/sha2.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}
+
+priv fn sha256_method(mut vm: Vm, name: str, args: [Value]) -> Value {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
+    let bytes = string_bytes(vm.heap.cells[id])
+    let hash = std.crypto.sha256(bytes)
+    if name == "digest" { return encoded_value(mut vm.heap, hash, .Binary) }
+    let text = if name == "base64digest" { std.enc.base64_str(hash, .Standard) } else { std.enc.hex_32(hash) }
+    .String(alloc(mut vm.heap, Cell { text, encoding: .Ascii }))
+}

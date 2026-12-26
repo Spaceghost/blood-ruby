@@ -1,0 +1,167 @@
+namespace blood_ruby
+
+// An ASCII literal forbidden on both edges of a nonempty character run
+// can be excluded from the first and last class. The one-character case
+// is covered by the optional suffix. Leave other assertions to the normal
+// lowering path or a RegexpError.
+priv fn bounded_class_runs(pattern: str) -> str {
+    if !pattern.contains("(?!") || !pattern.contains("(?<!") { return pattern.clone() }
+    let out = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < pattern.len() {
+        if pattern.byte(at) == '\\' { at += 2; continue }
+        if pattern.byte(at) == '[' {
+            at += 1
+            while at < pattern.len() && pattern.byte(at) != ']' {
+                at += if pattern.byte(at) == '\\' { 2 } else { 1 }
+            }
+            at += 1
+            continue
+        }
+        if pattern.byte(at) != '(' || !pattern[at..].starts_with("(?!") { at += 1; continue }
+        let c = byte_at(pattern, at+3)
+        if !(ident(c) || c == '-') || byte_at(pattern, at+4) != ')' || byte_at(pattern, at+5) != '[' {
+            at += 1
+            continue
+        }
+        let end = at+6
+        while end < pattern.len() && pattern.byte(end) != ']' && pattern.byte(end) != '[' {
+            end += if pattern.byte(end) == '\\' { 2 } else { 1 }
+        }
+        if end+8 > pattern.len() || !pattern[end..].starts_with("]+(?<!") ||
+           byte_at(pattern, end+6) != c || byte_at(pattern, end+7) != ')' ||
+           (byte_at(pattern, end+8) is '*' | '+' | '?' | '{') {
+            at += 1
+            continue
+        }
+        let class_text = pattern[at+5..end+1]
+        let literal = pattern[at+3..at+4]
+        let edge = "[$class_text&&[^$literal]]"
+        out.push(pattern[start..at])
+        out.push("$edge(?:$class_text*$edge)?")
+        at = end+8
+        start = at
+    }
+    out.push(pattern[start..])
+    out
+}
+
+@derive(Copy)
+priv struct Subcall {
+    slot: u64
+    original: u64
+}
+
+// Expand backward calls to a named expression without nested captures.
+// Its last participating call updates the original group. Keep recursive
+// and forward calls unsupported and bound the size of the expanded program.
+priv fn lower_subcalls(pattern: str, mut calls: Vec<Subcall>) -> str {
+    if !pattern.contains("\\g<") { return pattern.clone() }
+    let names: Map<str, (u64, str)> = Map.new()
+    let pending: Vec<(str, u64, u64)> = []
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    let group: u64 = 0
+    let brackets: u64 = 0
+    while i < pattern.len() {
+        let c = pattern.byte(i)
+        if c == '\\' {
+            if brackets == 0 && pattern[i..].starts_with("\\g<") {
+                let end = pattern[i+3..].find(">") ?? NO_SLOT
+                if end == NO_SLOT { return pattern.clone() }
+                let key = pattern[i+3..i+3+end]
+                let .Some(definition) = names.lookup(key) else { return pattern.clone() }
+                if calls.len() >= 128 || out.len() + definition.1.len() > 65536 { return pattern.clone() }
+                group += 1
+                calls.push(Subcall { slot: group, original: definition.0 })
+                out.push(pattern[start..i])
+                out.push("(${definition.1})")
+                i += end+4
+                start = i
+            } else { i += 2 }
+            continue
+        }
+        if c == '[' { brackets += 1 }
+        if brackets != 0 {
+            if c == ']' { brackets -= 1 }
+            i += 1
+            continue
+        }
+        if c == '(' {
+            if pattern[i..].starts_with("(?<") && ident(byte_at(pattern, i+3)) {
+                let end = pattern[i+3..].find(">") ?? NO_SLOT
+                if end == NO_SLOT { return pattern.clone() }
+                group += 1
+                let key = pattern[i+3..i+3+end].clone()
+                i += end+4
+                pending.push((key, group, i))
+                continue
+            }
+            if byte_at(pattern,i+1) != '?' { group += 1 }
+            pending.push(("", 0, 0))
+        } else if c == ')' {
+            let top = pending.pop() ?? ("", 0, 0)
+            if top.1 != 0 && top.1 == group && !names.contains(top.0) {
+                names.insert(top.0, (group, pattern[top.2..i].clone()))
+            }
+        }
+        i += 1
+    }
+    out.push(pattern[start..])
+    out
+}
+// An anchored atomic prefix can be evaluated before the remaining matcher.
+// Commit each repetition independently so the tail cannot backtrack into
+// an earlier separator. Groups enclosing the prefix still start at zero.
+priv struct AtomicPrefix {
+    unit: regex.Matcher
+    count: u64
+    enclosing: u64
+}
+
+priv fn extract_atomic(pattern: str, flags: str, mut prefix: Vec<AtomicPrefix>) -> str {
+    if !pattern.starts_with("\\A") || !pattern.contains("(?>") { return pattern.clone() }
+    let start: u64 = 2
+    while byte_at(pattern, start) == '(' && byte_at(pattern, start+1) != '?' { start += 1 }
+    if !pattern[start..].starts_with("(?>") { return pattern.clone() }
+    let pos = start + 3
+    let depth: u64 = 0
+    let brackets: u64 = 0
+    while pos < pattern.len() {
+        let c = pattern.byte(pos)
+        if c == '\\' { pos += 2; continue }
+        if c == '[' { brackets += 1 }
+        if brackets > 0 {
+            if c == ']' { brackets -= 1 }
+        } else if c == '(' {
+            if byte_at(pattern, pos+1) != '?' || byte_at(pattern, pos+2) == '<' { return pattern.clone() }
+            depth += 1
+        } else if c == ')' {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        pos += 1
+    }
+    if pos >= pattern.len() { return pattern.clone() }
+    let unit = pattern[start+3..pos].clone()
+    pos += 1
+    let count: u64 = 1
+    if byte_at(pattern, pos) == '{' {
+        pos += 1
+        let first = pos
+        while digit(byte_at(pattern, pos)) { pos += 1 }
+        if pos == first || byte_at(pattern, pos) != '}' { return pattern.clone() }
+        count = std.num.parse_u64(pattern[first..pos]) ?? NO_SLOT
+        if count > 100000 { return pattern.clone() }
+        pos += 1
+    }
+    if (byte_at(pattern, pos) is '+' | '*' | '?' | '{') || pattern[pos..].contains("|") { return pattern.clone() }
+    let expr = "$flags${matcher_options(unit)}"
+    let compiled = regex.Matcher.compile(expr, regex.CompileOptions {}) catch {
+        regex.Refused { .. } => { return pattern.clone() },
+    }
+    prefix.push(AtomicPrefix { unit: compiled, count, enclosing: start-2 })
+    "${pattern[2..start]}${pattern[pos..]}"
+}

@@ -20,7 +20,17 @@ priv fn gem_script_path(spec: GemInfo, cmd: str) -> str {
 priv fn gem_preflight(home: str, pkg: GemPackage) needs { std.sys.Fs } fails { GemError, std.sys.IoError } {
     let spec = pkg.info
     let label = "${spec.name}-${spec.version}"
-    if !spec.extensions.is_empty() {
+    // This ABI ships inside the interpreter. The source gem also carries
+    // the shared Ruby wrappers. Never execute extconf.rb from an archive.
+    let built_in = spec.extensions.len() == 1 && match spec.name {
+        "blood-ruby-inflector" => spec.version == ENGINE_VERSION && spec.extensions[0] == "ext/blood_ruby_inflector/extconf.rb",
+        // These gems ship working Ruby fallbacks and rescue LoadError
+        // when the optional native escape helpers aren't available.
+        "cgi" => spec.version == "0.5.2" && spec.extensions[0] == "ext/cgi/escape/extconf.rb",
+        "erb" => spec.version == "6.1.0" && spec.extensions[0] == "ext/erb/escape/extconf.rb",
+        _ => false,
+    }
+    if !spec.extensions.is_empty() && !built_in {
         fail gem_error("$label requires a native extension (${spec.extensions[0]}). This installer accepts pure Ruby packages.")
     }
     for file in pkg.files {
@@ -86,6 +96,17 @@ priv fn gem_launcher(home: str, info: GemInfo, cmd: str) needs { std.sys.Fs } fa
     file.commit()?
 }
 
+// The entire private staging directory is published by one rename. Create
+// each member exclusively so a duplicate cannot replace a previous entry.
+// A second atomic rename and durability barrier per member would serialize
+// thousands of filesystem flushes on large source gems.
+priv fn stage_member(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    let written = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(fd)?
+    if written is .Err(err) { fail err }
+}
+
 priv fn gem_publish(home: str, pkg: GemPackage) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, GemError } {
     let label = "${pkg.info.name}-${pkg.info.version}"
     let lib = std.path.join(home, "gems")
@@ -113,7 +134,7 @@ priv fn gem_publish(home: str, pkg: GemPackage) -> bool needs { std.sys.Fs, std.
         for entry in pkg.files {
             let file = std.path.join(stage, entry.path)
             if (try std.path.parent(file)) is .Ok(dir) { std.sys.Fs.make_dir_all(dir)? }
-            std.sys.Fs.write(file, entry.data)?
+            stage_member(file, entry.data)?
         }
         std.sys.write_text(std.path.join(stage, GEM_MANIFEST), std.json.encode(pkg.info))?
         std.sys.Fs.rename(stage, dst)?

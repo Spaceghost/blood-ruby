@@ -1,7 +1,7 @@
 namespace blood_ruby
 
 @derive(Copy, Eq)
-priv enum MethodKind { Ruby, Reader, Writer, Closure }
+priv enum MethodKind { Ruby, Reader, Writer, Closure, Native }
 
 @derive(Copy, Eq)
 priv enum Visibility { Public, Private, Protected, ModuleFunction }
@@ -33,7 +33,7 @@ priv struct Klass {
 }
 
 @derive(Copy, Eq)
-priv enum Flow { Normal, Return, Break, Next, Raise, Exit, Throw, Jump, OuterBreak, OuterNext, OuterRedo }
+priv enum Flow { Normal, Return, Break, Next, Raise, Exit, Throw, Jump, OuterBreak, OuterNext, OuterRedo, Suspend, Cancel }
 
 @derive(Copy)
 priv struct Signal {
@@ -74,6 +74,7 @@ priv struct Frame {
     block: Value = .Nil
     lambda: bool = false
     called: u64 = 0
+    callee: u64 = 0
     visibility: Visibility = .Public
     saved_match: Value = .Nil
     block_given: bool = false
@@ -83,16 +84,37 @@ priv struct Vm {
     pid: i64 = 0
     heap: Heap = Heap {}
     features: Features = Features {}
+    basic: u64 = 0
+    exception_class: u64 = 0
+    system_exit_class: u64 = 0
+    comparable: u64 = 0
     regexp_class: u64 = 0
     match_class: u64 = 0
     encoding_class: u64 = 0
+    gb: GbTable = GbTable {}
     rational_class: u64 = 0
     enum_class: u64 = 0
     enumerable: u64 = 0
     method_class: u64 = 0
+    unbound_class: u64 = 0
     binding_class: u64 = 0
     struct_class: u64 = 0
+    masked: Map<u64, bool> = Map.new()
+    custom_index: bool = false
+    set_loaded: bool = false
+    threads: bool = false
+    fiber_class: u64 = 0
+    fiber: Value = .Nil
+    fiber_level: u64 = 0
+    fiber_start: u64 = 0
+    fiber_catches: u64 = 0
     io_class: u64 = 0
+    file_class: u64 = 0
+    dir_class: u64 = 0
+    stringio_class: u64 = NO_SLOT
+    files: Map<u64, OpenStream> = Map.new()
+    comparisons: Vec<(u64,u64)> = []
+    stat_class: u64 = 0
     stdout_id: u64 = 0
     stderr_id: u64 = 0
     traces: Map<u64, Value> = Map.new()
@@ -105,6 +127,9 @@ priv struct Vm {
     code: Program
     classes: Vec<Klass> = []
     constants: Map<str, Value> = Map.new()
+    private_constants: Map<str, bool> = Map.new()
+    deprecated: Map<str, bool> = Map.new()
+    warnings: Map<str, bool> = Map.new()
     globals: Map<u64, Value> = Map.new()
     regs: Vec<Value> = []
     frames: Vec<Frame> = []
@@ -146,10 +171,21 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
         "Symbol", "String", "Array", "Hash", "Range", "Proc", "Numeric", "Module",
     ]
     for name in core { let _ = create_class(mut vm, name, 0, false) }
+    vm.basic = create_class(mut vm, "BasicObject", 0, false)
+    vm.classes[0].parent = vm.basic
     vm.classes[5].parent = 13
     vm.classes[6].parent = 13
     vm.classes[1].parent = 14
+    init_comparable(mut vm)
+    // Built-in Module methods take precedence over included mixins.
+    let module_methods: Vec<str> = ["include", "prepend", "ancestors", "included_modules", "include?", "name"]
+    for method in module_methods {
+        let sym = symbol_id(mut vm, method)
+        vm.classes[14].methods.insert(sym, Method { owner: 14, id: sym, kind: .Native })
+    }
     let exc = create_class(mut vm, "Exception", 0, false)
+    vm.exception_class = exc
+    vm.system_exit_class = create_class(mut vm, "SystemExit", exc, false)
     let std_error = create_class(mut vm, "StandardError", exc, false)
     let errors: Vec<str> = [
         "RuntimeError", "ArgumentError", "TypeError", "ZeroDivisionError", "RangeError",
@@ -166,15 +202,18 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let kernel = create_class(mut vm, "Kernel", 0, true)
     vm.classes[0].mixins.push(kernel)
     let _ = create_class(mut vm, "GC", 0, true)
+    let _ = create_class(mut vm, "Warning", 0, true)
     let enumerable = create_class(mut vm, "Enumerable", 0, true)
     vm.enumerable = enumerable
     vm.rational_class = create_class(mut vm, "Rational", 13, false)
     vm.enum_class = create_class(mut vm, "Enumerator", 0, false)
     vm.classes[vm.enum_class].mixins.push(enumerable)
     vm.method_class = create_class(mut vm, "Method", 0, false)
+    vm.unbound_class = create_class(mut vm, "UnboundMethod", 0, false)
     vm.struct_class = create_class(mut vm, "Struct", 0, false)
     vm.binding_class = create_class(mut vm, "Binding", 0, false)
     let script_error = create_class(mut vm, "ScriptError", exc, false)
+    let _ = create_class(mut vm, "NotImplementedError", script_error, false)
     let _ = create_class(mut vm, "SyntaxError", script_error, false)
     let _ = create_class(mut vm, "LoadError", script_error, false)
     vm.classes[9].mixins.push(enumerable)
@@ -189,6 +228,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("Regexp::EXTENDED", .Int(2))
     vm.constants.insert("Regexp::MULTILINE", .Int(4))
     init_encodings(mut vm, std_error)
+    init_fibers(mut vm, std_error)
     let _ = create_class(mut vm, "ObjectSpace", 0, true)
     if !(std.os.target() is .Wasm) {
         let _ = create_class(mut vm, "Process", 0, true)
@@ -197,13 +237,35 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     }
     vm.io_class = create_class(mut vm, "IO", 0, false)
     let io = vm.io_class
-    let _ = create_class(mut vm, "File", io, false)
-    let _ = create_class(mut vm, "IOError", std_error, false)
+    vm.file_class = create_class(mut vm, "File", io, false)
+    vm.stat_class = create_class(mut vm, "File::Stat", 0, false)
+    init_file_constants(mut vm)
+    let _ = create_class(mut vm, "FileTest", 0, true)
+    let sep = Value.String(alloc(mut vm.heap, Cell { text: "/", encoding: .Ascii, frozen: true }))
+    vm.constants.insert("File::SEPARATOR", sep)
+    vm.constants.insert("File::Separator", sep)
+    vm.constants.insert("File::ALT_SEPARATOR", .Nil)
+    let path_sep = Value.String(alloc(mut vm.heap, Cell { text: ":", encoding: .Ascii, frozen: true }))
+    vm.constants.insert("File::PATH_SEPARATOR", path_sep)
+    vm.dir_class = create_class(mut vm, "Dir", 0, false)
+    vm.classes[vm.dir_class].mixins.push(vm.enumerable)
+    rebuild_chains(mut vm)
+    let io_error = create_class(mut vm, "IOError", std_error, false)
+    let _ = create_class(mut vm, "EOFError", io_error, false)
     let system_error = create_class(mut vm, "SystemCallError", std_error, false)
     let _ = create_class(mut vm, "Errno", 0, true)
-    let _ = create_class(mut vm, "Errno::ENOENT", system_error, false)
-    let _ = create_class(mut vm, "Errno::EACCES", system_error, false)
-    let _ = create_class(mut vm, "Errno::EISDIR", system_error, false)
+    let errors: Vec<(str, i64)> = [
+        ("EPERM", 1), ("ENOENT", 2), ("ESRCH", 3), ("EINTR", 4), ("EIO", 5), ("EBADF", 9), ("ECHILD", 10), ("EAGAIN", 11),
+        ("ENOMEM", 12), ("EACCES", 13), ("EFAULT", 14), ("EBUSY", 16), ("EEXIST", 17), ("EXDEV", 18), ("ENODEV", 19),
+        ("ENOTDIR", 20), ("EISDIR", 21), ("EINVAL", 22), ("ENFILE", 23), ("EMFILE", 24), ("ENOTTY", 25), ("EFBIG", 27),
+        ("ENOSPC", 28), ("ESPIPE", 29), ("EROFS", 30), ("EPIPE", 32), ("EDOM", 33), ("ERANGE", 34), ("ENAMETOOLONG", 36),
+        ("ENOSYS", 38), ("ENOTEMPTY", 39), ("ELOOP", 40), ("EOVERFLOW", 75), ("EILSEQ", 84), ("ENOTSUP", 95), ("ETIMEDOUT", 110),
+    ]
+    for item in errors {
+        let _ = create_class(mut vm, "Errno::${item.0}", system_error, false)
+        vm.constants.insert("Errno::${item.0}::Errno", .Int(item.1))
+    }
+    vm.constants.insert("Errno::EWOULDBLOCK", vm.constants.lookup("Errno::EAGAIN") ?? .Nil)
     vm.stdout_id = symbol_id(mut vm, "$$stdout")
     vm.stderr_id = symbol_id(mut vm, "$$stderr")
     let stdout = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class }))
@@ -218,7 +280,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("ARGV", vector)
     let engine = string_value(mut vm.heap, "blood-ruby")
     vm.constants.insert("RUBY_ENGINE", engine)
-    let version = string_value(mut vm.heap, "0.3.0")
+    let version = string_value(mut vm.heap, ENGINE_VERSION.clone())
     vm.constants.insert("RUBY_ENGINE_VERSION", version)
     let ruby = string_value(mut vm.heap, RUBY_TARGET.clone())
     let platform = string_value(mut vm.heap, platform_name())
@@ -227,6 +289,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("RUBY_PLATFORM", platform)
     vm.constants.insert("RUBY_DESCRIPTION", desc)
     vm.constants.insert("RUBY_PATCHLEVEL", .Int(0))
+    init_rbconfig(mut vm)
     let file = string_value(mut vm.heap, vm.code.file.clone())
     let zero = symbol_id(mut vm, "$0")
     vm.globals.insert(zero, file)
@@ -251,7 +314,7 @@ priv fn inherits(vm: Vm, child: u64, ancestor: u64) -> bool {
     let k = child
     loop {
         if k == ancestor || vm.classes[k].chain.contains(ancestor) { return true }
-        if k == 0 { return false }
+        if k == vm.basic { return false }
         k = vm.classes[k].parent
     }
 }
@@ -274,7 +337,7 @@ priv fn lookup_method(vm: Vm, class_id: u64, name: u64, singleton: bool) -> Opti
                 }
             }
         }
-        if k == 0 { return .None }
+        if k == vm.basic { return .None }
         k = vm.classes[k].parent
     }
 }
@@ -312,29 +375,17 @@ priv fn no_method(mut vm: Vm, recv: Value, name: str) -> Value {
     problem(mut vm, "NoMethodError", "undefined method '$name' for $klass")
 }
 
-priv fn collect(mut vm: Vm) {
+priv fn collect(mut vm: Vm) needs { std.sys.Fs } {
     let _ = collect_live(mut vm, false)
 }
 
-priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> {
+priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.Fs } {
     let work: Vec<Value> = []
-    for v in vm.regs { mark(mut work, v) }
+    mark(mut work, vm.fiber)
+    mark_stack(mut work, vm.regs, vm.frames, vm.handlers)
     for v in vm.roots { mark(mut work, v) }
     for v in vm.catches { mark(mut work, v) }
     for v in vm.at_exit { mark(mut work, v) }
-    for f in vm.frames {
-        mark(mut work, f.receiver)
-        mark(mut work, f.outer)
-        mark(mut work, f.env)
-        mark(mut work, f.given)
-        mark(mut work, f.block)
-        mark(mut work, f.saved_match)
-        mark(mut work, f.keywords)
-    }
-    for handler in vm.handlers {
-        mark(mut work, handler.saved.value)
-        mark(mut work, handler.previous)
-    }
     for cls in vm.classes {
         mark(mut work, cls.keyword_init)
         for value in cls.fields { mark(mut work, value) }
@@ -348,6 +399,12 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> {
     mark(mut work, vm.signal.value)
     mark(mut work, vm.last_match)
     let objects = sweep(mut vm.heap, work, snapshot)
+    if vm.files.len() > 0 {
+        for i in 0..vm.heap.free.len() {
+            let id = vm.heap.free[i]
+            if vm.files.contains(id) { let _ = close_stream(mut vm, id) }
+        }
+    }
     if vm.matchers.len() > 32 { sweep_patterns(mut vm) }
     objects
 }
@@ -361,7 +418,7 @@ test "classes, fields and exception ancestry" {
     assert get_field(vm, obj, 2) == .Int(12)
     assert class_name(vm, obj) == "Counter"
     vm.roots.push(obj)
-    collect(mut vm)
+    provide { std.sys.MemFs } { collect(mut vm) }
     assert class_name(vm, obj) == "Counter"
     let _ = no_method(mut vm, obj, "other")
     assert vm.signal.kind == .Raise

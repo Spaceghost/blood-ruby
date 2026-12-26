@@ -1,0 +1,121 @@
+namespace blood_ruby
+
+test "fibers preserve stack, block yields and multiple values across resume depths" {
+    check_ruby(r##"
+        def forward(n)
+          x = "local"
+          val = yield n*3
+          "#{x}:#{val}"
+        end
+        f = Fiber.new do |n|
+          a = forward(n) do |i|
+            Fiber.yield(i, n)
+          end
+          b = Fiber.yield(a)
+          [a,b]
+        end
+        p [Fiber.current.alive?, f.alive?, f.resume(4)]
+        GC.start
+        def resume_at_depth(f, n)
+          return f.resume("ok") if n == 0
+          resume_at_depth(f, n-1)
+        end
+        p resume_at_depth(f,7)
+        GC.start
+        p f.resume("one","two")
+        p f.alive?
+        begin
+          f.resume
+        rescue FiberError => e
+          p e.message
+        end
+        "##, "[true, true, [12, 4]]\n\"local:ok\"\n[\"local:ok\", [\"one\", \"two\"]]\nfalse\n\"attempt to resume a terminated fiber\"\n")?
+}
+
+test "suspended and escaped closures update the same bindings through collection" {
+    check_ruby(r##"
+        f = Fiber.new do
+          x = "a"
+          y = Fiber.yield(proc { |n| x += n })
+          Fiber.yield x
+          [x,y]
+        end
+        writer = f.resume
+        GC.start
+        p writer.call("b")
+        p f.resume(9)
+        p writer.call("c")
+        p f.resume
+        p writer.call("d")
+        "##, "\"ab\"\n\"ab\"\n\"abc\"\n[\"abc\", 9]\n\"abcd\"\n")?
+}
+
+test "nested fibers inherit independent storage and blocking modes" {
+    check_ruby(r##"
+        p Fiber.current.blocking?,Fiber.blocking?,Fiber.current.storage
+        Fiber[:x] = 42
+        f = Fiber.new do
+          p [Fiber.blocking?,Fiber["x"]]
+          Fiber[:x] = 41
+          c = Fiber.new(blocking: true) { |s| Fiber.yield [s,Fiber[:x],Fiber.blocking?]; :done }
+          p c.resume("hey")
+          Fiber.yield
+          [c.resume, Fiber[:x]]
+        end
+        p f.resume
+        GC.start
+        p Fiber[:x],f.resume
+        p Fiber.new(storage: nil) { Fiber[:x] }.resume
+        "##, "true\n1\nnil\n[false, 42]\n[\"hey\", 41, 1]\nnil\n42\n[:done, 41]\nnil\n")?
+}
+
+test "resume, raise and kill unwind protected handlers in the correct context" {
+    check_ruby(r##"
+        log = []
+        f = Fiber.new do
+          begin
+            Fiber.yield :go
+          rescue RuntimeError => e
+            Fiber.yield e.message
+            log << $!.message
+          ensure
+            log << :finished
+          end
+          7
+        end
+        p f.resume, f.raise("hi"), $!, f.resume, log
+        f = Fiber.new do
+          begin
+            Fiber.yield 1
+          ensure
+            log << $!
+          end
+        end
+        p f.resume, f.kill == f, f.alive?, log
+        begin
+          Fiber.yield
+        rescue FiberError => e
+          p e.message
+        end
+        "##, ":go\n\"hi\"\nnil\n7\n[\"hi\", :finished]\n1\ntrue\nfalse\n[\"hi\", :finished, nil]\n\"attempt to yield on a not resumed fiber\"\n")?
+}
+
+test "nonlocal returns and uncaught errors respect fiber boundaries" {
+    check_ruby(r##"
+        def leave
+          Fiber.new { return 5 }.resume
+        end
+        begin
+          p leave
+        rescue LocalJumpError => e
+          p e.class
+        end
+        begin
+          Fiber.new { raise "problem" }.resume
+        rescue => e
+          p [e.class, e.message]
+        end
+        f = Fiber.new { Fiber.yield 2; 3 }
+        p f.resume, f.resume
+        "##, "LocalJumpError\n[RuntimeError, \"problem\"]\n2\n3\n")?
+}

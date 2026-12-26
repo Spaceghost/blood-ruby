@@ -1,6 +1,6 @@
 namespace blood_ruby
 
-priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs { RubyRuntime } {
     let owner = vm.frames[vm.frames.len()-1].owner
     if ins.z == 2 {
         let cls = singleton_owner(mut vm, parent)
@@ -18,6 +18,7 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     let parent_id: u64 = if parent is .Class(k) { k } else { 0 }
     if parent != .Nil && !(parent is .Class(_)) { return problem(mut vm, "TypeError", "superclass must be a Class") }
     let cls: u64 = 0
+    if vm.features.autoloads.remove(name).is_some() { let _ = vm.constants.remove(name) }
     if vm.constants.lookup(name) is .Some(old) {
         let .Class(id) = old else { return problem(mut vm, "TypeError", "$name is not a class") }
         if vm.classes[id].is_module != (ins.z == 1) { return problem(mut vm, "TypeError", "class/module mismatch for $name") }
@@ -33,18 +34,30 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     call_frame(mut vm, frame, none)
 }
 
-priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) -> Value needs { RubyRuntime } {
     let name = vm.code.names[ins.y]
+    if (name == "TOPLEVEL_BINDING" || name == "::TOPLEVEL_BINDING") && !vm.constants.contains("TOPLEVEL_BINDING") {
+        let top = binding_at(mut vm, 0)
+        vm.constants.insert("TOPLEVEL_BINDING", top)
+    }
     if ins.z != 0 && !(recv is .Class(_)) { return problem(mut vm, "TypeError", "expected a class or module") }
     let owner = if ins.z != 0 && recv is .Class(k) { k } else { frame.owner }
     if vm.classes[owner].attached != NO_SLOT { owner = vm.classes[owner].attached }
+    if !vm.deprecated.is_empty() && (vm.warnings.lookup("deprecated") ?? false) {
+        let key = qualified(vm, owner, name)
+        if vm.deprecated.contains(key) { emit_output(mut vm, true, "warning: constant $key is deprecated\n") }
+    }
+    if (ins.z != 0 || name.starts_with("::")) && !vm.private_constants.is_empty() {
+        let key = qualified(vm, owner, name)
+        if vm.private_constants.contains(key) { return problem(mut vm, "NameError", "private constant $key referenced") }
+    }
     if owner != 0 && !name.starts_with("::") {
         if vm.classes[owner].name == "Math" {
             if name == "PI" { return .Float(std.f64.PI) }
             if name == "E" { return .Float(std.f64.E) }
         }
         let key = qualified(vm, owner, name)
-        if vm.constants.lookup(key) is .Some(v) { return v }
+        if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
         if ins.z == 0 {
             let scopes = vm.code.functions[frame.fun].nesting
             let i = scopes.len()
@@ -52,19 +65,27 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
                 i -= 1
                 let path = vm.code.names[scopes[i]]
                 if path == vm.classes[owner].name { continue }
-                if vm.constants.lookup("${path}::$name") is .Some(v) { return v }
+                let scope = "${path}::$name"
+                if vm.constants.lookup(scope) is .Some(v) { return resolve_autoload(mut vm, scope, v) }
             }
         }
-        let cls = vm.classes[owner].parent
+        let cls = owner
         while cls != 0 {
-            let key = qualified(vm, cls, name)
-            if vm.constants.lookup(key) is .Some(v) { return v }
+            if cls != owner {
+                let key = qualified(vm, cls, name)
+                if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
+            }
+            for mod_id in vm.classes[cls].chain {
+                if mod_id == cls { continue }
+                let key = qualified(vm, mod_id, name)
+                if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
+            }
             cls = vm.classes[cls].parent
         }
     }
     if owner == 0 || ins.z == 0 || name.starts_with("::") {
         let key = qualified(vm, 0, name)
-        if vm.constants.lookup(key) is .Some(v) { return v }
+        if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
     }
     if vm.code.symbols.lookup("const_missing") is .Some(sym) && lookup_method(vm, owner, sym, true) is .Some(m) {
         return invoke_method(mut vm, m, .Class(owner), [.Symbol(ins.y)], .Nil)
@@ -72,7 +93,7 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
     problem(mut vm, "NameError", "uninitialized constant $name")
 }
 
-priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock } {
+priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
     let f = vm.frames[fi]
     let base = f.base
     let pc = f.pc
@@ -116,6 +137,10 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock 
                 write_outer(mut vm, f, y, z, value)
             },
             .Defined => {
+                if !vm.set_loaded && (vm.code.names[y] is "Set" | "::Set" | "to_set") { ensure_set(mut vm) }
+                if !vm.threads && (thread_name(vm.code.names[y]) || (ins.w != NO_SLOT && ins.w > 0 && thread_name(vm.code.names[ins.w-1]))) {
+                    ensure_threads(mut vm)
+                }
                 let yes = is_defined(vm, f, ins)
                 vm.regs[x] = if yes { string_value(mut vm.heap, vm.code.names[z].clone()) } else { .Nil }
             },
@@ -137,6 +162,8 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock 
                 if vm.traces.contains(y) { trace_assignment(mut vm, y, value) }
             },
             .Const => {
+                if !vm.set_loaded && (vm.code.names[y] is "Set" | "::Set") { ensure_set(mut vm) }
+                if !vm.threads && thread_name(vm.code.names[y]) { ensure_threads(mut vm) }
                 let recv = vm.regs[x]
                 let v = get_constant(mut vm, f, ins, recv)
                 vm.regs[x] = v
@@ -152,6 +179,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock 
                 }
                 let name = qualified(vm, owner, vm.code.names[y])
                 if vm.regs[x] is .Class(id) && vm.classes[id].name.is_empty() { vm.classes[id].name = name.clone() }
+                let _ = vm.features.autoloads.remove(name)
                 vm.constants.insert(name, vm.regs[x])
             },
             .Array => {
@@ -249,10 +277,11 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock 
             .Get => {
                 let recv = vm.regs[base + y]
                 let key = vm.regs[base + z]
-                let value = if recv is .Hash(i) {
-                    hash_read(mut vm, i, key)
-                } else if recv is .Object(_) | .Proc(_) | .Class(_) {
+                let value = if recv is .Object(_) | .Proc(_) | .Class(_) ||
+                                (vm.custom_index && find_method(vm, recv, ins.w).is_some()) {
                     send(mut vm, recv, ins.w, [key], .Nil)
+                } else if recv is .Hash(i) {
+                    hash_read(mut vm, i, key)
                 } else {
                     index_read(mut vm, recv, key, .Nil)
                 }
@@ -262,7 +291,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock 
                 let recv = vm.regs[x]
                 let key = vm.regs[base + y]
                 let value = vm.regs[base + z]
-                if recv is .Object(_) {
+                if recv is .Object(_) | .Class(_) | .String(_) || (vm.custom_index && find_method(vm, recv, ins.w).is_some()) {
                     let _ = send(mut vm, recv, ins.w, [key, value], .Nil)
                 } else {
                     let _ = index_write(mut vm, recv, key, value)
@@ -288,14 +317,15 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock 
             .BitAnd | .BitOr | .Xor | .Shl | .Shr | .CaseEq | .Match | .NotMatch => {
                 let a = vm.regs[base + y]
                 let b = if ins.immediate { Value.Int(z.to_i64()) } else { vm.regs[base + z] }
-                let result = if (ins.op is .Match | .NotMatch) && !(a is .Object(_) && find_method(vm, a, ins.w).is_some()) {
-                    regexp_op(mut vm, ins.op, a, b)
-                } else if a is .Int(i) && b is .Int(j) {
+                let result = if a is .Int(i) && b is .Int(j) {
                     int_op(mut vm, ins.op, i, j)
-                } else if a is .Object(_) && ins.w != 0 && find_method(vm, a, ins.w).is_some() {
+                } else if a is .Object(o) && ins.w != 0 && (find_method(vm, a, ins.w).is_some() ||
+                          (vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
                     send(mut vm, a, ins.w, [b], .Nil)
+                } else if ins.op is .Match | .NotMatch {
+                    regexp_op(mut vm, ins.op, a, b)
                 } else {
-                    binary(mut vm, ins.op, a, b)
+                    operator_value(mut vm, ins.op, a, b)
                 }
                 if vm.signal.kind == .Normal { vm.regs[x] = result }
             },
@@ -342,15 +372,32 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs, std.sys.Clock 
                 let recv = if (ins.w & SELF_CALL) != 0 { f.receiver } else { vm.regs[x] }
                 let explicit = (ins.w & EXPLICIT_CALL) != 0
                 let fast_block = (ins.w & PASS_BLOCK) == 0 || (vm.regs[x + z + 1] is .Proc(_) | .Symbol(_) | .Nil)
-                if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && find_method(vm, recv, y) is .Some(m) &&
+                if (ins.w & (SPLAT_ARGS | YIELD_CALL)) == YIELD_CALL && f.given is .Proc(id) &&
+                   vm.heap.cells[id].callback == .Ruby {
+                    let callee = proc_frame(vm, id, .Nil, x)
+                    vm.frames[fi].pc = pc
+                    if push_frame(mut vm, callee, x + 1, z) { return .Enter }
+                } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && recv is .Proc(id) &&
+                   vm.heap.cells[id].callback == .Ruby && (vm.code.names[y] is "call" | "[]" | "yield") &&
+                   !find_method(vm, recv, y).is_some() {
+                    let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
+                    let callee = proc_frame(vm, id, given, x)
+                    vm.frames[fi].pc = pc
+                    if push_frame(mut vm, callee, x + 1, z) { return .Enter }
+                } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && find_method(vm, recv, y) is .Some(m) &&
                    m.kind == .Ruby && (!explicit || visible(vm, m, f.receiver)) {
                     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
-                    let callee = Frame { fun: m.id, owner: m.owner, receiver: recv, given, dest: x }
+                    let callee = Frame { fun: m.id, owner: m.owner, receiver: recv, given, dest: x, callee: y }
                     vm.frames[fi].pc = pc
                     if push_frame(mut vm, callee, x + 1, z) { return .Enter }
                 } else {
                     vm.regs[x] = recv
+                    vm.frames[fi].pc = pc
                     let result = slow_call(mut vm, f, ins, x)
+                    if vm.signal.kind == .Suspend {
+                        vm.signal.dest = x
+                        return .Paused
+                    }
                     vm.regs[x] = result
                 }
             },
@@ -420,12 +467,12 @@ pub struct Output {
 }
 
 pub fn execute(move prog: Program, args: Vec<str>) -> Output {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory } {
         run_program(prog, args, SearchPaths {})
     }
 }
 
-priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Clock } {
+priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> Output needs { RubyRuntime } {
     let vm = new_vm(prog, args)
     install_paths(mut vm, paths)
     let main_obj = Value.Object(alloc(mut vm.heap, Cell { flag: true }))
@@ -437,7 +484,7 @@ priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> O
         }
         let _ = run_frames(mut vm, 0)
     }
-    while !vm.at_exit.is_empty() {
+    while vm.signal.kind != .Exit && !vm.at_exit.is_empty() {
         let handler = vm.at_exit.pop() ?? Value.Nil
         let pending = vm.signal
         let top = vm.roots.len()
@@ -449,10 +496,13 @@ priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> O
         if vm.signal.kind == .Normal { vm.signal = pending }
         vm.roots.truncate(top)
     }
+    close_streams(mut vm)
     let status: u8 = 0
     let sig = vm.signal
     if sig.kind == .Exit {
         status = int_or(sig.value, 0).to_u8()
+    } else if sig.kind == .Raise && sig.value is .Object(obj) && inherits(vm, vm.heap.cells[obj].klass, vm.system_exit_class) {
+        status = int_or(vm.heap.cells[obj].extra, 0).to_u8()
     } else if sig.kind != .Normal {
         let kind_name = if sig.kind == .Raise { class_name(vm, sig.value) } else { "LocalJumpError" }
         let message = if sig.kind == .Raise { show_value(vm, sig.value, false) } else { "unexpected control transfer" }

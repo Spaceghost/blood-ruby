@@ -1,0 +1,255 @@
+namespace blood_ruby
+
+test "bare super in nested and escaped blocks uses method arguments, keywords and block" {
+    check_ruby(r##"
+        class Parent
+          def mix(a, *rest, tail, color:, **extra)
+            [a, rest, tail, color, extra[:other], yield]
+          end
+          def show(key)
+            "key=#{key}"
+          end
+        end
+        class Child < Parent
+          def mix(a, *rest, tail, color:, **extra)
+            a += 1
+            color = color.upcase
+            Mutex.new.synchronize { 1.times.map { super } }
+          end
+          def show(key)
+            proc { super }
+          end
+        end
+        p Child.new.mix(1,2,3, color: "red", other: 9) { :called }
+        p Child.new.show("secret").call
+        "##, "[[2, [2], 3, \"RED\", 9, :called]]\n\"key=secret\"\n")?
+}
+
+test "cooperative threads isolate fiber locals and share thread variables" {
+    check_ruby(r##"
+        p [Thread.main.equal?(Thread.current),Thread.list.length]
+        t = Thread.new(5) do |n|
+          Thread.current[:n] = n
+          Thread.current.thread_variable_set(:value,n*3)
+          Fiber.new do
+            [Thread.current[:n],Thread.current.thread_variable_get(:value)]
+          end.resume
+        end
+        p t.value, t.status, t.alive?, t.join.equal?(t), t[:n]
+        p [Thread.current[:n],Thread.list.size]
+        m = Mutex.new
+        p [m.locked?,m.try_lock,m.owned?,m.try_lock,m.unlock.equal?(m)]
+        begin
+          m.synchronize { m.lock }
+        rescue ThreadError => e
+          p [e.class,m.locked?]
+        end
+        "##, "[true, 1]\n[nil, 15]\nfalse\nfalse\ntrue\n5\n[nil, 1]\n[false, true, true, false, true]\n[ThreadError, false]\n")?
+}
+
+test "killing a sleeping thread runs ensure without injecting an exception" {
+    check_ruby(r##"
+        seen = []
+        t = Thread.new do
+          begin
+            seen << :start
+            sleep 10
+          rescue Exception
+            seen << :caught
+          ensure
+            seen << $!
+          end
+        end
+        Thread.pass until t.status == "sleep"
+        p t.kill.join.equal?(t), t.value, seen
+        u = Thread.new do
+          Thread.current.report_on_exception = false
+          raise ArgumentError, "boom"
+        end
+        begin
+          p u.value
+        rescue ArgumentError => e
+          p [e.message,u.status]
+        end
+        "##, "true\nnil\n[:start, nil]\n[\"boom\", nil]\n")?
+}
+
+test "method queries respect visibility, inheritance, aliases and hidden native methods" {
+    check_ruby(r##"
+        module Flags
+          def ready; true; end
+          private
+          def hidden; true; end
+        end
+        class Bag
+          include Flags
+          protected
+          def raw; 1; end
+          public
+          alias_method :lock_it, :freeze
+          undef :freeze
+        end
+        p [Bag.method_defined?(:ready),Bag.method_defined?("ready",false),Bag.private_method_defined?(:hidden),Bag.method_defined?(:hidden)]
+        p [Bag.method_defined?(:raw),Bag.protected_method_defined?(:raw),Bag.public_method_defined?(:raw)]
+        b = Bag.new
+        p [b.respond_to?(:freeze),Bag.method_defined?(:freeze),b.lock_it.frozen?]
+        begin
+          b.freeze
+        rescue => error
+          p error.class
+        end
+        module Hidden
+          VALUE = 12
+          private_constant :VALUE
+          p VALUE
+        end
+        p [defined?(Hidden::VALUE),Hidden.const_defined?(:VALUE),Hidden.const_get(:VALUE),Hidden.constants(false)]
+        begin
+          Hidden::VALUE
+        rescue NameError => e
+          p e.message
+        end
+        Hidden.public_constant :VALUE
+        p Hidden::VALUE
+        "##, "[true, false, true, false]\n[true, true, false]\n[false, false, true]\nNoMethodError\n12\n[nil, true, 12, []]\n\"private constant Hidden::VALUE referenced\"\n12\n")?
+}
+
+test "regexp union escapes literals and scopes each set of options" {
+    check_ruby(r##"
+        p Regexp.escape("ab cd-#[]()$&+?/\n")
+        re = Regexp.union([/app/i, "b.c", /z.x/m])
+        p re.source
+        p ["APP","B.C","bxc","b.c","z\nx"].map { |s| re.match?(s) }
+        p Regexp.union.match?(""), Regexp.union.match?("x")
+        "##, "\"ab\\\\ cd\\\\-\\\\#\\\\[\\\\]\\\\(\\\\)\\\\$$&\\\\+\\\\?/\\\\n\"\n\"(?i-mx:app)|b\\\\.c|(?m-ix:z.x)\"\n[true, false, false, true, true]\nfalse\nfalse\n")?
+}
+
+test "sets preserve insertion order, uniqueness and set algebra" {
+    check_ruby(r##"
+        require "set"
+        a = Set[1,2,3,1]
+        b = [2,4,4].to_set
+        p [a.size,a.include?(2),a.add?(1),a.delete?(4), a.to_a]
+        p [(a|b).to_a,(a&b).to_a,(a-b).to_a]
+        p [Set[1] < a, a >= Set[2,1],a == Set[3,1,2]]
+        p Set.new([1,2,2]) { |v| v * 2 }.map { |v| v * 2 }
+        "##, "[3, true, nil, nil, [1, 2, 3]]\n[[1, 2, 3, 4], [2], [1, 3]]\n[true, true, true]\n[4, 8]\n")?
+}
+
+test "GB18030 character boundaries, validity, codepoints and transcoding" {
+    check_ruby(r##"
+        s = "A你好𐍈".encode(Encoding::GB18030)
+        p [s.bytes, s.size, s.bytesize, s.encoding.name, s.valid_encoding?]
+        p [s.chars.map(&:bytes), s.codepoints, s[-1].bytes, s[1..2].bytes]
+        p s.encode("UTF-8")
+        p s.byteslice(1,1).valid_encoding?
+        p s.encode!(Encoding::UTF_8).equal?(s), s
+        p "\xFF".b.force_encoding("GB18030").encode("UTF-8", invalid: :replace)
+        "##, "[[65, 196, 227, 186, 195, 144, 48, 213, 48], 4, 9, \"GB18030\", true]\n[[[65], [196, 227], [186, 195], [144, 48, 213, 48]], [65, 50403, 47811, 2419119408], [144, 48, 213, 48], [196, 227, 186, 195]]\n\"A你好𐍈\"\nfalse\ntrue\n\"A你好𐍈\"\n\"�\"\n")?
+}
+
+test "indexed collection subclasses can override access and array sets use hash equality" {
+    check_ruby(r##"
+        class Defaults < Hash
+          def [](key)
+            super || store(key, key.to_s.upcase)
+          end
+          def []=(key, value)
+            super(key, value*2)
+          end
+        end
+        h = Defaults.new
+        p h[:yes], h.keys
+        h[:a] = 5
+        p h[:a], h[:yes]
+        p [1,2,1,2.0] - [2], [1,2,3,3].difference([3],[2])
+        p [1,2,1,3].intersection([1,2,2],[2,1]), [2,1].union([2,3],[1,4])
+        p [1,2,3,1] & [1,2], [1,2,2] | [2,3]
+        "##, "\"YES\"\n[:yes]\n10\n\"YES\"\n[1, 1, 2.0]\n[1]\n[1, 2]\n[2, 1, 3, 4]\n[1, 2]\n[1, 2, 3]\n")?
+}
+
+test "translation ranges, complements and substitutions that leave bytes unchanged" {
+    check_ruby(r##"
+        p "hey_There 123".tr("a-z_","A-Z-")
+        p "bbbaaccc".tr_s("bc","a"), "中々".tr("中","木"), "a-b".tr("\\-","_")
+        p "aabbccd".delete("a-c","^b"), "aabbcc".squeeze("^a"), "aabbcc".count("a-c","^a")
+        s = "same"
+        p s.tr!("s","s").equal?(s), s.sub!("same","same").equal?(s), s.gsub!(/same/,"same").equal?(s)
+        p s.sub!(/never/,"x"), s.gsub!("no","x"), s.tr!("z","x")
+        p "abc123!".tr("^0-9", "*"), "fish".tr("fi","")
+        "##, "\"HEY-THERE 123\"\n\"aaaa\"\n\"木々\"\n\"a_b\"\n\"bbd\"\n\"aabc\"\n4\ntrue\ntrue\ntrue\nnil\nnil\nnil\n\"***123*\"\n\"sh\"\n")?
+}
+
+test "nested edge assertions keep their captures and end offsets" {
+    check_ruby(r##"
+        p "Abc".match?(/(?=a)b/i), "x".match?(/(?=a)b|x/)
+        p ["fish","fish\n","fish\n\n","x fish","onefish"].map { |s| /\bfish\Z/.match?(s) }
+        p "userHTTPCode".gsub(/(?:(?<=([A-Za-z\d]))|\b)(HTTP)(?=\b|[^a-z])/) { "#{$1}:#{$2.downcase}" }
+        p "HTTPServerID".gsub(/(?<=[A-Z])(?=[A-Z][a-z])|(?<=[a-z\d])(?=[A-Z])/, "_")
+        "##, "false\ntrue\n[true, true, false, true, false]\n\"userr:httpCode\"\n\"HTTP_Server_ID\"\n")?
+}
+
+test "pack and unpack respect bit order, endianness, offset, Unicode and the target buffer" {
+    check_ruby(r##"
+        v = [-5,255,513,-95, 42, 1000000,-1, 2**64-1]
+        f = "cC n s> L< N q Q>"
+        b = v.pack(f)
+        p b.unpack1("H*"),b.unpack(f),b.unpack1("n",offset: 2)
+        p ["Ruby", "val", "ok"].pack("A5 Z* a4").unpack("A5 Z* a4")
+        p ["🩸".ord,97,0].pack("U*").unpack("U*")
+        p ["ab", "10ff", "10111010"].pack("H2 h* B8").unpack("C*")
+        p "test".unpack("H2H2H2H2")
+        p "hi".unpack("C3")
+        p ["Blood Ruby"].pack("m0").unpack1("m0")
+        p ["abc"].pack("m"), [1.5,-3.0].pack("GE").unpack("GE")
+        p "abc".unpack("@1C X2 C")
+        s = +"hi"
+        p [33].pack("C", buffer:s).equal?(s),s
+        "##, "\"fbff0201ffa12a000000000f4240ffffffffffffffffffffffffffffffff\"\n[-5, 255, 513, -95, 42, 1000000, -1, 18446744073709551615]\n513\n[\"Ruby\", \"val\", \"ok\\x00\\x00\"]\n[129656, 97, 0]\n[171, 1, 255, 186]\n[\"74\", \"65\", \"73\", \"74\"]\n[104, 105, nil]\n\"Blood Ruby\"\n\"YWJj\\n\"\n[1.5, -3.0]\n[98, 97]\ntrue\n\"hi!\"\n")?
+}
+
+test "replacement hashes, negative lookaheads and match offsets" {
+    check_ruby(r##"
+        table = {'"' => "&quot;", "&"=>"&amp;", ">"=>"&gt;"}
+        s = '<a><" &copy; &1; &amp; &#49; &#xA1; &'
+        re = /["><']|&(?!([a-zA-Z]+|(#\d+)|(#[xX][\dA-Fa-f]+));)/
+        p s.gsub(re,table)
+        p ["a1 b2".gsub(/\d/,{"1"=>"ONE","2"=>2}), "foo".gsub("o", {"o"=>"O"})]
+        p "xy xy".scan(/\G./)
+        p ["hello".match?(/\Ge/), "hello".match?(/\Ge/, 1)]
+        p "abc bc a".scan(/a(?!bc)/)
+        "##, "\"a&gt;&quot; &copy; &amp;1; &amp; &#49; &#xA1; &amp;\"\n[\"aONE b2\", \"fOO\"]\n[\"x\", \"y\", \" \", \"x\", \"y\"]\n[false, true]\n[\"a\"]\n")?
+}
+
+test "binary captures and substitutions do not encode UTF-8 twice" {
+    check_ruby(r##"
+        encoded = "é h&llo +".b.gsub(/([^a-zA-Z0-9_.\-~]+)/) do |m|
+          "%" + m.unpack("H2"*m.bytesize).join("%").upcase
+        end
+        p encoded
+        decoded = encoded.gsub(/((?:%[0-9A-F]{2})+)/) { |s| [s.delete("%")].pack("H*") }
+        p decoded.bytes,decoded.force_encoding("UTF-8")
+        p "🍎".b.scan(/./).map(&:bytes)
+        p "[xx]".b.gsub!(/x+/) { [0x1fa78].pack("U").b }.force_encoding("UTF-8")
+        "##, "\"%C3%A9%20h%26llo%20%2B\"\n[195, 169, 32, 104, 38, 108, 108, 111, 32, 43]\n\"é h&llo +\"\n[[240], [159], [141], [142]]\n\"[🩸]\"\n")?
+}
+
+test "caller frames, top-level bindings and warning categories" {
+    check_ruby(r##"
+        class Service
+          def self.fetch
+            new.fetch
+          end
+          def fetch
+            p caller_locations(0).map { |l| [l.class.name, l.label, l.base_label] }
+            p [caller(0,0),caller(1..-2).size,caller(3),caller(4)]
+          end
+        end
+        Service.fetch
+        p TOPLEVEL_BINDING.eval('10+1')
+        old = Warning[:deprecated]
+        Warning[:deprecated] = true
+        p Warning[:deprecated]
+        Warning[:deprecated] = old
+        "##, "[[\"Thread::Backtrace::Location\", \"Service#fetch\", \"fetch\"], [\"Thread::Backtrace::Location\", \"Service.fetch\", \"fetch\"], [\"Thread::Backtrace::Location\", \"<main>\", \"<main>\"]]\n[[], 1, [], nil]\n11\ntrue\n")?
+}

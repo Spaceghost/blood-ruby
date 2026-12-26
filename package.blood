@@ -1,6 +1,8 @@
 Package {
     name: "blood_ruby"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "blood_ruby.main"
+    // Only the native command provides these effects. The browser uses MemFs.
+    ffi: Ffi { symbols: ["chdir", "chmod", "umask"] }
     deps: [Dep { name: "regex", source: .Blood }, Dep { name: "tar", source: .Blood }, Dep { name: "yaml", source: .Blood }]
 }

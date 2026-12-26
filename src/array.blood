@@ -29,26 +29,55 @@ priv fn flatten_array(vm: Vm, id: u64, depth: i64, mut path: Vec<u64>, mut out: 
     true
 }
 
-priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.Array(id)
+    if name == "pack" { return pack_array(mut vm, id, args) }
     let n = vm.heap.cells[id].items.len()
     let first = arg_at(args, 0)
+    if name == "intersect?" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let .Array(other) = args[0] else { return problem(mut vm, "TypeError", "expected an Array") }
+        let seen = alloc(mut vm.heap, Cell {})
+        for i in 0..vm.heap.cells[id].items.len() {
+            let item = vm.heap.cells[id].items[i]
+            dict_put(mut vm.heap, seen, item, .True)
+        }
+        for item in vm.heap.cells[other].items {
+            if dict_find(vm.heap, seen, item) != NO_SLOT { return .True }
+        }
+        return .False
+    }
+    if name == "union" { return array_sets(mut vm, id, .BitOr, args) }
+    if name == "intersection" { return array_sets(mut vm, id, .BitAnd, args) }
+    if name == "difference" { return array_sets(mut vm, id, .Sub, args) }
     let mutates = name.ends_with("!") || name == "push" || name == "pop" || name == "append" ||
         name == "shift" || name == "unshift" || name == "prepend" || name == "delete" ||
-        name == "clear" || name == "concat" || name == "delete_at" || name == "fill"
+        name == "replace" || name == "clear" || name == "concat" || name == "delete_at" || name == "fill"
     if mutates && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
     match name {
         "length" | "size" => .Int(n.to_i64()),
         "empty?" => boolean(n == 0),
         "to_a" | "to_ary" => recv,
+        "replace" => {
+            if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+            let value = if first is .Array(_) { first } else { implicit_conversion(mut vm, first, "to_ary", "Array") }
+            let .Array(other) = value else { return .Nil }
+            if other != id { vm.heap.cells[id].items = vm.heap.cells[other].items.clone() }
+            recv
+        },
         "at" | "slice" => index_read(mut vm, recv, first, arg_at(args, 1)),
         "fetch" => {
-            let .Int(index) = first else { return problem(mut vm, "TypeError", "expected an Integer") }
-            let i = offset(n, index)
-            if i < n { return vm.heap.cells[id].items[i] }
+            if args.is_empty() || args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
+            let converted = implicit_int(mut vm, first)
+            if vm.signal.kind != .Normal { return .Nil }
+            let .Int(index) = converted else { return too_large(mut vm) }
+            let length = vm.heap.cells[id].items.len()
+            let i = offset(length, index)
+            if i < length { return vm.heap.cells[id].items[i] }
             if block != .Nil { return call_block(mut vm, block, [first]) }
             if args.len() > 1 { return args[1] }
-            problem(mut vm, "IndexError", "index $index outside array bounds")
+            let end = length.to_i64()
+            problem(mut vm, "IndexError", "index $index outside of array bounds: ${-end}...$end")
         },
         "first" | "last" | "pop" | "shift" | "drop" | "take" => {
             let tail = name == "last" || name == "pop"
@@ -201,4 +230,57 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
         },
         _ => no_method(mut vm, recv, name),
     }
+}
+
+// Use Hash key equality for Array set operations, including 1 vs 1.0.
+// Difference keeps the left duplicates. Intersection and union emit once,
+// in input order. Count an intersection key at most once per right array.
+priv fn array_sets(mut vm: Vm, id: u64, op: Op, others: [Value]) -> Value {
+    let table = alloc(mut vm.heap, Cell {})
+    let result: Vec<Value> = []
+    if op == .BitOr {
+        let left = vm.heap.cells[id].items.len()
+        for i in 0..left {
+            let v = vm.heap.cells[id].items[i]
+            if dict_find(vm.heap, table, v) != NO_SLOT { continue }
+            dict_put(mut vm.heap, table, v, .True)
+            result.push(v)
+        }
+    }
+    for i in 0..others.len() {
+        let .Array(right) = others[i] else { return problem(mut vm, "TypeError", "expected an Array") }
+        let n = vm.heap.cells[right].items.len()
+        for j in 0..n {
+            let v = vm.heap.cells[right].items[j]
+            let pos = dict_find(vm.heap, table, v)
+            if op == .BitOr {
+                if pos != NO_SLOT { continue }
+                dict_put(mut vm.heap, table, v, .True)
+                result.push(v)
+            } else if op == .Sub {
+                if pos == NO_SLOT { dict_put(mut vm.heap, table, v, .True) }
+            } else if i == 0 {
+                if pos == NO_SLOT { dict_put(mut vm.heap, table, v, .Int(1)) }
+            } else if pos != NO_SLOT && vm.heap.cells[table].items[pos+1] == .Int(i.to_i64()) {
+                vm.heap.cells[table].items[pos+1] = .Int((i+1).to_i64())
+            }
+        }
+    }
+    if op != .BitOr {
+        let n = vm.heap.cells[id].items.len()
+        for i in 0..n {
+            let v = vm.heap.cells[id].items[i]
+            let pos = dict_find(vm.heap, table, v)
+            if op == .Sub {
+                if pos == NO_SLOT { result.push(v) }
+            } else if others.is_empty() && pos == NO_SLOT {
+                dict_put(mut vm.heap, table, v, .True)
+                result.push(v)
+            } else if pos != NO_SLOT && vm.heap.cells[table].items[pos+1] == .Int(others.len().to_i64()) {
+                vm.heap.cells[table].items[pos+1] = .True
+                result.push(v)
+            }
+        }
+    }
+    array_value(mut vm.heap, result)
 }

@@ -86,14 +86,14 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
                 let flags = regexp_flags(vm.heap.cells[i].home)
                 let source = vm.heap.cells[i].text
                 if inspect { return "/$source/$flags" }
-                return "(?$flags:$source)"
+                return regexp_source(source, vm.heap.cells[i].home)
             }
             if vm.heap.cells[i].klass == vm.match_class {
                 let group = match_group(vm, v, .Int(0))
                 if inspect { return "#<MatchData ${format_value(vm, group, true, mut path)}>" }
                 return format_value(vm, group, false, mut path)
             }
-            if vm.heap.cells[i].klass >= 15 && inherits(vm, vm.heap.cells[i].klass, 15) {
+            if inherits(vm, vm.heap.cells[i].klass, vm.exception_class) {
                 if inspect { return "#<${class_name(vm, v)}: ${vm.heap.cells[i].text}>" }
                 return vm.heap.cells[i].text.clone()
             }
@@ -142,7 +142,7 @@ priv fn show_value(vm: Vm, v: Value, inspect: bool) -> str {
     format_value(vm, v, inspect, mut path)
 }
 
-priv fn output_text(mut vm: Vm, v: Value, inspect: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+priv fn output_text(mut vm: Vm, v: Value, inspect: bool) -> str needs { RubyRuntime } {
     let name = if inspect { "inspect" } else { "to_s" }
     if v is .Object(_) && vm.code.symbols.lookup(name) is .Some(sym) && find_method(vm, v, sym) is .Some(m) {
         let result = invoke_method(mut vm, m, v, [], .Nil)
@@ -156,7 +156,7 @@ priv fn emit_output(mut vm: Vm, err: bool, s: str) {
     if err { vm.errors.push(s) } else { vm.output.push(s) }
 }
 
-priv fn puts_value(mut vm: Vm, v: Value, err: bool, mut path: Vec<u64>) needs { std.sys.Fs, std.sys.Clock } {
+priv fn puts_value(mut vm: Vm, v: Value, err: bool, mut path: Vec<u64>) needs { RubyRuntime } {
     if v is .Array(id) {
         if path.contains(id) || path.len() >= 96 {
             emit_output(mut vm, err, "[...]\n")
@@ -184,7 +184,7 @@ test "Ruby inspection and line output" {
     let ary = array_value(mut vm.heap, [words, .Nil, .Float(1.5)])
     assert show_value(vm, ary, true) == "[\"a\\nb\", nil, 1.5]"
     let path: Vec<u64> = []
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory } {
         puts_value(mut vm, ary, false, mut path)
     }
     assert vm.output == "a\nb\n\n1.5\n"

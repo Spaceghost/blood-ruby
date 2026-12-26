@@ -3,10 +3,12 @@
 #include <ruby.h>
 #include <ruby/encoding.h>
 #include <limits.h>
+#include <string.h>
 #include "bru.h"
 
 enum operation {
-    UNDERSCORE, CAMELIZE, SQUISH, STRIP_HEREDOC,
+    REMOVE, TRUNCATE_TEXT, DASHERIZE, HTML_ESCAPE_ONCE,
+    INFLECT_NUMBER, UNDERSCORE, CAMELIZE, SQUISH, STRIP_HEREDOC,
     PARAMETERIZE, HUMANIZE, TITLEIZE, TRUNCATE_WORDS, TRUNCATE_BYTES, JSON_ESCAPE
 };
 
@@ -29,20 +31,28 @@ static int valid_text(VALUE word, int encoding)
            (encoding == rb_utf8_encindex() && cr == ENC_CODERANGE_VALID);
 }
 
-static VALUE transform(VALUE word, enum operation op, int64_t option, int extra)
+static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int extra, VALUE pattern)
 {
     if (!plain_string(word))
         return Qnil;
     int encoding = rb_enc_get_index(word);
     if (!supported(encoding) || (op == PARAMETERIZE && encoding == rb_ascii8bit_encindex()))
         return Qnil;
-    if (op == TRUNCATE_BYTES && (encoding != rb_utf8_encindex() || option < 0))
+    if ((op == TRUNCATE_BYTES || op == TRUNCATE_TEXT || op == REMOVE || op == HTML_ESCAPE_ONCE) &&
+        encoding != rb_utf8_encindex())
         return Qnil;
-    if ((op == TRUNCATE_BYTES || op == TRUNCATE_WORDS || op == JSON_ESCAPE || op == SQUISH) &&
+    if (op == REMOVE && (!plain_string(pattern) || rb_enc_get_index(pattern) != rb_utf8_encindex() ||
+        !valid_text(pattern, encoding) || RSTRING_LEN(pattern) == 0 || RSTRING_LEN(pattern) > 32))
+        return Qnil;
+    if ((op == TRUNCATE_BYTES || op == TRUNCATE_TEXT) && option < 0)
+        return Qnil;
+    int expanding = op == JSON_ESCAPE || op == HTML_ESCAPE_ONCE;
+    if ((op == TRUNCATE_BYTES || op == TRUNCATE_WORDS || op == TRUNCATE_TEXT || op == REMOVE ||
+         op == DASHERIZE || expanding || op == SQUISH || op == STRIP_HEREDOC) &&
         !valid_text(word, encoding))
         return Qnil;
     /* Rails duplicates these inputs with their instance variables. */
-    if ((op == UNDERSCORE || op == HUMANIZE || op == PARAMETERIZE || op == TRUNCATE_WORDS ||
+    if ((op == REMOVE || op == TRUNCATE_TEXT || op == INFLECT_NUMBER || op == UNDERSCORE || op == HUMANIZE || op == PARAMETERIZE || op == TRUNCATE_WORDS ||
          op == TRUNCATE_BYTES || op == JSON_ESCAPE) && rb_ivar_count(word))
         return Qnil;
 
@@ -52,14 +62,16 @@ static VALUE transform(VALUE word, enum operation op, int64_t option, int extra)
     long capacity = length;
     if (op == UNDERSCORE || op == CAMELIZE || op == TITLEIZE)
         capacity *= 2;
-    else if (op == TRUNCATE_WORDS)
+    else if (op == TRUNCATE_WORDS || op == INFLECT_NUMBER)
         capacity += 3;
     else if (op == TRUNCATE_BYTES && option < length)
         capacity = (long)option;
-    else if (op == JSON_ESCAPE)
+    else if (op == TRUNCATE_TEXT && option < length / 4)
+        capacity = (long)option * 4;
+    else if (expanding)
         capacity += 32;
     uint8_t scratch[256];
-    if (op == JSON_ESCAPE && capacity < (long)sizeof(scratch))
+    if (expanding && capacity < (long)sizeof(scratch))
         capacity = sizeof(scratch);
     VALUE result = capacity > (long)sizeof(scratch) ? rb_str_new(NULL, capacity) : Qnil;
 
@@ -70,6 +82,12 @@ static VALUE transform(VALUE word, enum operation op, int64_t option, int extra)
     uint8_t *output = NIL_P(result) ? scratch : (uint8_t *)RSTRING_PTR(result);
     int64_t count;
     switch (op) {
+      case DASHERIZE: count = bru_dasherize(input, length, output, capacity); break;
+      case HTML_ESCAPE_ONCE: count = bru_html_escape_once(input, length, output, capacity); break;
+      case REMOVE: count = bru_remove(input, length, output, capacity,
+                                      (const uint8_t *)RSTRING_PTR(pattern), RSTRING_LEN(pattern)); break;
+      case TRUNCATE_TEXT: count = bru_truncate(input, length, output, capacity, option); break;
+      case INFLECT_NUMBER: count = bru_inflect_number(input, length, output, capacity, option, extra); break;
       case UNDERSCORE: count = bru_underscore(input, length, output, capacity); break;
       case CAMELIZE: count = bru_camelize(input, length, output, capacity, option); break;
       case PARAMETERIZE: count = bru_parameterize(input, length, output, capacity, option, extra); break;
@@ -83,18 +101,21 @@ static VALUE transform(VALUE word, enum operation op, int64_t option, int extra)
       default: return Qnil;
     }
     int trapped = bru_last_trap_code();
-    /* Dense JSON can expand by up to 6x. Retry at the exact required
+    /* Dense JSON or HTML can expand by up to 6x. Retry at the exact required
      * size rather than reserving that much space for every string. */
-    if (op == JSON_ESCAPE && !trapped && count > capacity && count <= 6 * length) {
+    if (expanding && !trapped && count > capacity && count <= 6 * length) {
         capacity = (long)count;
         result = rb_str_new(NULL, capacity);
         if (RSTRING_LEN(word) != length)
             return Qnil;
-        count = bru_json_escape((const uint8_t *)RSTRING_PTR(word), length,
-                                (uint8_t *)RSTRING_PTR(result), capacity);
+        input = (const uint8_t *)RSTRING_PTR(word);
+        output = (uint8_t *)RSTRING_PTR(result);
+        count = op == JSON_ESCAPE ? bru_json_escape(input, length, output, capacity)
+                                  : bru_html_escape_once(input, length, output, capacity);
         trapped = bru_last_trap_code();
     }
     RB_GC_GUARD(word);
+    RB_GC_GUARD(pattern);
     if (trapped || count < 0 || count > capacity)
         return Qnil;
     if (NIL_P(result))
@@ -105,6 +126,61 @@ static VALUE transform(VALUE word, enum operation op, int64_t option, int extra)
     if (op == STRIP_HEREDOC && OBJ_FROZEN(word))
         rb_obj_freeze(result);
     return result;
+}
+
+static VALUE transform(VALUE word, enum operation op, int64_t option, int extra)
+{
+    return transform_bytes(word, op, option, extra, Qnil);
+}
+
+static VALUE remove_pattern(VALUE self, VALUE word, VALUE pattern)
+{
+    return transform_bytes(word, REMOVE, 0, 0, pattern);
+}
+
+static VALUE truncate_text(VALUE self, VALUE word, VALUE limit)
+{
+    if (!FIXNUM_P(limit))
+        return Qnil;
+    return transform(word, TRUNCATE_TEXT, FIX2LONG(limit), 0);
+}
+
+static VALUE dasherize(VALUE self, VALUE word)
+{
+    return transform(word, DASHERIZE, 0, 0);
+}
+
+static VALUE html_escape_once(VALUE self, VALUE word)
+{
+    return transform(word, HTML_ESCAPE_ONCE, 0, 0);
+}
+
+static VALUE inflect_number(VALUE self, VALUE word, VALUE plural, VALUE defaults)
+{
+    return transform(word, INFLECT_NUMBER, RTEST(plural), RTEST(defaults));
+}
+
+/* Rails exposes the array and its pairs, including mutable replacements.
+ * Check every live pair. A saved Regexp object is compared by identity and
+ * the replacement by bytes. No Ruby callbacks while holding array pointers. */
+static VALUE same_rules(VALUE self, VALUE live, VALUE snapshot)
+{
+    if (!RB_TYPE_P(live, T_ARRAY) || RBASIC_CLASS(live) != rb_cArray ||
+        !RB_TYPE_P(snapshot, T_ARRAY) || RARRAY_LEN(live) != RARRAY_LEN(snapshot))
+        return Qfalse;
+    for (long i = 0; i < RARRAY_LEN(live); i++) {
+        VALUE pair = RARRAY_AREF(live, i), ref = RARRAY_AREF(snapshot, i);
+        if (!RB_TYPE_P(pair, T_ARRAY) || RBASIC_CLASS(pair) != rb_cArray || RARRAY_LEN(pair) != 2 ||
+            !RB_TYPE_P(ref, T_ARRAY) || RARRAY_LEN(ref) != 2 ||
+            RARRAY_AREF(pair, 0) != RARRAY_AREF(ref, 0))
+            return Qfalse;
+        VALUE a = RARRAY_AREF(pair, 1), b = RARRAY_AREF(ref, 1);
+        if (a == b) continue;
+        if (!plain_string(a) || !plain_string(b) || rb_enc_get_index(a) != rb_enc_get_index(b) ||
+            RSTRING_LEN(a) != RSTRING_LEN(b) || memcmp(RSTRING_PTR(a), RSTRING_PTR(b), RSTRING_LEN(b)))
+            return Qfalse;
+    }
+    return Qtrue;
 }
 
 static VALUE underscore(VALUE self, VALUE word)
@@ -216,6 +292,36 @@ static VALUE string_squish_bang(VALUE self)
     return rb_str_replace(self, answer);
 }
 
+static VALUE string_remove(int argc, VALUE *argv, VALUE self)
+{
+    if (argc == 1 && !rb_keyword_given_p()) {
+        VALUE answer = remove_pattern(Qnil, self, argv[0]);
+        if (!NIL_P(answer))
+            return answer;
+    }
+    return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
+}
+
+static VALUE string_remove_bang(int argc, VALUE *argv, VALUE self)
+{
+    if (argc == 1 && !rb_keyword_given_p() && !OBJ_FROZEN(self)) {
+        VALUE answer = remove_pattern(Qnil, self, argv[0]);
+        if (!NIL_P(answer))
+            return rb_str_replace(self, answer);
+    }
+    return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
+}
+
+static VALUE string_truncate(int argc, VALUE *argv, VALUE self)
+{
+    if (argc == 1 && !rb_keyword_given_p()) {
+        VALUE answer = truncate_text(Qnil, self, argv[0]);
+        if (!NIL_P(answer))
+            return answer;
+    }
+    return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
+}
+
 static VALUE string_truncate_words(int argc, VALUE *argv, VALUE self)
 {
     if (argc == 1 && !rb_keyword_given_p()) {
@@ -252,6 +358,12 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
 {
     VALUE base = rb_define_module("BloodRuby");
     VALUE mod = rb_define_module_under(base, "Inflector");
+    rb_define_singleton_method(mod, "remove", remove_pattern, 2);
+    rb_define_singleton_method(mod, "truncate", truncate_text, 2);
+    rb_define_singleton_method(mod, "html_escape_once", html_escape_once, 1);
+    rb_define_singleton_method(mod, "dasherize", dasherize, 1);
+    rb_define_singleton_method(mod, "inflect_number", inflect_number, 3);
+    rb_define_singleton_method(mod, "same_rules?", same_rules, 2);
     rb_define_singleton_method(mod, "underscore", underscore, 1);
     rb_define_singleton_method(mod, "camelize", camelize, 2);
     rb_define_singleton_method(mod, "parameterize", parameterize, 3);
@@ -266,6 +378,9 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "xml_name", xml_name, 1);
 
     VALUE strings = rb_define_module_under(mod, "StringMethods");
+    rb_define_method(strings, "remove", string_remove, -1);
+    rb_define_method(strings, "remove!", string_remove_bang, -1);
+    rb_define_method(strings, "truncate", string_truncate, -1);
     rb_define_method(strings, "blank?", string_blank, 0);
     rb_define_method(strings, "squish", string_squish, 0);
     rb_define_method(strings, "squish!", string_squish_bang, 0);

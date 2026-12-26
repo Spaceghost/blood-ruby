@@ -232,6 +232,104 @@ words.each_slice(2500) do |chunk|
   })
 end
 
+nouns = %w[
+  quiz quizzes ox oxen oxendriver matrix matrices index indices vertex vertices
+  mouse mice louse lice box boxes branch branches class classes dish dishes
+  university universities day days quay key hive hives shelf shelves wolf wolves
+  knife knives safe saves leaf leaves rose roses knife cafes wives halves
+  analysis analyses diagnosis diagnoses parenthesis parentheses thesis theses
+  synthesis synopses basis bases prognosis prognoses synopsis crisis crises
+  tomato tomatoes buffalo buffaloes shoe shoes bus buses alias aliases status
+  statuses virus viri octopus octopi axis axes testis testes datum data medium
+  media database databases movie movies perspective perspectives news
+  zombie zombies move moves sex sexes child children man men person people
+  equipment information rice money species series fish sheep jeans police
+  quies queries sky skies y f fe ff if offe ium um s S
+]
+nouns = nouns.flat_map { |word| [word, word.upcase, word.capitalize, "SQL::#{word}", "custom_#{word}",
+                                 "a #{word}", "b#{word.upcase}", "x-#{word}", "#{word}\n"] }
+nouns.concat(labels).concat(more)
+nouns << "fish".dup.tap { |s| def s.to_s = "custom_rule" }
+nouns << "".dup.tap { |s| def s.to_s = "empty_input" }
+nouns.each_slice(1024) do |chunk|
+  comparisons += compare_group(adapter, chunk, {
+    pluralize: ->(s) { original.pluralize(s) },
+    singularize: ->(s) { original.singularize(s) },
+    classify: ->(s) { original.classify(s) },
+    tableize: ->(s) { original.tableize(s) }
+  })
+end
+
+# Alter the rule table *after* installation. Replacement text may be
+# edited in place without changing the identity or length of the array.
+adapter.install!(:pluralize, :singularize)
+inflections = original.inflections
+old = inflections.plurals.last[1]
+begin
+  inflections.plurals.last[1] = "q"
+  abort "in-place replacement ignored" unless "cat".pluralize == "catq"
+ensure
+  inflections.plurals.last[1] = old
+end
+pair = inflections.plurals.find { |_, replacement| !replacement.frozen? }
+if pair
+  old = pair[1].dup
+  begin
+    pair[1].replace("custom")
+    check(original.method(:pluralize).super_method.call("zombies"), "zombies".pluralize, "zombies")
+  ensure
+    pair[1].replace(old)
+  end
+end
+inflections.uncountable("organ")
+abort "custom uncountable ignored" unless "organ".pluralize == "organ"
+inflections.uncountables.delete("fish")
+abort "removed uncountable" unless "fish".pluralize == "fishes"
+inflections.uncountable("fish")
+inflections.uncountables.delete("organ")
+original.inflections(:other) { |rules| rules.irregular("day", "tag") }
+abort "non-English rules missed" unless original.pluralize("day", :other) == "tag"
+adapter.disable!
+
+# Test literal matching independently of regexp matching, including receiver
+# identity, metadata on dup, invalid input and multi-pattern order.
+inputs = labels + words.first(800) + [
+  "aaaaa", "a.a.a", "x".freeze, "  \u0000\n x \n", "🌊a🎆.\u0301.🎆",
+  "abc\xFF".b.force_encoding(Encoding::UTF_8), "f".b * 8192,
+  "x".dup.tap { |s| s.instance_variable_set(:@origin, :ticket) }
+]
+comparisons += compare_group(adapter, inputs, {
+  dasherize: ->(s) { original.dasherize(s) },
+  truncate: ->(s) { s.truncate(6) },
+  truncate_small: ->(s) { s.truncate(2) },
+  truncate_exact: ->(s) { s.truncate(3) },
+  truncate_separator: ->(s) { s.truncate(8, separator: " ") },
+  truncate_omission: ->(s) { s.truncate(5, omission: "…") },
+  truncate_invalid: ->(s) { s.truncate(nil) },
+  empty_remove: ->(s) { s.remove("") },
+  no_remove: ->(s) { s.remove },
+  no_remove_bang: ->(s) { s.remove! },
+  literal: ->(s) { s.remove(".") },
+  literal_bang: ->(s) { s.remove!("x") },
+  unicode: ->(s) { s.remove("🎆") },
+  overlap: ->(s) { s.remove("aa") },
+  needle: ->(s) { s.remove!("a" * 31) },
+  long_needle: ->(s) { s.remove("a" * 100) },
+  nul: ->(s) { s.remove("\0") },
+  regexp: ->(s) { s.remove!(/[aeiou]/i) },
+  multiple: ->(s) { s.remove("x", ".", /bc/) },
+  aliasing: ->(s) { s.remove!(s) }
+})
+entities = %w[& &foo; &a1; &1; &; &amp &amp; &#; &#10; &#0; &#x; &#x01; &#XbC; &#Xf0g; &#x12 &é;]
+html = [("<&\"'" * 2000), ("&" * 8192), "&" + "z" * 8192 + ";", "&&&&&x;", "<script>\u0000</script>"]
+html.concat(labels.first(40)).concat(entities)
+tokens = entities + ["&", ">", "<", "'", '"', ";", "\0", "a", "é", "®", "\n", "a;b&", "#", "0", "x", "X", "🎆"]
+2_500.times { html << Array.new(rng.rand(0..45)) { tokens.sample(random: rng) }.join }
+comparisons += compare_group(adapter, html, {
+  escape_once: ->(s) { ERB::Util.html_escape_once(s) },
+  repeated_escape: ->(s) { ERB::Util.html_escape_once(ERB::Util.html_escape_once(s)) }
+})
+
 labels_and_rules = {
   class_label: ->(s) { original.titleize(s) },
   attribute: ->(s) { original.humanize(s) }
@@ -250,6 +348,9 @@ alpha = ["&", "<", ">", "é", "\r", "\n", "日", "👩🏽‍💻", "\u0301", "\
 500.times { utf8 << Array.new(rng.rand(1..64)) { alpha.sample(random: rng) }.join }
 utf8.concat(words.first(100))
 comparisons += compare_group(adapter, utf8, {
+  truncate: ->(s) { s.truncate(5) },
+  remove: ->(s) { s.remove("é") },
+  html: ->(s) { ERB::Util.html_escape_once(s) },
   spaces: ->(s) { s.blank? },
   squish: ->(s) { s.squish },
   squish!: ->(s) { s.squish! },

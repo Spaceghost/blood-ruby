@@ -1,0 +1,124 @@
+namespace blood_ruby
+
+// File paths prefer to_path, then the to_str protocol on its result.
+// Keep normal String paths on the allocation-free conversion path.
+priv fn path_text(mut vm: Vm, obj: Value) -> Option<str> needs { RubyRuntime } {
+    let value = obj
+    if !(obj is .String(_)) {
+        value = conversion(mut vm, obj, "to_path") ?? obj
+        if value == obj && obj is .Object(id) && (vm.heap.cells[id].klass == vm.file_class || vm.heap.cells[id].klass == vm.dir_class) {
+            return .Some(vm.heap.cells[id].text.clone())
+        }
+        if vm.signal.kind != .Normal { return .None }
+        value = implicit_string(mut vm, value)
+    }
+    let .String(i) = value else { return .None }
+    let file = vm.heap.cells[i].text
+    if file.contains("\0") {
+        let _ = problem(mut vm, "ArgumentError", "path name contains null byte")
+        return .None
+    }
+    if vm.heap.cells[i].octets {
+        let raw = string_bytes(vm.heap.cells[i])
+        if (try std.text.from_utf8_slice(raw)) is .Ok(text) { return .Some(text) }
+        let _ = problem(mut vm, "Errno::EILSEQ", "invalid byte sequence in path")
+        return .None
+    }
+    .Some(file.clone())
+}
+
+priv fn join_parts(mut vm: Vm, parts: [Value], mut path: Vec<u64>) -> str needs { RubyRuntime } {
+    let result = ""
+    let first = true
+    for obj in parts {
+        let part = ""
+        if obj is .Array(id) {
+            if path.contains(id) || path.len() > 256 {
+                let _ = problem(mut vm, "ArgumentError", "recursive array")
+                return ""
+            }
+            path.push(id)
+            let nested = vm.heap.cells[id].items.clone()
+            part = join_parts(mut vm, nested, mut path)
+            path.truncate(path.len() - 1)
+            if vm.signal.kind != .Normal { return "" }
+        } else {
+            let .Some(text) = path_text(mut vm, obj) else { return "" }
+            part = text
+        }
+        if !first {
+            if part.starts_with("/") {
+                let stop = result.len()
+                while stop > 0 && result.byte(stop-1) == '/' { stop -= 1 }
+                if stop < result.len() { result = result[..stop].clone() }
+            } else if !result.ends_with("/") { result.push("/") }
+        }
+        result.push(part)
+        first = false
+    }
+    result
+}
+
+priv fn path_leaf(file: str) -> str {
+    let n = file.len()
+    if n == 0 { return "" }
+    while n > 0 && file.byte(n-1) == '/' { n -= 1 }
+    if n == 0 { return "/" }
+    let start = n
+    while start > 0 && file.byte(start-1) != '/' { start -= 1 }
+    file[start..n].clone()
+}
+
+priv fn path_parent(file: str) -> str {
+    let n = file.len()
+    while n > 0 && file.byte(n-1) == '/' { n -= 1 }
+    while n > 0 && file.byte(n-1) != '/' { n -= 1 }
+    while n > 1 && file.byte(n-1) == '/' { n -= 1 }
+    if n == 0 { if file.starts_with("/") { "/" } else { "." } } else { file[..n].clone() }
+}
+
+priv fn path_extension(leaf: str) -> str {
+    let dot = leaf.rfind(".") ?? 0
+    let i: u64 = 0
+    while i < dot && leaf.byte(i) == '.' { i += 1 }
+    if i == dot { "" } else { leaf[dot..].clone() }
+}
+
+priv fn path_component(mut vm: Vm, file: str, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "path" { return string_value(mut vm.heap, file.clone()) }
+    if name == "dirname" {
+        let levels: i64 = 1
+        if args.len() == 2 {
+            let .Int(n) = implicit_int(mut vm, args[1]) else { return .Nil }
+            if n < 0 { return problem(mut vm, "ArgumentError", "negative level") }
+            levels = n
+        }
+        let dir = file.clone()
+        while levels > 0 {
+            dir = path_parent(dir)
+            if dir == "/" || dir == "." { break }
+            levels -= 1
+        }
+        return string_value(mut vm.heap, dir)
+    }
+    let leaf = path_leaf(file)
+    if name == "split" {
+        let parent = string_value(mut vm.heap, path_parent(file))
+        let base = string_value(mut vm.heap, leaf)
+        return array_value(mut vm.heap, [parent, base])
+    }
+    if name == "extname" { return string_value(mut vm.heap, path_extension(leaf)) }
+    if args.len() == 2 {
+        let .String(i) = implicit_string(mut vm, args[1]) else { return .Nil }
+        let suffix = vm.heap.cells[i].text
+        if suffix.contains("\0") { return problem(mut vm, "ArgumentError", "suffix contains null byte") }
+        if suffix.len() == 2 && suffix.ends_with("*") && suffix.byte(0) < 128 {
+            let sep = suffix[..1]
+            let pos = leaf.rfind(sep) ?? 0
+            if pos != 0 { leaf = leaf[..pos].clone() }
+        } else if !suffix.is_empty() && leaf.len() > suffix.len() && leaf.ends_with(suffix) {
+            leaf = leaf[..leaf.len()-suffix.len()].clone()
+        }
+    }
+    string_value(mut vm.heap, leaf)
+}

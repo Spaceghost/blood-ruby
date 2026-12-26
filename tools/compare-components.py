@@ -13,9 +13,13 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-METHODS = ("underscore", "camelize", "humanize", "titleize", "parameterize", "truncate_words",
+METHODS = ("pluralize", "singularize", "tableize", "classify", "dasherize",
+           "underscore", "camelize", "humanize", "titleize", "parameterize",
+           "truncate", "remove", "remove!", "html_escape_once", "truncate_words",
            "truncate_bytes", "squish", "squish!", "strip_heredoc", "blank?", "xml_name_escape",
            "json_escape", "issue_card")
+COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize", "camelize"),
+              "issue_card": ("parameterize", "truncate_words", "humanize", "camelize", "titleize")}
 LABELS = {"ruby": "CRuby", "jruby": "JRuby", "truffleruby": "TruffleRuby"}
 
 
@@ -120,7 +124,7 @@ def summarize(info):
         a, b = (times[m] for m in modes)
         row.update(stock_ns=median(a), adapter_ns=median(b), speedup=median(a) / median(b),
                    paired_speedups=[x / y for x, y in zip(a, b)],
-                   enabled=name in info["enabled"] or name == "issue_card")
+                   enabled=any(m in info["enabled"] for m in COMPOSITES.get(name, (name,))))
         if info["engine"] == "ruby":
             row.update(stock_allocations=median(alloc[modes[0]]), adapter_allocations=median(alloc[modes[1]]))
         summary[name] = row
@@ -156,8 +160,10 @@ def report(args):
         values = [data["summary"][name] for data in measurements.values()]
         ratios = [f"{row['speedup']:.2f}×" if row["enabled"] else "—" for row in values]
         lines.append(f"| `{name}` | " + " | ".join(ratios) + " |")
-    lines.extend(["", "The `issue_card` row is a synthetic composition of five calls. It makes a slug, "
-                  "a three-word summary, a field label and a model title. It does not render HTML or query a database.",
+    lines.extend(["", "Rails still implements `tableize` and `classify`. They can benefit indirectly when "
+                  "the adapter accelerates the inflection methods they call. The `issue_card` row combines "
+                  "five calls to make a slug, a three-word summary, a field label and a model title. "
+                  "That synthetic workload excludes HTML rendering and database queries.",
                   "", "## Inputs and timing", "",
                   "Model paths, class names, issue subjects, attribute names and multiline fixture records "
                   "come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. "

@@ -37,7 +37,7 @@ priv fn ancestors(vm: Vm, start: u64) -> Vec<u64> {
                 if !out.contains(m) { out.push(m) }
             }
         }
-        if k == 0 || vm.classes[k].is_module { break }
+        if k == vm.basic || vm.classes[k].is_module { break }
         k = vm.classes[k].parent
     }
     out
@@ -97,7 +97,7 @@ priv fn attach_module(mut vm: Vm, module_id: u64, name: str, target: Value) -> V
     .Class(module_id)
 }
 
-priv fn mix_modules(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { std.sys.Fs, std.sys.Clock } {
+priv fn mix_modules(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     if args.is_empty() { return wrong_count(mut vm, 0, 1) }
     for arg in args {
         let .Class(id) = arg else { return problem(mut vm, "TypeError", "expected a module") }

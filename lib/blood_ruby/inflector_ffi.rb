@@ -27,6 +27,11 @@ module BloodRuby
       pointer = RUBY_ENGINE == "truffleruby"
       input = [pointer ? :pointer : :buffer_in, :size_t]
       transform = input + [pointer ? :pointer : :buffer_out, :size_t]
+      attach_function :bru_remove, transform + input, :int64
+      attach_function :bru_html_escape_once, transform, :int64
+      attach_function :bru_dasherize, transform, :int64
+      attach_function :bru_truncate, transform + [:int64], :int64
+      attach_function :bru_inflect_number, transform + [:uint8, :uint8], :int64
       attach_function :bru_blank, input, :int64
       attach_function :bru_xml_name, input, :int64
       attach_function :bru_underscore, transform, :int64
@@ -46,6 +51,34 @@ module BloodRuby
     ENCODINGS = [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].freeze
 
     class << self
+      def remove(word, pattern)
+        s = snapshot(pattern)
+        return unless s && s.encoding == Encoding::UTF_8 && s.valid_encoding? && s.bytesize.between?(1, 32)
+        transform(word, :bru_remove, s, s.bytesize)
+      end
+
+      def truncate(word, count)
+        return unless Integer === count && count.between?(3, 0x7fff_ffff)
+        transform(word, :bru_truncate, count)
+      end
+
+      def dasherize(word)
+        transform(word, :bru_dasherize)
+      end
+
+      def html_escape_once(word)
+        transform(word, :bru_html_escape_once)
+      end
+
+      def same_rules?(rules, expected)
+        return false unless Array === rules && rules.instance_of?(Array) && rules.size == expected.size
+        same_pairs?(rules, expected)
+      end
+
+      def inflect_number(word, plural, defaults)
+        transform(word, :bru_inflect_number, plural ? 1 : 0, defaults ? 1 : 0)
+      end
+
       def underscore(word)
         transform(word, :bru_underscore)
       end
@@ -111,6 +144,25 @@ module BloodRuby
 
       private
 
+      def same_pairs?(rules, expected)
+        # Array#== recurses through each pair. Compare the two fields
+        # directly so the JIT can specialize this loop. Replacements can
+        # be edited in place after installation, even without a size change.
+        i = 0
+        while i < expected.size
+          pair = rules[i]
+          saved = expected[i]
+          return false unless pair.instance_of?(Array) && pair.size == 2 && pair[0].equal?(saved[0]) &&
+                              (saved[1].equal?(pair[1]) || same_replacement?(pair[1], saved[1]))
+          i += 1
+        end
+        true
+      end
+
+      def same_replacement?(live, saved)
+        live.instance_of?(String) && saved.encoding == live.encoding && saved == live
+      end
+
       def plain?(s)
         String === s && s.instance_of?(String) && s.singleton_methods.empty? &&
           s.instance_variables.empty? && ENCODINGS.include?(s.encoding)
@@ -131,17 +183,18 @@ module BloodRuby
         return unless s
         return if operation == :bru_parameterize && s.encoding == Encoding::BINARY
         case operation
-        when :bru_truncate_bytes
+        when :bru_truncate_bytes, :bru_truncate, :bru_html_escape_once, :bru_remove
           return unless s.encoding == Encoding::UTF_8 && s.valid_encoding?
-        when :bru_squish, :bru_truncate_words, :bru_json_escape
+        when :bru_squish, :bru_strip_heredoc, :bru_truncate_words, :bru_json_escape, :bru_dasherize
           return unless valid_text?(s)
         end
         n = s.bytesize
         capacity = case operation
                    when :bru_underscore, :bru_camelize, :bru_titleize then n * 2
-                   when :bru_truncate_words then n + 3
+                   when :bru_truncate_words, :bru_inflect_number then n + 3
                    when :bru_truncate_bytes then n < a ? n : a
-                   when :bru_json_escape then n + 128
+                   when :bru_truncate then n < a * 4 ? n : a * 4
+                   when :bru_json_escape, :bru_html_escape_once then n + 128
                    else n
                    end
         return if capacity > 0x7fff_ffff
@@ -168,6 +221,11 @@ module BloodRuby
 
       def convert(operation, s, n, capacity, a, b, buffer)
         size = case operation
+               when :bru_truncate then Native.bru_truncate(s, n, buffer, capacity, a)
+               when :bru_html_escape_once then Native.bru_html_escape_once(s, n, buffer, capacity)
+               when :bru_dasherize then Native.bru_dasherize(s, n, buffer, capacity)
+               when :bru_remove then Native.bru_remove(s, n, buffer, capacity, a, b)
+               when :bru_inflect_number then Native.bru_inflect_number(s, n, buffer, capacity, a, b)
                when :bru_underscore then Native.bru_underscore(s, n, buffer, capacity)
                when :bru_camelize then Native.bru_camelize(s, n, buffer, capacity, a)
                when :bru_parameterize then Native.bru_parameterize(s, n, buffer, capacity, a, b)
@@ -181,56 +239,17 @@ module BloodRuby
                end
         return unless Native.bru_last_trap_code.zero? && size >= 0
         if size > capacity
-          # JSON expansion can outgrow the initial buffer. The immutable
+          # HTML and JSON expansion can outgrow the initial buffer. The immutable
           # snapshot makes the reported length exact on the second pass.
-          return unless operation == :bru_json_escape && capacity == n + 128 &&
+          return unless (operation == :bru_json_escape || operation == :bru_html_escape_once) &&
+                        capacity == n + 128 &&
                         size <= 0x7fff_ffff && size <= n * 6
           return with_buffer(operation, s, n, size, a, b)
         end
         buffer.get_bytes(0, size).force_encoding(s.encoding)
       end
     end
-
-    module StringMethods
-      DEFAULT = Object.new.freeze
-      private_constant :DEFAULT
-
-      def blank?
-        answer = BloodRuby::Inflector.blank?(self)
-        return answer unless answer.nil?
-        super
-      end
-
-      def squish
-        BloodRuby::Inflector.squish(self) || super
-      end
-
-      def squish!
-        return super if frozen?
-        answer = BloodRuby::Inflector.squish(self)
-        return super unless answer
-        replace(answer)
-      end
-
-      def strip_heredoc
-        BloodRuby::Inflector.strip_heredoc(self) || super
-      end
-
-      def truncate_bytes(count, omission: DEFAULT)
-        return super unless omission.equal?(DEFAULT)
-        BloodRuby::Inflector.truncate_bytes(self, count) || super(count)
-      end
-
-      def truncate_words(count, options = DEFAULT)
-        return super unless options.equal?(DEFAULT)
-        BloodRuby::Inflector.truncate_words(self, count) || super(count)
-      end
-    end
-
-    module XMLMethods
-      def xml_name_escape(name)
-        BloodRuby::Inflector.xml_name(Symbol === name ? name.to_s : name) || super
-      end
-    end
   end
 end
+
+require_relative "inflector_methods"
