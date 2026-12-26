@@ -464,3 +464,17 @@ test "An escaped singleton class retains its attached object through collection"
         p klass.attached_object.singleton_class == klass
         "##, "[\"kept\"]\ntrue\n")?
 }
+
+test "File transfers and Kernel open require paths even when an integer names a live descriptor" {
+    check_ruby(r##"
+        File.open("foo", "w+") do |f|
+          f.write("keep")
+          f.flush
+          begin; File.truncate(f.fileno, 0); rescue => e; p e.class; end
+          begin; open(f.fileno); rescue => e; p e.class; end
+          begin; File.read(f.fileno); rescue => e; p e.class; end
+          f.rewind
+          p f.read
+        end
+        "##, "TypeError\nTypeError\nTypeError\n\"keep\"\n")?
+}

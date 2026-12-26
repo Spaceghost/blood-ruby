@@ -150,14 +150,14 @@ priv fn disk_open(path: str, how: std.sys.OpenHow, permissions: u32, flags: i64)
     std.os.into_raw(fd)
 }
 
-priv fn open_stream(mut vm: Vm, k: u64, args: [Value]) -> Value needs { RubyRuntime } {
+priv fn open_stream(mut vm: Vm, k: u64, args: [Value], allow_descriptor: bool) -> Value needs { RubyRuntime } {
     let disk = k == vm.file_class
     let n = args.len()
     let options = if n > 0 && args[n-1] is .Hash(_) { n -= 1; args[n] } else { Value.Nil }
     if disk && n == 0 { return wrong_count(mut vm, n, 1) }
     if n > (if disk { 3 } else { 2 }) { return wrong_count(mut vm, n, 2) }
     let mode = if n > 1 { args[1] } else { Value.Nil }
-    if disk && args[0] is .Int(raw) {
+    if disk && allow_descriptor && args[0] is .Int(raw) {
         if n > 2 { return wrong_count(mut vm, n, 2) }
         return wrap_descriptor(mut vm, k, raw, mode, options)
     }
@@ -204,8 +204,8 @@ priv fn open_stream(mut vm: Vm, k: u64, args: [Value]) -> Value needs { RubyRunt
     .Object(id)
 }
 
-priv fn stream_constructor(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
-    let stream = open_stream(mut vm, k, args)
+priv fn stream_constructor(mut vm: Vm, k: u64, args: [Value], block: Value, allow_descriptor: bool) -> Value needs { RubyRuntime } {
+    let stream = open_stream(mut vm, k, args, allow_descriptor)
     if block == .Nil { return stream }
     let .Object(id) = stream else { return .Nil }
     vm.roots.push(stream)
@@ -745,7 +745,7 @@ priv fn file_transfer(mut vm: Vm, k: u64, name: str, args: [Value], block: Value
     let open_args: Vec<Value> = [args[0], mode]
     if options != .Nil { open_args.push(options) }
     let file = vm.file_class
-    let stream = open_stream(mut vm, file, open_args)
+    let stream = open_stream(mut vm, file, open_args, false)
     let _ = vm.roots.pop() ?? Value.Nil
     let .Object(id) = stream else { return .Nil }
     vm.roots.push(stream)

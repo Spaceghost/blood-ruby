@@ -142,7 +142,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         "sprintf" | "printf" | "format" => { return format_output(mut vm, recv, name, args) },
         "open" if !(recv is .Class(_)) => {
             let file = vm.file_class
-            return stream_constructor(mut vm, file, args, block)
+            return stream_constructor(mut vm, file, args, block, false)
         },
         "p" | "puts" | "print" | "warn" => { return print_args(mut vm, recv, name, args) },
         "write" if class_of(vm, recv) == vm.io_class => { return print_args(mut vm, recv, name, args) },
