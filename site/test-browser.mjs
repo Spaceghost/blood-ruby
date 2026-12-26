@@ -10,9 +10,6 @@ try {
   page.on('pageerror', e=>failures.push(e.message))
   page.on('response', r=>{if (r.status()>=400) failures.push([r.status(),r.url()])})
   await page.goto(url)
-  await page.waitForSelector('.screenprint')
-  assert.equal(await page.$eval('.screenprint',i=>i.naturalWidth),1254)
-  await page.click('.mode')
   await page.waitForSelector('#crystal.ready')
   if (process.env.POSTER) {
     const data = await page.$eval('#crystal', c=>c.toDataURL('image/webp',.96))

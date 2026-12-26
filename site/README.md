@@ -33,8 +33,8 @@ the WebGL shader. Font licenses are in `public/fonts`.
 With `CHROME` set, `npm run identity --prefix site` renders alternate digital posters,
 the multi-resolution favicon and home screen icons from the shader, SVG
 marks and typefaces. Alternate posters go into `film/out/studies/`. The public cards
-are `public/twitter.jpg` and `public/opengraph.jpg`, full-color JPEG encodings
-of `blood-ruby-x.png` and `blood-ruby.png`. After release, `node site/test-links.mjs` verifies both
+are `public/twitter.jpg` and `public/opengraph.jpg`. Both use the captioned
+print from `blood-ruby.png`, encoded as a full-color JPEG. After release, `node site/test-links.mjs` verifies both
 paths with X and Open Graph user agents and checks each asset byte for byte.
 
 ## Release

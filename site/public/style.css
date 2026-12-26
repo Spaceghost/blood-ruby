@@ -53,8 +53,7 @@ code,pre{font-family:var(--mono)}
 .rings::after{inset:14%;border-style:solid}
 .marker{position:absolute;color:#816568;line-height:1;font-size:16px}
 .m1,.m2{top:0}.m3,.m4{bottom:0}.m2,.m4{right:0}
-.art{position:absolute;inset:-2%;background:transparent url(ruby.webp) center/contain no-repeat}
-.art:has(.ready){background:none}
+.art{position:absolute;inset:-2%;background:transparent}
 #crystal{width:100%;height:100%;cursor:grab;touch-action:pan-y;display:block;outline-offset:-14px}
 #crystal:active{cursor:grabbing}
 .gem-shadow{position:absolute;width:62%;bottom:7%;left:21%;height:6%;background:radial-gradient(ellipse closest-side,#d5142e66 0%,#ba0c2030 33%,transparent 98%);filter:blur(8px)}
@@ -176,14 +175,3 @@ progress::-moz-progress-bar{background:repeating-linear-gradient(-55deg,currentC
 }
 @media(max-width:420px){nav{font-size:11px;gap:11px}.wordmark{font-size:18px;gap:6px}}
 @media(max-width:360px){nav{font-size:10px;gap:9px}.wordmark{font-size:16px;gap:4px}.wordmark img{width:15px}}
-/* Keep the artwork and live crystal interchangeable without moving the page. */
-.specimen[data-view=print]{isolation:auto}
-.specimen[data-view=print] .marker{z-index:1}
-.specimen[data-view=print] :is(.motion,.gem-shadow,.rings),
-.specimen[data-view=print]::before,.specimen[data-view=print]::after,
-.specimen[data-view=model] .screenprint{display:none}
-.screenprint{position:absolute;width:114%;height:114%;max-width:none;top:-7%;left:-7%;z-index:0;mix-blend-mode:lighten}
-.mode{color:var(--red);text-transform:uppercase;letter-spacing:.07em}
-.mode:hover{color:var(--paper)}
-figcaption button{padding:8px 0;margin:-8px 0}
-@media(max-width:420px){.screenprint{width:110%;height:110%;top:-5%;left:-5%}.figure-name{letter-spacing:.035em}}

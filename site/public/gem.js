@@ -3,32 +3,10 @@
 const canvas = document.querySelector('#crystal')
 const stage = document.querySelector('.specimen')
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
-const switcher = stage.querySelector('.mode')
-let initialized = false
-function showModel(state) {
-  if (switcher) {
-    stage.dataset.view = state ? 'model' : 'print'
-    stage.querySelector('.art').hidden = !state
-    switcher.textContent = state ? 'Show print ↙' : 'View in 3D ↗'
-    stage.querySelector('.figure-name').textContent = state ? 'Drag to turn' : 'Fig. 01   /   Brilliant cut'
-  }
-  if (state && !initialized) {
-    const gl = canvas.getContext('webgl2', {
-      alpha: true, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true
-    })
-    if (gl) mount(gl)
-    else if (switcher) {
-      showModel(false)
-      switcher.hidden = true
-      return
-    }
-    initialized = true
-  }
-}
-if (switcher) {
-  if (window.WebGL2RenderingContext) switcher.hidden = false
-  switcher.onclick = ()=>showModel(stage.dataset.view==='print')
-} else showModel(true)
+const gl = canvas.getContext('webgl2', {
+  alpha: true, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true
+})
+if (gl) mount(gl)
 
 function mount(gl) {
   const vertex = `#version 300 es
