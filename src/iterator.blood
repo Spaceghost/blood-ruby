@@ -64,6 +64,9 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
         }
         let method = cell_id(target)
         let recv = vm.heap.cells[method].extra
+        if vm.heap.saved_methods.lookup(method) is .Some(entry) {
+            return invoke_method(mut vm, entry, recv, args, given)
+        }
         let sym = vm.heap.cells[method].meta
         return send(mut vm, recv, sym, args, given)
     }

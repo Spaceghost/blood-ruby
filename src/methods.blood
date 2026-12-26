@@ -98,6 +98,9 @@ priv fn set_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
 
 priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value {
     let closure = if args.len() == 2 { args[1] } else { block }
+    if args.len() == 1 && closure is .Symbol(_) {
+        closure = .Proc(alloc(mut vm.heap, Cell { callback: .Bound, extra: closure, flag: true }))
+    }
     if closure is .Object(obj) && vm.heap.saved_methods.lookup(obj) is .Some(entry) {
         if !vm.classes[entry.owner].is_module && !inherits(vm, k, entry.owner) {
             return problem(mut vm, "TypeError", "incompatible method owner")
@@ -108,10 +111,13 @@ priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value
         return .Symbol(called)
     }
     let .Proc(id) = closure else { return problem(mut vm, "ArgumentError", "expected a block or Proc") }
-    if vm.heap.cells[id].callback != .Ruby { return problem(mut vm, "TypeError", "expected a Ruby block") }
     let text = method_text(vm, arg_at(args, 0))
     if text.is_empty() { return problem(mut vm, "TypeError", "expected a method name") }
     let called = symbol_id(mut vm, text)
+    if vm.heap.cells[id].callback != .Ruby {
+        install_method(mut vm, k, called, Method { owner: k, id: called, kind: .Callback, closure, called })
+        return .Symbol(called)
+    }
     let method = Method { owner: k, id: vm.heap.cells[id].meta, kind: .Closure, closure, called, lexical: proc_scope(vm, id) }
     install_method(mut vm, k, called, method)
     .Symbol(called)

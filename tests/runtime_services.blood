@@ -107,3 +107,24 @@ test "allocate bypasses initialization and respects unavailable allocators" {
         end
         "##, "[AppRecord, nil]\n{id: 1}\n[0, [], {}]\n[true, false]\nNoMethodError\nTypeError\n")?
 }
+
+test "methods defined from bound callbacks preserve captured definitions and blocks" {
+    check_ruby(r##"
+        class Score
+          def self.call(a, b)
+            yield(a + b)
+          end
+        end
+        class Client
+          define_method(:sum, &Score.method(:call))
+          define_method(:upper, &:upcase)
+        end
+        def Score.call(*args)
+          :replaced
+        end
+        GC.start
+        c = Client.new
+        p [c.sum(3, 4) { |n| n * 2 },c.upper("demo"),c.method(:sum).arity]
+        p [Score.call(1,2),Module.respond_to?(:allocate)]
+        "##, "[14, \"DEMO\", 2]\n[:replaced, false]\n")?
+}

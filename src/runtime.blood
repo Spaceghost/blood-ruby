@@ -1,7 +1,7 @@
 namespace blood_ruby
 
 @derive(Copy, Eq)
-priv enum MethodKind { Ruby, Reader, Writer, Closure, Native }
+priv enum MethodKind { Ruby, Reader, Writer, Closure, Callback, Native }
 
 @derive(Copy, Eq)
 priv enum Visibility { Public, Private, Protected, ModuleFunction }

@@ -256,6 +256,7 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         return set_field(mut vm, recv, m.id, args[0])
     }
+    if m.kind == .Callback { return invoke_proc(mut vm, m.closure, args, block) }
     if m.kind == .Closure {
         let outer = vm.heap.cells[cell_id(m.closure)].items[0]
         let block_given = vm.heap.cells[cell_id(m.closure)].items[2] != .Nil

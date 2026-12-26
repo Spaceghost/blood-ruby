@@ -242,6 +242,13 @@ priv fn method_operation(mut vm: Vm, id: u64, name: str, args: [Value], block: V
     if name == "arity" {
         if m.kind == .Reader { return .Some(.Int(0)) }
         if m.kind == .Writer { return .Some(.Int(1)) }
+        if m.kind == .Callback {
+            let target = vm.heap.cells[cell_id(m.closure)].extra
+            if target is .Object(inner) && vm.heap.saved_methods.contains(inner) {
+                return method_operation(mut vm, inner, name, [], .Nil)
+            }
+            return .Some(.Int(-1))
+        }
         if m.kind == .Native { return .Some(.Int(-1)) }
         let fun = vm.code.functions[m.id]
         let count = (fun.required + fun.post).to_i64()
