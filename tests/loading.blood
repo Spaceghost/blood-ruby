@@ -1,0 +1,68 @@
+namespace blood_ruby
+
+test "LoadError preserves failing feature paths across collection and user mutation" {
+    check_ruby(r##"
+        p LoadError.new.path
+        feature = "missing-feature".dup
+        begin
+          require feature
+        rescue LoadError => e
+          feature << "-changed"
+          GC.start
+          p [e.path, e.path.frozen?, e.instance_variables]
+        end
+        begin
+          load feature
+        rescue LoadError => e
+          p [e.path, e.path.equal?(feature)]
+        end
+        class FromPackage < LoadError; end
+        e = FromPackage.new
+        e.instance_variable_set(:@path,"inner")
+        p e.path
+        "##, "nil\n[\"missing-feature\", true, [:@path]]\n[\"missing-feature-changed\", true]\n\"inner\"\n")?
+}
+test "wrapped loads isolate top-level constants and private methods" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.write_text("module.rb", r##"
+            LOCAL_ONLY = 21
+            def answer; LOCAL_ONLY * 2; end
+            $loaded = [self.to_s, answer, method(:answer).owner == Module.nesting.first]
+        "##)?
+        let run = drive(["-e", r##"
+            space = Module.new
+            p load("module.rb", space)
+            p $loaded
+            p [space.const_get(:LOCAL_ONLY),space.private_instance_methods.include?(:answer)]
+            p [Object.const_defined?(:LOCAL_ONLY),respond_to?(:answer, true)]
+            p load("module.rb",true),$loaded
+            p $LOADED_FEATURES
+        "##], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "true\n[\"main\", 42, true]\n[21, true]\n[false, false]\ntrue\n[\"main\", 42, true]\n[]\n"
+    }
+}
+
+test "feature resolution coerces paths and retains loaded paths after directory reordering" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("other")?
+        std.sys.Fs.make_dir_all("app")?
+        std.sys.write_text("app/x.rb", r##"$counts = ($counts || 0) + 1"##)?
+        std.sys.write_text("other/x.rb", "raise 'shadowed earlier feature'")?
+        let run = drive(["-e", r##"
+            class Home
+              def to_path; "app"; end
+            end
+            class Import
+              def to_str; "x"; end
+            end
+            $LOAD_PATH << Home.new
+            p require(Import.new)
+            $LOAD_PATH.unshift("other")
+            p require("x")
+            p $counts
+        "##], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "true\nfalse\n1\n"
+    }
+}

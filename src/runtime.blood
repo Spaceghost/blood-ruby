@@ -97,6 +97,7 @@ priv struct Vm {
     basic: u64 = 0
     kernel: u64 = 0
     exception_class: u64 = 0
+    load_error_class: u64 = 0
     system_exit_class: u64 = 0
     comparable: u64 = 0
     regexp_class: u64 = 0
@@ -271,7 +272,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let script_error = create_class(mut vm, "ScriptError", exc, false)
     let _ = create_class(mut vm, "NotImplementedError", script_error, false)
     let _ = create_class(mut vm, "SyntaxError", script_error, false)
-    let _ = create_class(mut vm, "LoadError", script_error, false)
+    vm.load_error_class = create_class(mut vm, "LoadError", script_error, false)
     vm.classes[9].mixins.push(enumerable)
     vm.classes[10].mixins.push(enumerable)
     vm.classes[11].mixins.push(enumerable)

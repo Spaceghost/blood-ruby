@@ -86,6 +86,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         if native_hidden(vm, obj, id) { return false }
     }
     if obj is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) { return true }
+    if name == "path" && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.load_error_class) { return true }
     if obj == .Class(7) && name == "all_symbols" { return true }
     if obj == .Class(vm.file_class) && name == "for_fd" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
@@ -354,6 +355,11 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             }
             .Some(vm.heap.cells[id].items[index])
         },
+        "path" if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.load_error_class) => {
+            if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+            let field = symbol_id(mut vm, "@path")
+            .Some(get_field(vm, recv, field))
+        },
         "message" if recv is .Object(_) => {
             let text = vm.heap.cells[cell_id(recv)].text.clone()
             .Some(string_value(mut vm.heap, text))
@@ -371,6 +377,11 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
                 return .Some(problem(mut vm, "NameError", "undefined method '$text'"))
             }
             if find_method(vm, recv, sym) is .Some(entry) {
+                return .Some(method_object(mut vm, sym, entry, recv, true))
+            }
+            if (text is "to_s" | "inspect") && recv is .Object(id) && vm.heap.cells[id].flag && vm.heap.cells[id].klass == 0 {
+                let owner = singleton_owner(mut vm, recv)
+                let entry = Method { owner, id: sym, kind: .Native }
                 return .Some(method_object(mut vm, sym, entry, recv, true))
             }
             let owner = dispatch_class(vm, recv)

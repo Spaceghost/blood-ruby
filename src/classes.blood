@@ -260,7 +260,11 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         let scopes = vm.code.functions[frame.fun].nesting
         let items: Vec<Value> = []
         let owner = lexical_scope(frame)
-        if vm.classes[owner].attached != .Nil { items.push(.Class(owner)) }
+        if vm.classes[owner].attached != .Nil ||
+           (owner != 0 && vm.classes[owner].is_module && scopes.is_empty() &&
+            frame.receiver is .Object(id) && vm.heap.cells[id].flag && vm.heap.cells[id].klass == 0) {
+            items.push(.Class(owner))
+        }
         let i = scopes.len()
         while i > 0 {
             i -= 1

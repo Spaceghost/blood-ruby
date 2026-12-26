@@ -12,7 +12,7 @@ priv struct SearchPaths {
 priv struct Features {
     load_path: u64 = 0
     loaded: u64 = 0
-    loading: Map<str, bool> = Map.new()
+    loading: Map<str, u64> = Map.new()
     autoloads: Map<str, str> = Map.new()
     catalog: GemCatalog = GemCatalog {}
     gems: Vec<str> = []
@@ -69,9 +69,9 @@ priv fn install_paths(mut vm: Vm, paths: SearchPaths) {
 priv fn source_directory(vm: Vm) -> str needs { std.sys.Fs } {
     let fun = vm.frames[vm.frames.len()-1].fun
     let file = vm.code.names[vm.code.functions[fun].file]
-    let parent = std.path.parent(file) ?? ""
-    let dir = if parent.is_empty() { "." } else { parent }
-    std.path.resolve(dir) ?? std.path.normalize(dir)
+    if file == "/" { return "/" }
+    let physical = std.path.resolve(file) ?? expanded_feature(file)
+    std.path.parent(physical) ?? "."
 }
 
 priv fn candidate(path: str) -> Option<str> needs { std.sys.Fs } {
@@ -79,19 +79,54 @@ priv fn candidate(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(std.path.resolve(path) ?? std.path.normalize(path))
 }
 
-priv fn find_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Option<str> needs { std.sys.Fs } {
-    let file = if !reload && !feature.ends_with(".rb") { "$feature.rb" } else { feature.clone() }
-    if file.starts_with("/") { return candidate(file) }
-    if relative { return candidate(std.path.join(source_directory(vm), file)) }
-    if file.starts_with("./") || file.starts_with("../") { return candidate(file) }
-    if vm.globals.lookup(vm.features.load_path) is .Some(.Array(id)) {
+// File.expand_path removes dot components even when the intermediate
+// directory does not exist. A path written in a require keeps its symlinks.
+priv fn expanded_feature(path: str) -> str needs { std.sys.Fs } {
+    if path.starts_with("/") { return std.path.normalize(path) }
+    let cwd = std.path.resolve(".") ?? "."
+    std.path.normalize(std.path.join(cwd, path))
+}
+
+priv fn listed_feature(vm: Vm, file: str) -> bool {
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
         for v in vm.heap.cells[id].items {
-            if v is .String(i) && candidate(std.path.join(vm.heap.cells[i].text, file)) is .Some(path) {
-                return .Some(path)
-            }
+            if v is .String(i) && vm.heap.cells[i].text == file { return true }
         }
     }
-    if reload { return candidate(file) }
+    false
+}
+
+priv fn source_candidate(path: str) -> Option<str> needs { std.sys.Fs } {
+    let file = expanded_feature(path)
+    if std.sys.Fs.exists(file) ?? false { .Some(file) } else { .None }
+}
+
+priv fn find_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Option<str> needs { RubyRuntime } {
+    let file = if !reload && !feature.ends_with(".rb") { "$feature.rb" } else { feature.clone() }
+    if !relative && !reload && listed_feature(vm, file) { return .Some(file) }
+    if file.starts_with("/") { return source_candidate(file) }
+    if relative { return source_candidate(std.path.join(source_directory(vm), file)) }
+    if file.starts_with("./") || file.starts_with("../") { return source_candidate(file) }
+    if vm.globals.lookup(vm.features.load_path) is .Some(.Array(id)) {
+        // A to_path callback can replace the array or force GC. Work with a
+        // rooted snapshot and keep the first match unless a later directory
+        // already provided the feature.
+        let paths = vm.heap.cells[id].items.clone()
+        for value in paths { vm.roots.push(value) }
+        let found: Option<str> = .None
+        for v in paths {
+            let .Some(dir) = path_text(mut vm, v) else { return .None }
+            let base = std.path.resolve(dir) ?? expanded_feature(dir)
+            let path = std.path.normalize(std.path.join(base, file))
+            if !reload && listed_feature(vm, path) { return .Some(path) }
+            if found.is_none() && (std.sys.Fs.exists(path) ?? false) {
+                if reload { return .Some(path) }
+                found = .Some(path)
+            }
+        }
+        if found.is_some() { return found }
+    }
+    if reload { return source_candidate(file) }
     prepare_catalog(mut vm)
     if gem_search(vm.features.catalog, file) is .Some(hit) {
         let _ = use_gem(mut vm, hit.0)
@@ -116,7 +151,29 @@ priv fn compile_file(mut program: Program, file: str, source: str) -> u64 fails 
     fun
 }
 
-priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Value needs { RubyRuntime } {
+// Use a stable sentinel for the main thread. The first require may be
+// in progress when the Thread library is initialized.
+priv fn loading_thread(vm: Vm) -> u64 {
+    if !vm.threads { return NO_SLOT }
+    let .Some(thread) = vm.constants.lookup("Thread") else { return NO_SLOT }
+    let .Some(now) = vm.code.symbols.lookup("@current") else { return NO_SLOT }
+    let .Some(main) = vm.code.symbols.lookup("@main") else { return NO_SLOT }
+    let current = get_field(vm, thread, now)
+    if current == get_field(vm, thread, main) { NO_SLOT } else { cell_id(current) }
+}
+
+@derive(Copy)
+priv struct LoadOptions {
+    relative: bool = false
+    reload: bool = false
+    original: Value = .Nil
+    wrap: Value = .Nil
+}
+
+priv fn load_feature(mut vm: Vm, feature: str, options: LoadOptions) -> Value needs { RubyRuntime } {
+    let relative = options.relative
+    let reload = options.reload
+    let original = options.original
     if feature.contains("\0") { return problem(mut vm, "ArgumentError", "path name contains null byte") }
     if !reload && !relative && (feature is "stringio" | "stringio.rb") { return require_stringio(mut vm) }
     if !reload && !relative && (feature is "date" | "date.rb" | "date_core" | "date_core.rb") { return require_date(mut vm) }
@@ -176,7 +233,15 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     // The default BigDecimal gem loads its native core via bigdecimal.so.
     // Its Ruby sources can call the same operations as the bundled fallback.
     if !reload && !relative && feature == "bigdecimal.so" { return require_bigdecimal(mut vm, true) }
-    let .Some(file) = find_feature(mut vm, feature, relative, reload) else {
+    let search = feature.clone()
+    if !relative && (feature == "~" || feature.starts_with("~/")) {
+        let .Some(home) = env_string(mut vm, "HOME") else { return problem(mut vm, "ArgumentError", "couldn't find HOME environment") }
+        if !home.starts_with("/") { return problem(mut vm, "ArgumentError", "non-absolute home") }
+        search = "$home${feature[1..]}"
+    }
+    let .Some(file) = find_feature(mut vm, search, relative, reload) else {
+        if vm.signal.kind != .Normal { return .Nil }
+        if !relative && !reload && listed_feature(vm, feature) { return .False }
         if !reload && !relative && (feature is "etc" | "etc.rb" | "etc.so") && std.os.target() is .Linux {
             return require_etc(mut vm)
         }
@@ -193,15 +258,29 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
         if !reload && !relative && (feature is "securerandom" | "securerandom.rb") {
             return require_secure_random(mut vm)
         }
-        return problem(mut vm, "LoadError", "cannot load such file -- $feature")
+        // Keep the requested feature on the exception. Package loaders
+        // must distinguish a missing entry point from its missing imports.
+        let path = if relative && !feature.starts_with("/") {
+            std.path.normalize(std.path.join(source_directory(vm), feature))
+        } else { feature.clone() }
+        let requested = if reload && original is .String(_) { original }
+            else if !relative && original is .String(i) && vm.heap.cells[i].frozen { original }
+            else { string_value(mut vm.heap, path.clone()) }
+        if !relative && !reload { vm.heap.cells[cell_id(requested)].frozen = true }
+        let field = symbol_id(mut vm, "@path")
+        let error = Value.Object(alloc(mut vm.heap, Cell { klass: vm.load_error_class, text: "cannot load such file -- $path" }))
+        let _ = set_field(mut vm, error, field, requested)
+        return raise_value(mut vm, error)
     }
     if !reload {
-        if vm.features.loading.lookup(file).is_some() { return .False }
-        if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
-            for v in vm.heap.cells[id].items {
-                if v is .String(s) && vm.heap.cells[s].text == file { return .False }
+        if vm.features.loading.lookup(file) is .Some(owner) {
+            if owner == loading_thread(vm) && vm.code.symbols.lookup("$$VERBOSE") is .Some(key) && vm.globals.lookup(key) == .Some(.True) {
+                let msg = string_value(mut vm.heap, "warning: loading in progress, circular require considered harmful - $file")
+                let _ = print_args(mut vm, .Nil, "warn", [msg])
             }
+            return .False
         }
+        if listed_feature(vm, file) { return .False }
     }
     let source = std.sys.Fs.read_text(file) catch {
         std.sys.IoError { .. } => { return problem(mut vm, "LoadError", "cannot read $file") },
@@ -210,8 +289,24 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     let fun = compile_file(mut vm.code, file, source) catch {
         Syntax { line, col, msg } => { return problem(mut vm, "SyntaxError", "$file:$line:$col: $msg") }
     }
-    if !reload { vm.features.loading.insert(file.clone(), true) }
-    let frame = Frame { fun, receiver: vm.frames[0].receiver }
+    if !reload {
+        let thread = loading_thread(vm)
+        vm.features.loading.insert(file.clone(), thread)
+    }
+    let receiver = vm.frames[0].receiver
+    let owner: u64 = 0
+    if reload && truth(options.wrap) {
+        // load(path, true) clones main and gives the file a private
+        // namespace. A supplied module can be reused across several loads.
+        let scope = if options.wrap is .Class(k) && vm.classes[k].is_module { options.wrap }
+            else { construct(mut vm, 14, [], .Nil) }
+        let .Class(namespace_id) = scope else { return .Nil }
+        owner = namespace_id
+        receiver = duplicate(mut vm, receiver, true)
+        let _ = attach_module(mut vm, owner, "extend_object", receiver)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let frame = Frame { fun, receiver, owner, visibility: if owner == 0 { Visibility.Public } else { Visibility.Private } }
     let _ = call_frame(mut vm, frame, [])
     if !reload {
         let _ = vm.features.loading.remove(file)
@@ -308,7 +403,8 @@ priv fn require_embedded(mut vm: Vm, file: str, source: str) -> Value needs { Ru
             if v is .String(s) && vm.heap.cells[s].text == file { return .False }
         }
     }
-    vm.features.loading.insert(file.clone(), true)
+    let thread = loading_thread(vm)
+    vm.features.loading.insert(file.clone(), thread)
     eval_library(mut vm, "<internal:$file>", source)
     let _ = vm.features.loading.remove(file)
     if vm.signal.kind != .Normal { return .Nil }

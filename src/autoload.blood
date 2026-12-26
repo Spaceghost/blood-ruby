@@ -38,7 +38,7 @@ priv fn resolve_autoload(mut vm: Vm, key: str, value: Value) -> Value needs { Ru
     // Remove the placeholder before loading. A circular reference must not
     // re-enter the feature or silently return a nil value for a missing name.
     let _ = vm.constants.remove(key)
-    let _ = load_feature(mut vm, path, false, false)
+    let _ = load_feature(mut vm, path, LoadOptions {})
     if vm.signal.kind != .Normal {
         if !vm.constants.contains(key) {
             vm.features.autoloads.insert(key.clone(), path)

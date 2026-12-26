@@ -90,10 +90,15 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
     if name == "extend" { return mix_modules(mut vm, recv, name, args) }
     if name == "gem" { return activate_gem(mut vm, args) }
     if name == "require" || name == "require_relative" || name == "load" {
-        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
-        let .String(i) = first else { return problem(mut vm, "TypeError", "expected a file name") }
-        let feature = vm.heap.cells[i].text.clone()
-        return load_feature(mut vm, feature, name == "require_relative", name == "load")
+        let reload = name == "load"
+        if reload {
+            if args.len() < 1 || args.len() > 2 {
+                return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)")
+            }
+        } else if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let .Some(feature) = path_text(mut vm, first) else { return .Nil }
+        let options = LoadOptions { relative: name == "require_relative", reload, original: first, wrap: arg_at(args, 1) }
+        return load_feature(mut vm, feature, options)
     }
     if name == "__method__" || name == "__callee__" {
         let f = vm.frames[vm.frames.len()-1]
