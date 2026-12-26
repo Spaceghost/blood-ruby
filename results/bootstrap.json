@@ -1,15 +1,15 @@
 {
   "versions": {
-    "blood-ruby": "blood-ruby 0.5.0 (Blood Ruby interpreter)",
+    "blood-ruby": "blood-ruby 0.6.0 (Blood Ruby interpreter)",
     "cruby": "ruby 4.1.0 (2026-12-25 revision 149c31e378) +PRISM [x86_64-linux]",
     "mruby": "mruby 4.1.1 (2026-12-10)",
-    "zruby": "zruby 0.0.0 (2026-12-25T18:18:12-08:00 HEAD c3964b6) [x86_64-linux]"
+    "zruby": "zruby 0.0.0 (2026-12-26T10:21:06-07:00 HEAD 58a9899) [x86_64-linux]"
   },
   "executables_sha256": {
-    "blood-ruby": "e62a521daca68defc95c1dccbb938e6e1bfd6b1974bead50d4f53af4a60d40ad",
+    "blood-ruby": "73914e50aa9bb372d0ecb93a787727b05f22ea629c8c7dcf4637ddfcb8dce252",
     "cruby": "5d199b5c5fc660a0926e5f66ba62db9c93e81be3c171eaedd0b189bfdc33aebd",
     "mruby": "eb866c7ab5b5985b46f6c69fa7b82309d327eec24b7c2371d4eb15f659ee074a",
-    "zruby": "1372a806aa6b5efd0c2627aeb0fcbbb9a1e1d8a04bbc0e24b7e2bbaf087401bc"
+    "zruby": "d9d654430fe4139d8fc096189b4995b98033b6277317269c7d9bafba062db54e"
   },
   "timeout_seconds": 3.0,
   "suites": {

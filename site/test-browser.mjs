@@ -30,7 +30,7 @@ try {
     return value
   }
   await result()
-  const cases = {facets:'◆ RUBY',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
+  const cases = {facets:'◆ RUBY',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
   for (const [id, part] of Object.entries(cases)) {
     await page.click('[data-example="'+id+'"]')
     assert((await result()).includes(part))
@@ -135,6 +135,7 @@ try {
   assert.equal(await page.textContent('#spec-file'),Object.keys(specs.files)[chosen-1]+'\u00a0↗')
   console.log('RubySpec totals, core/string, source links, filtering and keyboard navigation passed')
   await page.waitForSelector('.assay-plot')
+  await page.waitForSelector('#load-summary:not(:empty)')
   const components = await page.evaluate(async () => (await fetch('/blood-ruby/results/components.json')).json())
   assert.deepEqual(Object.keys(components).sort(), ['jruby','ruby','truffleruby'])
   for (const [host, run] of Object.entries(components)) {
@@ -210,6 +211,7 @@ try {
   await page.selectOption('#assay-op','truncate_bytes')
   await page.goto(await page.getAttribute('#assay-share','href'))
   await page.waitForSelector('.assay-plot')
+  await page.waitForSelector('#load-summary:not(:empty)')
   assert.equal(await page.inputValue('#assay-op'),'truncate_bytes')
   assert.equal(await page.getAttribute('[data-host="truffleruby"]','aria-pressed'),'true')
   await page.waitForSelector('#crystal.ready')

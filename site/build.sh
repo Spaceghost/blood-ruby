@@ -26,10 +26,10 @@ tools/build-components.sh
 mkdir -p "$dir/gems"
 # Use the exact platform binaries measured by the component benchmark.
 # Run tools/build-components.sh --platforms to prepare a new release.
-for name in blood-ruby-activesupport-0.4.0.gem blood-ruby-inflector-0.4.0{,-java,-x86_64-linux-gnu}.gem; do
+for name in blood-ruby-activesupport-0.5.0.gem blood-ruby-inflector-0.5.0{,-java,-x86_64-linux-gnu}.gem; do
     file="pkg/components/$name"
     if [[ ! -f "$file" ]]; then
-        curl -fLsS --retry 3 "https://github.com/Spaceghost/blood-ruby/releases/download/v0.4.0/$name" -o "$file.part"
+        curl -fLsS --retry 3 "https://github.com/Spaceghost/blood-ruby/releases/download/v0.6.0/$name" -o "$file.part"
         mv "$file.part" "$file"
     fi
     python3 - "$file" <<'PY'

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Project one published RubySpec report into file-order matching counts.
 
-    git show v0.4.0:results/rubyspec.json | python3 site/spec-baseline.py > site/public/spec-base.json
+    git show v0.5.0:results/rubyspec.json | python3 site/spec-baseline.py > site/public/spec-base.json
 
 Use null for unfinished files. A completed file with no matches has a real zero.
 The digest covers the exact order as well as the names.

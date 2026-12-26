@@ -62,7 +62,7 @@
 <main id="top">
   <section class="hero" aria-labelledby="title">
     <div class="hero-text">
-      <div class="micro edition"><span class="ink">v0.5.0</span> Experimental interpreter</div>
+      <div class="micro edition"><span class="ink">v0.6.0</span> Experimental interpreter</div>
       <h1 id="title" aria-label="blood-ruby">blood<span>-ruby</span></h1>
       <p class="line">A Ruby interpreter written in <a href="https://blood-lang.org">Blood</a>.</p>
       <p class="intro">Run scripts and pure Ruby gems on Linux. Try the same bytecode VM in your browser.</p>
@@ -96,6 +96,7 @@
       <button data-example="inheritance" aria-pressed="false">Classes</button>
       <button data-example="primes" aria-pressed="false">Primes</button>
       <button data-example="invoice" aria-pressed="false">Invoice</button>
+      <button data-example="scanner" aria-pressed="false">Scanner</button>
     </div>
     <div class="bench">
       <div class="source">
@@ -284,8 +285,8 @@ end</textarea>
         <button id="assay-copy" class="text-link" hidden>Copy Gemfile block</button>
       </div>
       <pre tabindex="0" aria-label="Bundler example"><code id="assay-source"><span class="kw">source</span> <span class="str">"https://spacegho.st/blood-ruby/"</span> <span class="kw">do</span>
-  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.4.0"</span>, require: <span class="kw">false</span>
-  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.4.0"</span>
+  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.5.0"</span>, require: <span class="kw">false</span>
+  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.5.0"</span>
 <span class="kw">end</span></code></pre>
     </div>
     <div class="links">
@@ -425,9 +426,9 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
     </div>
     <details>
       <summary>What runs today?</summary>
-      <p>The VM runs methods, blocks, classes, modules, closures, exceptions, regular expressions, large integers and exact rationals. It now handles binary strings and selected encodings. The parser, compiler, VM and garbage collector are written in Blood.</p>
+      <p>The VM runs methods, blocks, classes, modules, closures, exceptions, regular expressions, large integers and exact rationals. Try the Scanner example to see <code>StringScanner</code> and named captures in action. <code>MatchData</code> can report both character and byte offsets. The parser, compiler, VM and garbage collector are written in Blood.</p>
       <p id="bootstrap-summary"></p>
-      <p>Try <code>File.open</code>, <code>Dir.glob</code>, <code>StringIO</code> and fibers. Experimental threads run cooperatively. General CRuby extensions and much of the standard library remain unsupported. The browser uses a private in-memory filesystem.</p>
+      <p>Try <code>File.open</code>, <code>Dir.glob</code>, <code>StringIO</code> and fibers. Experimental threads run cooperatively. Socket support covers addresses only. General CRuby extensions and much of the standard library remain unsupported. The browser uses a private in-memory filesystem.</p>
     </details>
     <details>
       <summary>Install a gem on blood-ruby</summary>
@@ -439,10 +440,10 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
       <summary>Install the ActiveSupport gems</summary>
       <p>Add the <a href="#activesupport">Gemfile block</a> for automatic platform selection. For an offline install, download the adapter and one inflector package. The Linux and Java builds target x86-64 Linux with glibc. TruffleRuby uses the source gem.</p>
       <div class="links">
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.4.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.4.0-java.gem">JRuby on Linux ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.4.0.gem">Source gem ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.4.0.gem">ActiveSupport adapter .gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.5.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.5.0-java.gem">JRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.5.0.gem">Source gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.5.0.gem">ActiveSupport adapter .gem ↓</a>
         <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/docs/components.md">Install and opt in ↗</a>
       </div>
     </details>

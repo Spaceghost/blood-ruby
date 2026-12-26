@@ -200,7 +200,7 @@ progress::-moz-progress-bar{background:repeating-linear-gradient(-55deg,currentC
 .run-label{border-block:1px solid var(--rule);padding:10px 0;margin-bottom:30px;font-size:11px;line-height:1.8}
 .run-label:empty{display:none}
 .rails-status{display:grid;grid-template-columns:1fr 1fr;gap:7%;margin:30px 0 46px}
-.rails-status p,#rail-caption{color:var(--muted);font-size:14px;margin-top:11px}
+.rails-status p,#rail-caption{overflow-wrap:anywhere;color:var(--muted);font-size:14px;margin-top:11px}
 .rails-status h3::before{content:"";display:inline-block;width:.53em;height:.53em;background:var(--ink);transform:rotate(45deg);margin:0 .85em .1em .1em}
 .rail-sheet{border-block:1px solid var(--rule);display:grid;grid-template-columns:34% 1fr;gap:7%;align-items:center;padding:34px 0}
 .rail-highlight{display:grid;justify-items:start;position:relative;padding:4px 0 12px;isolation:isolate}

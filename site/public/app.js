@@ -2,6 +2,21 @@ const $ = id => document.getElementById(id)
 const code = $('code')
 const examples = {
   facets: code.value,
+  scanner: `require "strscan"
+
+scan = StringScanner.new("◆ ruby 42, garnet 19, spinel 7")
+mark = scan.getch
+puts "#{mark} #{scan.pos} bytes, #{scan.charpos} character"
+
+total = 0
+while scan.skip(/[ ,]+/)
+  gem = scan.scan(/[a-z]+/)
+  scan.skip(/ +/)
+  count = scan.scan_integer
+  puts "#{gem.upcase} × #{count}"
+  total += count
+end
+puts "#{total} stones"`,
   invoice: `require "yaml"
 require "bigdecimal/util"
 
