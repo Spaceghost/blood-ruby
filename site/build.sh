@@ -11,7 +11,7 @@ cp -a site/public/. "$dir/"
 cp bin/blood-ruby.wasm "$dir/"
 tools/build-components.sh
 mkdir -p "$dir/gems"
-for file in pkg/components/blood-ruby-{inflector,activesupport}-0.1.0.gem; do
+for file in pkg/components/blood-ruby-{inflector,activesupport}-0.2.0.gem; do
     cp "$file" "$dir/files/"
     cp "$file" "$dir/gems/"
 done

@@ -218,7 +218,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("ARGV", vector)
     let engine = string_value(mut vm.heap, "blood-ruby")
     vm.constants.insert("RUBY_ENGINE", engine)
-    let version = string_value(mut vm.heap, "0.1.0")
+    let version = string_value(mut vm.heap, "0.2.0")
     vm.constants.insert("RUBY_ENGINE_VERSION", version)
     let ruby = string_value(mut vm.heap, RUBY_TARGET.clone())
     let platform = string_value(mut vm.heap, platform_name())

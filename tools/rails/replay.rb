@@ -1,25 +1,64 @@
 # frozen_string_literal: true
 
-# Time the inflector inputs observed during a separate, untimed boot + request
-# pass. Each variant runs in its own process. Retain duplicates and input order.
+# Time the inputs recorded during a separate, untimed boot and request pass.
+# The two processes receive the same ordered calls, including duplicates.
 require "json"
 require "digest"
 require "active_support/inflector"
+require "active_support/core_ext/object/blank"
+require "active_support/core_ext/erb/util"
+require "active_support/core_ext/string/output_safety"
+require "active_record"
+require "arel"
 mode, source, destination = ARGV
 require_relative "activate" if mode == "adapter"
 abort "unknown mode" unless %w[stock adapter].include?(mode)
 
+def restore(record)
+  klass, encoding, frozen, hex = record
+  word = [hex].pack("H*").force_encoding(encoding)
+  value = case klass
+          when "String" then word
+          when "Symbol" then word.to_sym
+          when "ActiveSupport::SafeBuffer" then ActiveSupport::SafeBuffer.new(word)
+          when "Arel::Nodes::SqlLiteral" then Arel::Nodes::SqlLiteral.new(word)
+          else raise "unhandled input type #{klass}"
+          end
+  frozen ? value.freeze : value
+end
+
 def replay(name, calls)
-  if name == "underscore"
+  case name
+  when "underscore"
     calls.each { |word| ActiveSupport::Inflector.underscore(word) }
-  else
+  when "camelize"
     calls.each { |word, upper| ActiveSupport::Inflector.camelize(word, upper) }
+  when "blank?"
+    calls.each { |word| word.blank? }
+  when "xml_name_escape"
+    calls.each { |word| ERB::Util.xml_name_escape(word) }
+  else raise "unknown method #{name}"
   end
 end
+
 results = {}
-JSON.parse(File.read(source)).each do |name, calls|
-  raise "empty trace" if calls.empty?
-  outputs = calls.map { |args| ActiveSupport::Inflector.public_send(name, *args) }
+JSON.parse(File.read(source)).each do |name, records|
+  raise "empty trace" if records.empty?
+  calls = records.map do |record|
+    name == "camelize" ? [restore(record.first), record.last] : restore(record)
+  end
+  outputs = calls.map do |input|
+    result = case name
+             when "blank?" then input.blank?
+             when "xml_name_escape" then ERB::Util.xml_name_escape(input)
+             else ActiveSupport::Inflector.public_send(name, *input)
+             end
+    if result.is_a?(String)
+      [result.class.name, result.encoding.name, result.frozen?, result.equal?(input), result.unpack1("H*")]
+    else
+      result
+    end
+  end
   repeats = (20_000.0 / calls.size).ceil
   2.times { replay(name, calls) }
   ns, allocations = [], []
@@ -33,8 +72,8 @@ JSON.parse(File.read(source)).each do |name, calls|
     allocations << objects
   end
   results[name] = {
-    calls: calls.size, unique: calls.uniq.size, repeats: repeats,
-    inputs_sha256: Digest::SHA256.hexdigest(JSON.generate(calls)),
+    calls: calls.size, unique: records.uniq.size, repeats: repeats,
+    inputs_sha256: Digest::SHA256.hexdigest(JSON.generate(records)),
     outputs_sha256: Digest::SHA256.hexdigest(JSON.generate(outputs)),
     ns: ns, allocations: allocations
   }

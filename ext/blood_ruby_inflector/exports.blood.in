@@ -9,5 +9,26 @@ pub fn bru_underscore(input: [u8], mut out: [u8]) -> i64 {
 pub fn bru_camelize(input: [u8], mut out: [u8], upper: u8) -> i64 {
     camelize_ascii(input, mut out, upper != 0)
 }
+
+@export("bru_blank")
+pub fn bru_blank(input: [u8]) -> i64 {
+    blank_ascii(input)
+}
+
+@export("bru_xml_name")
+pub fn bru_xml_name(input: [u8]) -> i64 {
+    xml_name_ascii(input)
+}
+
+@export("bru_squish")
+pub fn bru_squish(input: [u8], mut out: [u8]) -> i64 {
+    squish_ascii(input, mut out)
+}
+
+@export("bru_strip_heredoc")
+pub fn bru_strip_heredoc(input: [u8], mut out: [u8]) -> i64 {
+    strip_heredoc_ascii(input, mut out)
+}
+
 // The package entry is empty. The C ABI exports are the library's roots.
 pub fn main() {}

@@ -11,13 +11,13 @@ module BloodInflectorBuild
     Dir.mktmpdir("blood-inflector-") do |tmp|
       dir = "#{tmp}/source"
       FileUtils.mkdir_p("#{dir}/src")
-      FileUtils.cp("#{root}/src/inflector.blood", "#{dir}/src/")
+      %w[inflector text_filters].each { |name| FileUtils.cp("#{root}/src/#{name}.blood", "#{dir}/src/") }
       FileUtils.cp("#{__dir__}/exports.blood.in", "#{dir}/src/exports.blood")
       File.write("#{dir}/package.blood", <<~BLOOD)
         Package {
             name: "blood_ruby"
             entry: "blood_ruby.main"
-            ffi: Ffi { symbols: ["bru_underscore", "bru_camelize"] }
+            ffi: Ffi { symbols: ["bru_underscore", "bru_camelize", "bru_blank", "bru_xml_name", "bru_squish", "bru_strip_heredoc"] }
         }
       BLOOD
       # Give the isolated build its own workspace and a private runtime prefix.

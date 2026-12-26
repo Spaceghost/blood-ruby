@@ -1,7 +1,7 @@
 # Try one Blood component inside CRuby
 
-`blood-ruby-inflector` exposes the ASCII naming transformations in
-[the interpreter](../src/inflector.blood) via a small CRuby extension.
+`blood-ruby-inflector` exposes the interpreter’s [naming methods](../src/inflector.blood)
+and [text filters](../src/text_filters.blood) through a small CRuby extension.
 `blood-ruby-activesupport` adds an **opt-in** adapter. Both are source gems
 in this repository. Neither installs a different Ruby or changes the global
 `ruby` command.
@@ -14,8 +14,8 @@ the custom source scoped to these gems in the Gemfile.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.1.0", require: false
-  gem "blood-ruby-activesupport", "0.1.0", require: false
+  gem "blood-ruby-inflector", "0.2.0", require: false
+  gem "blood-ruby-activesupport", "0.2.0", require: false
 end
 ```
 
@@ -32,8 +32,8 @@ tools/build-components.sh
 export GEM_HOME="$(mktemp -d)"
 export GEM_PATH="$GEM_HOME"
 gem install activesupport -v 7.2.4 --no-document
-gem install --local --no-document pkg/components/blood-ruby-inflector-0.1.0.gem
-gem install --local --no-document pkg/components/blood-ruby-activesupport-0.1.0.gem
+gem install --local --no-document pkg/components/blood-ruby-inflector-0.2.0.gem
+gem install --local --no-document pkg/components/blood-ruby-activesupport-0.2.0.gem
 ruby tools/test-inflector.rb
 ```
 
@@ -53,13 +53,13 @@ app root, copy the two packages built above into the local Bundler cache.
 
 ```sh
 mkdir -p vendor/cache
-cp ../blood-ruby/pkg/components/blood-ruby-{inflector,activesupport}-0.1.0.gem vendor/cache/
+cp ../blood-ruby/pkg/components/blood-ruby-{inflector,activesupport}-0.2.0.gem vendor/cache/
 ```
 
 Add one line to the app's Gemfile.
 
 ```ruby
-gem "blood-ruby-activesupport", "0.1.0", require: false
+gem "blood-ruby-activesupport", "0.2.0", require: false
 ```
 
 Run `bundle install --local --no-cache`. Bundler installs the inflector
@@ -75,20 +75,33 @@ Try a single method in an initializer.
 require "blood_ruby/active_support"
 BloodRuby::ActiveSupport.install!(:underscore)
 "Redmine::IssueQuery".underscore    # => "redmine/issue_query"
-BloodRuby::ActiveSupport.install!   # both underscore and camelize
-BloodRuby::ActiveSupport.disable!   # delegate all calls to ActiveSupport
+BloodRuby::ActiveSupport.install!(:blank?, :squish)  # replace the selection
+BloodRuby::ActiveSupport.enabled?(:blank?)          # => true
+BloodRuby::ActiveSupport.install!                    # all six methods
+BloodRuby::ActiveSupport.disable!                    # remove the overrides
 ```
 
 Requiring the adapter alone leaves ActiveSupport's methods untouched.
-`install!` prepends one module to the inflector singleton. `disable!` keeps
-that module in the ancestor list and dispatches to the original methods.
-Restart without the initializer to remove the module entirely. Selection
-is process-wide. Set it during boot. Calls with custom acronym rules,
-non-ASCII input, String subclasses or unsupported encodings use the
-original Rails implementation. The low-level kernel returns `nil` when
-it declines an input. The adapter handles fallback.
+Each call to `install!` replaces the process-wide selection. Configure it
+during boot. The adapter prepends small modules to the selected owners.
+`disable!` removes their methods, restoring the original Rails method owners.
+Empty modules remain in the ancestor lists until restart.
 
-The interpreter already contains the two kernels. On blood-ruby, run
+| Selected method | Blood handles | Rails handles |
+| --- | --- | --- |
+| `underscore`, `camelize` | Plain ASCII strings and standard naming rules | Custom acronyms, alternate locale rules and unusual inputs |
+| `blank?` | ASCII whitespace in plain strings | Subclasses, including SafeBuffer, and other character sets |
+| `squish` | Collapse runs of ASCII whitespace | NULs, strings with instance variables, and all `squish!` calls |
+| `strip_heredoc` | Space indentation and line endings, preserving frozen state | Tabs and other encodings |
+| `xml_name_escape` | Recognize ordinary safe ASCII names, preserving identity | All escaping and replacement, including invalid names |
+
+No result strings are cached. Changing the English acronym table after boot
+takes effect on the next call. The adapter only borrows ordinary UTF-8,
+US-ASCII or binary strings. Non-ASCII and unsupported inputs fall back to
+Rails. The low-level API returns `nil` for a declined input, including
+`BloodRuby::Inflector.xml_name` for a name that needs escaping.
+
+The interpreter contains all six kernels. On blood-ruby, run
 
 ```sh
 bin/blood-ruby -rblood_ruby/inflector -e 'p BloodRuby::Inflector.underscore("XMLParser")'

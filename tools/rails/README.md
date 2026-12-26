@@ -51,13 +51,17 @@ running Redmine deployment.
 - **Partial adoption.** The stock and component runs use CRuby and Redmine's
   actual issue, project, pagination, account and controller tests, seed 42.
   The opt-in run adds two local source gems, linked against the same Blood
-  inflection code as the interpreter, through an explicit load path and
+  naming and text code as the interpreter, through an explicit load path and
   [activation file](activate.rb). The report checks test identities,
   assertions, failures, errors and skipped test names.
 - **Method and request timings.** [requests.rb](requests.rb) calls Rails through
   Rack, drains and closes the response, and checks six pages. A separate
-  untimed pass captures the inflector inputs used during boot and first
-  requests. [replay.rb](replay.rb) replays that distribution in each
+  untimed pass captures calls to `underscore`, `camelize`, `String#blank?`
+  and `ERB::Util.xml_name_escape` during boot and first requests. We record
+  plain String inputs to the inflector and preserve subclasses for blank
+  checks, symbols for XML names, encodings, and frozen state. The trace
+  stays in the local fixture environment and is deleted at the end.
+  [replay.rb](replay.rb) replays that distribution in each
   configuration, preserving order and duplicate calls. Input and output
   digests must match. Reported wall times cover the local test environment,
   with no HTTP transport. A change to one method may have little effect on

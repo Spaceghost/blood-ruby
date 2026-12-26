@@ -17,21 +17,48 @@ start = now
 case mode
 when "trace"
   require "active_support/inflector"
+  require "active_support/core_ext/object/blank"
+  require "active_support/core_ext/erb/util"
+
   module Calls
-    LOG = { "underscore" => [], "camelize" => [] }
+    LOG = { "underscore" => [], "camelize" => [], "blank?" => [], "xml_name_escape" => [] }
+
+    # Preserve bytes, encoding, subclass and mutability. Keep the raw trace
+    # local to this isolated run. Only digests and counts enter the report.
+    def self.capture(value)
+      word = value.to_s
+      [value.class.name, word.encoding.name, value.frozen?, word.unpack1("H*")]
+    end
+
     def underscore(value)
-      LOG["underscore"] << value.dup if value.instance_of?(String)
+      LOG["underscore"] << Calls.capture(value) if value.instance_of?(String)
       super
     end
 
     def camelize(value, upper = true)
       if value.instance_of?(String)
-        LOG["camelize"] << [value.dup, !!upper && upper != :lower]
+        LOG["camelize"] << [Calls.capture(value), !!upper && upper != :lower]
       end
       super
     end
+
+    module Strings
+      def blank?
+        LOG["blank?"] << Calls.capture(self)
+        super
+      end
+    end
+
+    module Names
+      def xml_name_escape(value)
+        LOG["xml_name_escape"] << Calls.capture(value)
+        super
+      end
+    end
   end
   ActiveSupport::Inflector.singleton_class.prepend(Calls)
+  String.prepend(Calls::Strings)
+  ERB::Util.singleton_class.prepend(Calls::Names)
 when "adapter"
   require_relative "activate"
 when "stock"

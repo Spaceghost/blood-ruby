@@ -75,10 +75,10 @@ library. The browser uses a fresh in-memory filesystem on every run.
 
 ## Use one component in a CRuby application
 
-[Two preview gems](docs/components.md) expose the same Blood inflection
-code used by the VM. Install the CRuby bridge, opt into `underscore` or
-`camelize`, and keep the rest of ActiveSupport. Requiring the adapter has
-no effect until you call `BloodRuby::ActiveSupport.install!`. The interpreter
+[Two preview gems](docs/components.md) share the VM's naming and text routines with CRuby.
+Enable any of `underscore`, `camelize`, `String#blank?`, `String#squish`,
+`String#strip_heredoc` and `ERB::Util.xml_name_escape` in an initializer.
+Enable it with `BloodRuby::ActiveSupport.install!`. The interpreter
 also provides `require "blood_ruby/inflector"` directly.
 
 ## Rails status
@@ -91,10 +91,10 @@ tests three questions.
 - Can the interpreter compile and execute real Ruby libraries? It runs
   Redmine's permission mapper and diff/patch code, plus ActiveSupport
   text filters, grouping and concerns. The full Rails boot is still blocked.
-- Can a Rails app use part of the VM today? The opt-in inflector runs
+- Can a Rails app use part of the VM today? The opt-in adapter runs
   inside CRuby. Stock and component runs use the same six Redmine test files.
 - Does the component speed up the app? The runner times both a replay of
-  real inflections and six complete Rack requests. The two measurements
+  traced ActiveSupport calls and six complete Rack requests. The two measurements
   have different scopes.
 
 [Inspect the samples](results/redmine.json) ·

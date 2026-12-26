@@ -12,18 +12,37 @@ priv fn require_inflector(mut vm: Vm) -> Value {
 }
 
 priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
-    if name != "underscore" && name != "camelize" { return no_method(mut vm, .Class(k), name) }
-    let n: u64 = if name == "underscore" { 1 } else { 2 }
+    let naming = name == "underscore" || name == "camelize"
+    if !naming && name != "blank?" && name != "squish" && name != "strip_heredoc" && name != "xml_name" {
+        return no_method(mut vm, .Class(k), name)
+    }
+    let n: u64 = if name == "camelize" { 2 } else { 1 }
     if args.len() != n { return wrong_count(mut vm, args.len(), n) }
     let .String(id) = args[0] else { return .Nil }
+    if vm.heap.cells[id].klass != 0 || vm.heap.cells[id].singleton != NO_SLOT ||
+       vm.heap.cells[id].octets || (name == "squish" && vm.heap.cells[id].fields.len() != 0) {
+        return .Nil
+    }
     let input = vm.heap.cells[id].text
+    if name == "blank?" {
+        if !input.is_ascii() { return .Nil }
+        return boolean(blank_ascii(input) == 1)
+    }
+    if name == "xml_name" { return if xml_name_ascii(input) == 1 { args[0] } else { .Nil } }
     let out: Vec<u8> = []
-    out.resize_u8(input.len()*2, 0)
-    let size = if n == 1 { underscore_ascii(input, mut out) } else { camelize_ascii(input, mut out, truth(args[1])) }
+    out.resize_u8(if naming { input.len()*2 } else { input.len() }, 0)
+    let size = match name {
+        "underscore" => underscore_ascii(input, mut out),
+        "camelize" => camelize_ascii(input, mut out, truth(args[1])),
+        "squish" => squish_ascii(input, mut out),
+        _ => strip_heredoc_ascii(input, mut out),
+    }
     if size < 0 { return .Nil }
     out.truncate(size.to_u64())
     let text = out.into_str() catch { std.Malformed { .. } => { return .Nil } }
-    string_value(mut vm.heap, text)
+    let encoding = vm.heap.cells[id].encoding
+    let frozen = name == "strip_heredoc" && vm.heap.cells[id].frozen
+    .String(alloc(mut vm.heap, Cell { text, encoding, frozen }))
 }
 
 test "blood-ruby exposes the same inflector as its standalone component" {
@@ -36,5 +55,23 @@ test "blood-ruby exposes the same inflector as its standalone component" {
         "#], SearchPaths {})
         assert run.err == ""
         assert run.out == "false\n\"xml_http_request\"\n\"ActiveRecord::Base\"\nnil\n"
+    }
+}
+test "text filters keep the receiver or preserve encoding and freeze semantics" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let run = drive(["-rblood_ruby/inflector", "-e", r#"
+          f = BloodRuby::Inflector
+          p [f.blank?("  \t"), f.blank?("a"), f.blank?("é")]
+          p f.squish("  a \t b\nc ")
+          p f.squish("  a".b).encoding.name
+          s = f.strip_heredoc("  ab\n    cd\n".freeze)
+          p s
+          p s.frozen?
+          key = "data-name"
+          p f.xml_name(key).equal?(key)
+          p f.xml_name("bad name")
+        "#], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "[true, false, nil]\n\"a b c\"\n\"ASCII-8BIT\"\n\"ab\\n  cd\\n\"\ntrue\ntrue\nnil\n"
     }
 }
