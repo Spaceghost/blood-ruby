@@ -283,12 +283,15 @@ priv fn call_builtin(mut vm: Vm, recv: Value, sym: u64, args: [Value], block: Va
     for arg in args { vm.roots.push(arg) }
     let name = vm.code.names[sym].clone()
     let out = builtin(mut vm, recv, name, args, block)
-    if vm.signal.kind == .Raise && name != "method_missing" && vm.code.symbols.lookup("method_missing") is .Some(missing) &&
-       find_method(vm, recv, missing) is .Some(m) && class_name(vm, vm.signal.value) == "NoMethodError" {
-        vm.signal = Signal {}
-        let forwarded: Vec<Value> = [.Symbol(sym)]
-        for arg in args { forwarded.push(arg) }
-        out = invoke_method(mut vm, m, recv, forwarded, block)
+    if vm.signal.kind == .Raise && vm.signal.missing == sym {
+        vm.signal.missing = NO_SLOT
+        if name != "method_missing" && vm.code.symbols.lookup("method_missing") is .Some(missing) &&
+           find_method(vm, recv, missing) is .Some(m) {
+            vm.signal = Signal {}
+            let forwarded: Vec<Value> = [.Symbol(sym)]
+            for arg in args { forwarded.push(arg) }
+            out = invoke_method(mut vm, m, recv, forwarded, block)
+        }
     }
     vm.roots.truncate(top)
     out

@@ -1,0 +1,116 @@
+namespace blood_ruby
+
+test "SimpleDelegator handles nil targets, freezing and self delegation" {
+    check_ruby(r##"
+        p require("delegate")
+        p require("delegate.rb")
+        d = SimpleDelegator.new(nil)
+        p [d.nil?,!d,d.to_s,d.inspect,d==nil,d.class,d.frozen?,d.respond_to?(:foo),d.__setobj__(3)]
+        begin
+          d.__setobj__(d)
+        rescue => e
+          p e.class
+        end
+        d.__setobj__("text")
+        p [d.upcase,d.hash == "text".hash,d.__getobj__,d.method(:upcase).call,d.respond_to?(:upcase)]
+        d.freeze
+        p [d.frozen?,d.__getobj__.frozen?]
+        begin
+          d.__setobj__("other")
+        rescue => e
+          p e.class
+        end
+        "##, "true\nfalse\n[false, true, \"\", \"nil\", true, SimpleDelegator, false, false, 3]\nArgumentError\n[\"TEXT\", true, \"text\", \"TEXT\", true]\n[true, true]\nFrozenError\n")?
+}
+
+test "DelegateClass and SimpleDelegator preserve calls and visibility" {
+    check_ruby(r##"
+        require "delegate"
+        class Adder
+          def add(n, by:, &b)
+            b.call(n + by)
+          end
+          def label
+            :protected
+          end
+          protected :label
+          def secret
+            1
+          end
+          private :secret
+        end
+        class AdderProxy < DelegateClass(Adder)
+          def extra
+            label
+          end
+        end
+        a = AdderProxy.new(Adder.new)
+        d = SimpleDelegator.new(Adder.new)
+        p [a.add(1, by: 2){|x| x*2},d.add(3,by:4){|x| x*3},a.extra]
+        p [a.class.public_instance_methods.include?(:add),a.class.protected_instance_methods.include?(:label)]
+        p [d.respond_to?(:add),d.respond_to?(:secret), d.method(:add).call(3, by:4){|x| x-1}]
+        begin
+          d.send(:secret)
+        rescue => e
+          p e.class
+        end
+        class Adder
+          def later
+            5
+          end
+        end
+        p [a.respond_to?(:later),a.later, d.later]
+        "##, "[6, 21, :protected]\n[true, true]\n[true, false, 6]\nNoMethodError\n[true, 5, 5]\n")?
+}
+
+test "BasicObject subclasses opt in to Kernel and dynamic method lookup" {
+    check_ruby(r##"
+        class Thin < BasicObject
+          include ::Kernel
+          def initialize
+            @x = 3
+          end
+          def !( )
+            :inverse
+          end
+          def ~
+            :flipped
+          end
+          def respond_to_missing?(name, priv = false)
+            name == :tally
+          end
+          def method_missing(name, *args)
+            [name, @x, args.last]
+          end
+        end
+        t = Thin.new
+        p [t.class,t.is_a?(Kernel), t.is_a?(Object), !t, ~t]
+        p [t.respond_to?(:tally),t.method(:tally).call(6)]
+        p t.instance_variable_get(:@x)
+        "##, "[Thin, true, false, :inverse, :flipped]\n[true, [:tally, 3, 6]]\n3\n")?
+}
+
+test "NoMethodError from user code is never retried as a missing builtin" {
+    check_ruby(r##"
+        class Dynamic
+          def method_missing(name, *args)
+            raise NoMethodError, "no #{name}" unless name == :found
+            args
+          end
+        end
+        d = Dynamic.new
+        p d.found(1, 2)
+        [:absent, :send].each do |how|
+          begin
+            how == :send ? d.send(:absent) : d.absent
+          rescue NoMethodError => e
+            puts e.message.lines.first.strip
+          end
+        end
+        begin
+          [1].freeze[0] = 2
+        rescue RuntimeError => e
+          p e.class
+        end
+        "##, "[1, 2]\nno absent\nno absent\nFrozenError\n")?
+}

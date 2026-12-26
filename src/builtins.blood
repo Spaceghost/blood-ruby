@@ -32,8 +32,9 @@ priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value n
 
 priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let first = arg_at(args, 0)
-    // Objects rooted directly at BasicObject don't inherit Kernel.
+    // BasicObject descendants can opt back into Kernel explicitly.
     if recv is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0) &&
+       !inherits(vm, vm.heap.cells[o].klass, vm.kernel) &&
        !(name is "__send__" | "__id__" | "==" | "!=" | "equal?" | "!" | "instance_eval" | "instance_exec" | "initialize") {
         return no_method(mut vm, recv, name)
     }

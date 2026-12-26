@@ -115,6 +115,7 @@ priv fn compile_file(mut program: Program, file: str, source: str) -> u64 fails 
 priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Value needs { RubyRuntime } {
     if feature.contains("\0") { return problem(mut vm, "ArgumentError", "path name contains null byte") }
     if !reload && !relative && (feature is "stringio" | "stringio.rb") { return require_stringio(mut vm) }
+    if !reload && !relative && (feature is "delegate" | "delegate.rb") { return require_delegate(mut vm) }
     if !reload && !relative && (feature is "monitor" | "monitor.rb") { return require_monitor(mut vm) }
     if !reload && !relative && (feature is "yaml" | "yaml.rb" | "psych" | "psych.rb") {
         return require_yaml(mut vm, feature.starts_with("yaml"))

@@ -1,0 +1,160 @@
+namespace blood_ruby
+
+priv fn require_delegate(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.lookup("Delegator").is_some() { return .False }
+    eval_library(mut vm, "<internal:delegate>", r##"
+# Delegator must not inherit user extensions to Object.
+class Delegator < ::BasicObject
+  include ::Kernel
+
+  def self.const_missing(name)
+    ::Object.const_get(name)
+  end
+
+  def self.public_api
+    instance_methods
+  end
+
+  def initialize(object)
+    __setobj__(object)
+  end
+  private :initialize
+
+  def __getobj__
+    raise ::NotImplementedError, "need to define __getobj__"
+  end
+
+  def __setobj__(target)
+    raise ::NotImplementedError, "need to define __setobj__"
+  end
+
+  def method_missing(name, *args, &blk)
+    target = __getobj__ { return super }
+    if target.respond_to?(name)
+      target.__send__(name, *args, &blk)
+    else
+      raise ::NoMethodError, "undefined method '#{name}' for #{self.class}"
+    end
+  end
+  ruby2_keywords :method_missing
+
+  def respond_to_missing?(name, include_private = false)
+    target = __getobj__ { return false }
+    return true if target.respond_to?(name)
+    if include_private && target.respond_to?(name, true)
+      warn "delegator does not forward private method ##{name}"
+    end
+    false
+  end
+  private :respond_to_missing?
+
+  alias __wrapper_methods__ methods
+  alias __wrapper_public__ public_methods
+  alias __wrapper_protected__ protected_methods
+  alias __wrapper_freeze__ freeze
+  private :__wrapper_methods__, :__wrapper_public__, :__wrapper_protected__, :__wrapper_freeze__
+
+  def methods(all = true)
+    __wrapper_methods__(all) | __getobj__.methods(all)
+  end
+
+  def public_methods(all = true)
+    __wrapper_public__(all) | __getobj__.public_methods(all)
+  end
+
+  def protected_methods(all = true)
+    __wrapper_protected__(all) | __getobj__.protected_methods(all)
+  end
+
+  def freeze
+    __getobj__.freeze
+    __wrapper_freeze__
+  end
+
+  def ==(other)
+    equal?(other) || __getobj__ == other
+  end
+
+  def !=(other)
+    !equal?(other) && __getobj__ != other
+  end
+
+  def eql?(other)
+    equal?(other) || other.eql?(__getobj__)
+  end
+
+  def !
+    !__getobj__
+  end
+
+  def hash
+    __getobj__.hash
+  end
+
+  def inspect
+    __getobj__.inspect
+  end
+
+  def to_s
+    __getobj__.to_s
+  end
+
+  def <=>(other)
+    __getobj__ <=> other
+  end
+
+  def ===(other)
+    __getobj__ === other
+  end
+end
+
+class SimpleDelegator < Delegator
+  def __getobj__
+    return @delegate_target if instance_variable_defined?(:@delegate_target)
+    return yield if block_given?
+    raise ::ArgumentError, "not delegated"
+  end
+
+  def __setobj__(target)
+    raise ::ArgumentError, "cannot delegate to self" if equal?(target)
+    @delegate_target = target
+  end
+end
+
+def DelegateClass(base, &definition)
+  wrapper = Class.new(Delegator)
+  wrapper.class_eval do
+    def __getobj__
+      return @delegate_target if instance_variable_defined?(:@delegate_target)
+      return yield if block_given?
+      raise ::ArgumentError, "not delegated"
+    end
+
+    def __setobj__(target)
+      raise ::ArgumentError, "cannot delegate to self" if equal?(target)
+      @delegate_target = target
+    end
+  end
+  reserved = Delegator.instance_methods + [:respond_to_missing?]
+  protected_names = base.protected_instance_methods
+  (base.instance_methods - reserved).each do |name|
+    wrapper.class_eval do
+      define_method(name) do |*args, &blk|
+        __getobj__.__send__(name, *args, &blk)
+      end
+      ruby2_keywords(name)
+      protected(name) if protected_names.include?(name)
+    end
+  end
+  wrapper.class_eval(&definition) if definition
+  wrapper
+end
+private :DelegateClass
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "delegate.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

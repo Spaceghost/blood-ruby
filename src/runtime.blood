@@ -40,6 +40,9 @@ priv enum Flow { Normal, Return, Break, Next, Raise, Exit, Throw, Jump, OuterBre
 @derive(Copy)
 priv struct Signal {
     kind: Flow = .Normal
+    // Only an unresolved dispatch can trigger method_missing. A NoMethodError
+    // raised by user code inside a builtin must propagate to its caller.
+    missing: u64 = NO_SLOT
     value: Value = .Nil
     target: u64 = 0
     dest: u64 = NO_SLOT
@@ -89,6 +92,7 @@ priv struct Vm {
     heap: Heap = Heap {}
     features: Features = Features {}
     basic: u64 = 0
+    kernel: u64 = 0
     exception_class: u64 = 0
     system_exit_class: u64 = 0
     comparable: u64 = 0
@@ -204,16 +208,22 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
         "RuntimeError", "ArgumentError", "TypeError", "ZeroDivisionError", "RangeError",
         "NameError", "IndexError", "LocalJumpError", "FrozenError", "NoMethodError", "KeyError",
     ]
-    for name in errors { let _ = create_class(mut vm, name, std_error, false) }
+    for name in errors {
+        let base = match name {
+            "NoMethodError" => "NameError", "KeyError" => "IndexError", "FrozenError" => "RuntimeError",
+            _ => "StandardError",
+        }
+        let parent = if vm.constants.lookup(base) is .Some(.Class(i)) { i } else { std_error }
+        let _ = create_class(mut vm, name, parent, false)
+    }
     if vm.constants.lookup("IndexError") is .Some(.Class(index)) { let _ = create_class(mut vm, "StopIteration", index, false) }
-    vm.classes[std_error + 10].parent = std_error + 6
-    vm.classes[std_error + 11].parent = std_error + 7
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
     let _ = create_class(mut vm, "SystemStackError", exc, false)
     let _ = create_class(mut vm, "Math", 0, true)
     vm.constants.insert("Math::PI", .Float(std.f64.PI))
     vm.constants.insert("Math::E", .Float(std.f64.E))
     let kernel = create_class(mut vm, "Kernel", 0, true)
+    vm.kernel = kernel
     vm.classes[0].mixins.push(kernel)
     init_gc(mut vm)
     let _ = create_class(mut vm, "Warning", 0, true)
@@ -387,7 +397,10 @@ priv fn wrong_count(mut vm: Vm, given: u64, want: u64) -> Value {
 
 priv fn no_method(mut vm: Vm, recv: Value, name: str) -> Value {
     let klass = class_name(vm, recv)
-    problem(mut vm, "NoMethodError", "undefined method '$name' for $klass")
+    let sym = vm.code.symbols.lookup(name) ?? NO_SLOT
+    let result = problem(mut vm, "NoMethodError", "undefined method '$name' for $klass")
+    vm.signal.missing = sym
+    result
 }
 
 priv fn collect(mut vm: Vm) needs { std.sys.Fs, std.sys.Clock } {

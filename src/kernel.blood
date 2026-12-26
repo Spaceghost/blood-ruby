@@ -108,7 +108,9 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "push" | "pop" | "join" | "to_ary" => obj is .Array(_),
         "times" | "even?" | "odd?" => obj is .Int(_),
         "[]" => obj is .Array(_) | .Hash(_) | .String(_) | .Int(_) | .Proc(_),
-        _ => false,
+        _ => if obj is .String(_) | .Array(_) | .Hash(_) | .Range(_) | .Int(_) | .Symbol(_) {
+            native_visibility(vm, class_of(vm, obj), name) == .Some(.Public)
+        } else { false },
     }
 }
 
@@ -302,7 +304,13 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         "method" | "public_method" => {
             let text = method_text(vm, first)
             let sym = symbol_id(mut vm, text)
-            if !responds(vm, recv, text) || (name == "public_method" && find_method(vm, recv, sym) is .Some(m) && m.visibility != .Public) {
+            let valid = responds(vm, recv, text)
+            if !valid && vm.code.symbols.lookup("respond_to_missing?") is .Some(hook) && find_method(vm, recv, hook) is .Some(method) {
+                let result = invoke_method(mut vm, method, recv, [.Symbol(sym), boolean(name == "method")], .Nil)
+                if vm.signal.kind != .Normal { return .Some(.Nil) }
+                valid = truth(result)
+            }
+            if !valid || (name == "public_method" && find_method(vm, recv, sym) is .Some(m) && m.visibility != .Public) {
                 return .Some(problem(mut vm, "NameError", "undefined method '$text'"))
             }
             if find_method(vm, recv, sym) is .Some(entry) {

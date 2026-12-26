@@ -346,8 +346,17 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             },
             .Neg | .Pos | .Not | .Invert => {
                 let v = vm.regs[x]
-                let value = unary_op(mut vm, ins.op, v)
-                vm.regs[x] = value
+                if v is .Object(_) | .Class(_) {
+                    let name = if ins.op == .Not { "!" } else if ins.op == .Invert { "~" } else if ins.op == .Neg { "-@" } else { "+@" }
+                    let sym = symbol_id(mut vm, name)
+                    if find_method(vm, v, sym).is_some() || ins.op != .Not {
+                        let result = send(mut vm, v, sym, [], .Nil)
+                        vm.regs[x] = result
+                    } else { vm.regs[x] = boolean(!truth(v)) }
+                } else {
+                    let value = unary_op(mut vm, ins.op, v)
+                    vm.regs[x] = value
+                }
             },
             .Add | .Sub | .Mul | .Div | .Mod | .Pow | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Cmp |
             .BitAnd | .BitOr | .Xor | .Shl | .Shr | .CaseEq | .Match | .NotMatch => {
