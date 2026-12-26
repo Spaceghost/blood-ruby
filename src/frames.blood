@@ -231,6 +231,11 @@ priv fn proc_frame(vm: Vm, id: u64, given: Value, dest: u64) -> Frame {
 }
 
 priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if m.kind == .Native && (m.owner == vm.random_class || m.owner == vm.classes[vm.random_class].parent ||
+        m.owner == vm.classes[vm.random_class].eigen) {
+        let name = vm.code.names[m.id].clone()
+        return random_method(mut vm, recv, name, args)
+    }
     if m.kind == .Native && m.owner == vm.comparable {
         let name = vm.code.names[m.id].clone()
         return comparable_method(mut vm, recv, name, args)

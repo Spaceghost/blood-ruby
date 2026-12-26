@@ -1,0 +1,58 @@
+namespace blood_ruby
+
+test "Ruby seeded bytes and large draws cross a complete MT cycle" {
+    check_ruby(r##"
+        [0,1,-33,2**32, 2**32+1, 2**33+1, 2**64+1, -(2**200+2**61+1), 2**252].each do |s|
+          r = Random.new(s)
+          out = [r.seed == s, r.bytes(4).unpack1("H*"), r.rand(2**45), r.rand(2**90)]
+          r.bytes(2483)
+          p out + [r.bytes(9).unpack1("H*"),r.send(:left)]
+        end
+        "##, "[true, \"ac0a7f8c\", 11200051455605, 40861467703671956676170491, \"80dc6aad27530bac18\", 619]\n[true, \"25f4c16a\", 1012411084684, 846343849227581081355338633, \"fa1fda7075016631d1\", 619]\n[true, \"145c9e3f\", 10477357864664, 1032433319749487696366693577, \"c42b867b08cf60bd67\", 619]\n[true, \"cd072cd8\", 17311973592236, 1207747633828817746710572852, \"56208feb291f167df9\", 619]\n[true, \"f5b16522\", 26709746346719, 427044500578772489767208145, \"46c73994826ebce498\", 619]\n[true, \"37b8a295\", 26492468668275, 1108966019917997148676215431, \"8bb8b048815d18493d\", 619]\n[true, \"f5b16522\", 26709746346719, 427044500578772489767208145, \"46c73994826ebce498\", 619]\n[true, \"60a1f1b8\", 24248555404709, 415206147888160625105673483, \"bf55e9eb07bfdb02e4\", 619]\n[true, \"5f91b166\", 20633775761630, 745868954381285238521703533, \"a92eb343a7ed921f8b\", 619]\n")?
+}
+
+test "Random ranges obey inclusive endpoints and consume the same words as CRuby" {
+    check_ruby(r##"
+        r = Random.new(42)
+        p 10.times.map { r.rand(10) }
+        p 8.times.map { r.rand(-100..0) }
+        p 5.times.map { r.rand(2**63...2**64) }
+        p 5.times.map { r.rand(-2**98..2**97) }
+        p 5.times.map { (r.rand * 1000000000000).to_i }
+        p 5.times.map { (r.rand(-100.0...50.0)*1000000000000).to_i }
+        p 5.times.map { (r.rand(-100.0..50.0)*1000000000000).to_i }
+        p [r.rand(4..4),r.rand(50.0..50.0),r.rand(1)]
+        begin
+          r.rand(0)
+        rescue ArgumentError
+          p :strict
+        end
+        "##, "[6, 3, 7, 4, 6, 9, 2, 6, 7, 4]\n[-1, -77, -98, -79, -48, -99, -13, -71]\n[13140337289747171713, 12577450674171777979, 12606588095770608800, 14835650794947431737, 9680047684606433532]\n[-77400968678927257957195865638, -126776074504727865877842475009, -2079301729773008505312712946, 86406743920222161206269348797, -128154564320035047905757428493]\n[592414568862, 46450412719, 607544851901, 170524123687, 65051592985]\n[42332830587999, 44844804961183, 21259602217469, -54307934623994, -85349182899042]\n[2634954379441, -33977126189859, -81694265224156, -25723463407489, -94841721531468]\n[4, 50.0, 0]\n:strict\n")?
+}
+
+test "Random copies and the shared Kernel generator have independent lifetimes" {
+    check_ruby(r##"
+        r=Random.new(-42)
+        p [r==Random.new(-42.75), r==Random.new(42), r.seed]
+        d=r.dup
+        p [d==r,d.rand==r.rand,d==r,d.bytes(8).bytes,d==r,d!=r]
+        p [d.send(:state)==r.send(:state),d.send(:left),r.send(:left)]
+        srand(1234)
+        p [Random.seed, rand(9), Random.rand(99), Kernel.rand(-5), Random.bytes(3).bytes]
+        p Random.srand(43)
+        GC.start
+        p [Random.seed, Random.rand(1..6), rand(2**64), rand(9..2), rand(1..1)]
+        p [r.random_number(25), r.random_number(-4).class, r.random_number(nil).class]
+        "##, "[true, false, -42]\n[true, true, true, [92, 3, 98, 243, 14, 149, 245, 46], false, true]\n[true, 621, 623]\n[1234, 3, 38, 4, [116, 93, 179]]\n1234\n[43, 5, 9165473131541547263, nil, 1]\n[14, Float, Float]\n")?
+}
+
+test "Random::Formatter uses deterministic bytes from the receiver" {
+    check_ruby(r##"
+        require 'random/formatter'
+        r=Random.new(1234)
+        p [r.hex(3),r.base64(4),r.urlsafe_base64(21),r.uuid]
+        srand(12)
+        p [Random.hex(7), Random.urlsafe_base64(7, true), Random.alphanumeric(12)]
+        p [Random.ancestors.first(3), Random.seed, r.seed]
+        "##, "[\"2f6b07\", \"0+Jmfw==\", \"JoVCnzXcXdHM7A5wdF2znJhCDcn5\", \"8f7eacc7-b1da-44dc-97a1-c845e9249026\"]\n[\"4b3777279b963b\", \"huVzvf1Mlg==\", \"JG71DIfoHZJl\"]\n[[Random, Random::Base, Random::Formatter], 12, 1234]\n")?
+}

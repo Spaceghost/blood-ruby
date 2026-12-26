@@ -108,6 +108,8 @@ priv struct Vm {
     set_loaded: bool = false
     threads: bool = false
     loop_budget: u64 = 1024
+    random_class: u64 = NO_SLOT
+    default_random: Value = .Nil
     fiber_class: u64 = 0
     fiber: Value = .Nil
     fiber_level: u64 = 0
@@ -236,6 +238,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("Regexp::MULTILINE", .Int(4))
     init_encodings(mut vm, std_error)
     init_fibers(mut vm, std_error)
+    init_random(mut vm)
     let _ = create_class(mut vm, "ObjectSpace", 0, true)
     if !(std.os.target() is .Wasm) {
         let _ = create_class(mut vm, "Process", 0, true)
@@ -389,6 +392,7 @@ priv fn collect(mut vm: Vm) needs { std.sys.Fs } {
 priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.Fs } {
     let work: Vec<Value> = []
     mark(mut work, vm.fiber)
+    mark(mut work, vm.default_random)
     mark_stack(mut work, vm.regs, vm.frames, vm.handlers)
     for v in vm.roots { mark(mut work, v) }
     for v in vm.catches { mark(mut work, v) }

@@ -1,0 +1,129 @@
+namespace blood_ruby
+
+priv fn require_formatter(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.lookup("Random::Formatter::ALPHANUMERIC").is_some() { return .False }
+    eval_library(mut vm, "<internal:random/formatter>", r##"
+class Random
+  module Formatter
+    ALPHANUMERIC = (("A".."Z").to_a + ("a".."z").to_a + ("0".."9").to_a).freeze
+
+    def random_bytes(n = nil)
+      bytes(n.nil? ? 16 : n)
+    end
+
+    def hex(n = nil)
+      random_bytes(n).unpack1("H*").force_encoding(Encoding::US_ASCII)
+    end
+
+    def base64(n = nil)
+      [random_bytes(n)].pack("m0").force_encoding(Encoding::US_ASCII)
+    end
+
+    def urlsafe_base64(n = nil, padding = false)
+      data = base64(n).tr("+/", "-_")
+      padding ? data : data.delete("=")
+    end
+
+    def uuid
+      data = random_bytes(16).bytes
+      data[6] = 0x40 | (data[6] & 15)
+      format_uuid(data)
+    end
+    alias uuid_v4 uuid
+
+    def uuid_v7(extra_timestamp_bits: 0)
+      bits = extra_timestamp_bits
+      raise ArgumentError, "invalid timestamp precision" unless bits.is_a?(Integer) && bits >= 0 && bits <= 12
+      ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
+      timestamp = ns / 1_000_000
+      data = random_bytes(16).bytes
+      6.times { |i| data[i] = (timestamp >> (8 * (5-i))) & 255 }
+      fraction = ((ns % 1_000_000) << bits) / 1_000_000
+      random = (data[6] << 8) | data[7]
+      rest = 12 - bits
+      field = (fraction << rest) | (random & ((1 << rest) - 1))
+      data[6] = 0x70 | (field >> 8)
+      data[7] = field & 255
+      format_uuid(data)
+    end
+
+    # Formatter works with any receiver implementing #bytes. Rejection
+    # sampling avoids adding bias for alphabets and non-power-of-two bounds.
+    def random_number(limit = nil)
+      if limit.is_a?(Range)
+        first = limit.begin
+        last = limit.end
+        if first.is_a?(Integer) && last.is_a?(Integer)
+          size = last - first + (limit.exclude_end? ? 0 : 1)
+          return first + random_number(size) if size > 0
+        elsif first.is_a?(Numeric) && last.is_a?(Numeric) && last >= first
+          return first.to_f + (last - first) * random_number
+        end
+        return random_number
+      end
+      if limit.is_a?(Integer) && limit > 0
+        size = (limit - 1).bit_length
+        return 0 if size == 0
+        mask = (1 << size) - 1
+        loop do
+          value = 0
+          random_bytes((size + 7) / 8).each_byte { |byte| value = (value << 8) | byte }
+          value &= mask
+          return value if value < limit
+        end
+      end
+      raise ArgumentError, "invalid argument - #{limit}" unless limit.nil? || limit.is_a?(Numeric)
+      unit = (random_bytes(8).unpack1("Q>") >> 11) / 9007199254740992.0
+      limit && limit > 0 ? unit * limit : unit
+    end
+    alias rand random_number
+
+    def alphanumeric(n = nil, chars: ALPHANUMERIC)
+      n = 16 if n.nil?
+      raise ArgumentError, "invalid size" unless n.is_a?(Numeric)
+      choose(chars, n.to_i)
+    end
+
+    private
+
+    def choose(chars, n)
+      count = chars.size
+      raise ArgumentError, "alphabet needs two or more characters" if count < 2
+      # Generate whole groups from a single draw, using the low digit first.
+      # The last group consumes the same draw as a full group.
+      width = 1
+      bound = count
+      while bound * count <= 4294967296
+        width += 1
+        bound *= count
+      end
+      result = "".dup
+      while n > 0
+        group = random_number(bound)
+        take = [width, n].min
+        take.times do
+          result << chars[group % count].to_s
+          group /= count
+        end
+        n -= take
+      end
+      result
+    end
+
+    def format_uuid(data)
+      data[8] = 0x80 | (data[8] & 63)
+      s = data.pack("C*").unpack1("H*")
+      [s[0,8], s[8,4], s[12,4], s[16,4], s[20,12]].join("-").force_encoding(Encoding::US_ASCII)
+    end
+  end
+
+  extend Formatter
+end
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "random/formatter.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

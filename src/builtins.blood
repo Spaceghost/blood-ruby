@@ -138,6 +138,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         if name == "options" { return .Int(vm.heap.cells[id].home.to_i64()) }
     }
     match name {
+        "rand" | "srand" => { return random_method(mut vm, .Nil, name, args) },
         "sprintf" | "printf" | "format" => { return format_output(mut vm, recv, name, args) },
         "open" if !(recv is .Class(_)) => {
             let file = vm.file_class

@@ -1,0 +1,253 @@
+namespace blood_ruby
+
+priv fn random_size(mut vm: Vm, args: [Value]) -> Option<u64> needs { RubyRuntime } {
+    if args.len() != 1 {
+        let _ = wrong_count(mut vm, args.len(), 1)
+        return .None
+    }
+    let val = implicit_int(mut vm, args[0])
+    if vm.signal.kind != .Normal { return .None }
+    let .Int(n) = val else { let _ = too_large(mut vm); return .None }
+    if n < 0 {
+        let _ = problem(mut vm, "ArgumentError", "negative string size (or size too big)")
+        return .None
+    }
+    if n > 16777216 { let _ = too_large(mut vm); return .None }
+    .Some(n.to_u64())
+}
+
+// This path is independent of the seed and state of Random.rand.
+priv fn urandom(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    let .Some(n) = random_size(mut vm, args) else { return .Nil }
+    let bytes = HostFiles.entropy(n) catch {
+        std.sys.IoError { .. } => { return problem(mut vm, "RuntimeError", "failed to get urandom") }
+    }
+    encoded_value(mut vm.heap, bytes, .Binary)
+}
+
+test "the memory host cannot supply entropy" {
+    let output = eval("""
+        begin
+          Random.urandom(1)
+        rescue RuntimeError => e
+          puts e.message
+        end
+        """)?
+    assert output.out == "failed to get urandom\n"
+}
+priv fn register_random(mut vm: Vm, owner: u64, names: str, visibility: Visibility) {
+    for name in names.split_whitespace() {
+        let id = symbol_id(mut vm, name)
+        vm.classes[owner].methods.insert(id, Method { owner, id, kind: .Native, visibility })
+    }
+}
+
+priv fn init_random(mut vm: Vm) {
+    let fmt = create_class(mut vm, "Random::Formatter", 0, true)
+    let base = create_class(mut vm, "Random::Base", 0, false)
+    vm.classes[base].mixins.push(fmt)
+    vm.classes[base].chain = [base, fmt]
+    let cls = create_class(mut vm, "Random", base, false)
+    vm.random_class = cls
+    let owner = singleton_owner(mut vm, .Class(cls))
+    register_random(mut vm, owner, "seed rand random_number bytes srand new_seed urandom", .Public)
+    register_random(mut vm, base, "seed rand random_number bytes", .Public)
+    register_random(mut vm, base, "initialize", .Private)
+    register_random(mut vm, cls, "==", .Public)
+    register_random(mut vm, cls, "state left", .Private)
+}
+
+priv fn new_seed(mut vm: Vm) -> Value needs { RubyRuntime } {
+    let bytes = HostFiles.entropy(16) catch {
+        std.sys.IoError { .. } => { return problem(mut vm, "RuntimeError", "failed to get urandom") }
+    }
+    let n = std.bigint.BigInt.zero()
+    for byte in bytes { n = n.shl(8).add(std.bigint.BigInt.from_u64(byte.to_u64())) }
+    large_value(mut vm.heap, n)
+}
+
+priv fn seed_random(mut vm: Vm, id: u64, seed: Value) {
+    let words = seeded_words(vm.heap, seed)
+    vm.heap.cells[id].bins = words
+    vm.heap.cells[id].extra = seed
+    vm.heap.cells[id].meta = MT_SIZE
+}
+
+priv fn random_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "urandom" { return urandom(mut vm, args) }
+    if name == "new_seed" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        return new_seed(mut vm)
+    }
+    let id = cell_id(recv)
+    if name == "initialize" || name == "srand" {
+        if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
+        if id != NO_SLOT && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Random") }
+        let seed = if args.is_empty() { new_seed(mut vm) } else { implicit_int(mut vm, args[0]) }
+        if vm.signal.kind != .Normal { return .Nil }
+        if name == "initialize" {
+            if id == NO_SLOT { return problem(mut vm, "TypeError", "wrong receiver for Random") }
+            seed_random(mut vm, id, seed)
+            return recv
+        }
+        let previous = Value.Int(0)
+        if vm.default_random is .Object(current) {
+            id = current
+            previous = vm.heap.cells[id].extra
+        } else {
+            // An explicit seed still works on a host with no entropy source.
+            // In that case there was no previous seed, and we report zero.
+            previous = new_seed(mut vm)
+            if vm.signal.kind != .Normal {
+                if args.is_empty() { return .Nil }
+                vm.signal = Signal {}
+                previous = .Int(0)
+            }
+            id = alloc(mut vm.heap, Cell { klass: vm.random_class })
+            vm.default_random = .Object(id)
+        }
+        seed_random(mut vm, id, seed)
+        return previous
+    }
+    if id == NO_SLOT {
+        if vm.default_random == .Nil {
+            let seed = new_seed(mut vm)
+            if vm.signal.kind != .Normal { return .Nil }
+            let current = alloc(mut vm.heap, Cell { klass: vm.random_class })
+            seed_random(mut vm, current, seed)
+            vm.default_random = .Object(current)
+        }
+        id = cell_id(vm.default_random)
+    }
+    if vm.heap.cells[id].bins.len() != MT_SIZE { return problem(mut vm, "TypeError", "uninitialized Random") }
+    if name == "bytes" {
+        let .Some(n) = random_size(mut vm, args) else { return .Nil }
+        let data = random_chunk(mut vm.heap.cells[id], n)
+        return encoded_value(mut vm.heap, data, .Binary)
+    }
+    if name == "==" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let .Object(other) = args[0] else { return .False }
+        let a = vm.heap.cells[id]
+        let b = vm.heap.cells[other]
+        return boolean(a.klass == b.klass && a.meta == b.meta &&
+            value_equal(vm.heap, a.extra, b.extra, 0) && a.bins == b.bins)
+    }
+    if name == "rand" || name == "random_number" {
+        if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
+        if args.is_empty() { return .Float(random_unit(mut vm.heap.cells[id], false)) }
+        let mode = if recv == .Nil { RandomMode.Kernel } else if name == "rand" { RandomMode.Strict } else { RandomMode.Formatter }
+        return random_limit(mut vm, id, args[0], mode)
+    }
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if name == "seed" { return vm.heap.cells[id].extra }
+    if name == "left" { return .Int((MT_SIZE + 1 - vm.heap.cells[id].meta).to_i64()) }
+    let state = random_state(vm.heap.cells[id])
+    large_value(mut vm.heap, state)
+}
+@derive(Copy, Eq)
+priv enum RandomMode { Strict, Formatter, Kernel }
+
+priv fn random_invalid(mut vm: Vm, id: u64, value: Value, mode: RandomMode) -> Value {
+    if mode == .Formatter { return .Float(random_unit(mut vm.heap.cells[id], false)) }
+    if mode == .Kernel && value is .Range(_) { return .Nil }
+    problem(mut vm, "ArgumentError", "invalid argument - ${show_value(vm, value, false)}")
+}
+
+priv fn random_limit(mut vm: Vm, id: u64, value: Value, mode: RandomMode) -> Value needs { RubyRuntime } {
+    if value is .Range(r) { return random_range(mut vm, id, r, mode) }
+    if value == .Nil && mode != .Strict { return .Float(random_unit(mut vm.heap.cells[id], false)) }
+    if value == .Nil { return random_invalid(mut vm, id, value, mode) }
+    if value is .Float(f) && mode != .Kernel {
+        if f.is_nan() || f.is_infinite() { return problem(mut vm, "Errno::EDOM", "Numerical argument out of domain") }
+        if f < 0.0 { return random_invalid(mut vm, id, value, mode) }
+        let unit = random_unit(mut vm.heap.cells[id], false)
+        return .Float(if f == 0.0 { unit } else { unit * f })
+    }
+    if mode == .Formatter && !numeric(value) && !responds(vm, value, "to_int") {
+        return problem(mut vm, "ArgumentError", "invalid argument")
+    }
+    let limit = implicit_int(mut vm, value)
+    if vm.signal.kind != .Normal { return .Nil }
+    let n = wide(vm.heap, limit)
+    if mode == .Kernel {
+        if n.is_zero() { return .Float(random_unit(mut vm.heap.cells[id], false)) }
+        n = n.abs()
+    }
+    if n.is_zero() || n.is_neg() { return random_invalid(mut vm, id, value, mode) }
+    let sample = random_bounded(mut vm.heap.cells[id], n.sub(std.bigint.BigInt.one()))
+    large_value(mut vm.heap, sample)
+}
+
+priv fn random_range(mut vm: Vm, id: u64, range: u64, mode: RandomMode) -> Value needs { RubyRuntime } {
+    let a = vm.heap.cells[range].items[0]
+    let b = vm.heap.cells[range].items[1]
+    let closed = !vm.heap.cells[range].flag
+    if a == .Nil || b == .Nil { return problem(mut vm, "Errno::EDOM", "Numerical argument out of domain") }
+    let integers = (a is .Int(_) | .Big(_)) && (b is .Int(_) | .Big(_))
+    if integers {
+        let start = wide(vm.heap, a)
+        let width = wide(vm.heap, b).sub(start)
+        if !closed { width = width.sub(std.bigint.BigInt.one()) }
+        if width.is_neg() { return random_invalid(mut vm, id, .Range(range), mode) }
+        let sample = random_bounded(mut vm.heap.cells[id], width)
+        return large_value(mut vm.heap, start.add(sample))
+    }
+    if numeric(a) && numeric(b) {
+        let first = floating(vm.heap, a)
+        let last = floating(vm.heap, b)
+        if first.is_infinite() || last.is_infinite() || first.is_nan() || last.is_nan() {
+            return problem(mut vm, "Errno::EDOM", "Numerical argument out of domain")
+        }
+        if last < first || (first == last && !closed) { return random_invalid(mut vm, id, .Range(range), mode) }
+        if first == last { return .Float(first) }
+        let fraction = random_unit(mut vm.heap.cells[id], closed)
+        let delta = last - first
+        if delta.is_infinite() { return .Float(first * (1.0-fraction) + last*fraction) }
+        return .Float(first + delta*fraction)
+    }
+    if numeric(a) != numeric(b) { return problem(mut vm, "ArgumentError", "bad value for range") }
+    let sub = symbol_id(mut vm, "-")
+    let add = symbol_id(mut vm, "+")
+    if !find_method(vm, b, sub).is_some() || !find_method(vm, a, add).is_some() {
+        if mode == .Formatter { return problem(mut vm, "ArgumentError", "invalid argument") }
+        return problem(mut vm, "TypeError", "can't convert Range into Integer")
+    }
+    let width = send(mut vm, b, sub, [a], .Nil)
+    if vm.signal.kind != .Normal { return .Nil }
+    let offset = Value.Nil
+    if width is .Float(f) {
+        if f.is_infinite() || f.is_nan() { return problem(mut vm, "Errno::EDOM", "Numerical argument out of domain") }
+        if f < 0.0 || (f == 0.0 && !closed) { return random_invalid(mut vm, id, .Range(range), mode) }
+        if f == 0.0 { return a }
+        offset = .Float(random_unit(mut vm.heap.cells[id], closed) * f)
+    } else {
+        let limit = implicit_int(mut vm, width)
+        if vm.signal.kind != .Normal { return .Nil }
+        let n = wide(vm.heap, limit)
+        if !closed { n = n.sub(std.bigint.BigInt.one()) }
+        if n.is_neg() { return random_invalid(mut vm, id, .Range(range), mode) }
+        let sample = random_bounded(mut vm.heap.cells[id], n)
+        offset = large_value(mut vm.heap, sample)
+    }
+    send(mut vm, a, add, [offset], .Nil)
+}
+priv fn require_secure_random(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.contains("SecureRandom") { return .False }
+    let _ = require_formatter(mut vm)
+    if vm.signal.kind != .Normal { return .Nil }
+    eval_library(mut vm, "<internal:securerandom>", r##"
+        module SecureRandom
+          def self.bytes(size)
+            Random.urandom(size)
+          end
+          extend Random::Formatter
+        end
+        "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "securerandom.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

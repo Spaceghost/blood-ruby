@@ -14,7 +14,7 @@ priv fn kernel_functions() -> str {
      puts p print require load require_relative eval raise fail binding caller caller_locations
      sleep loop block_given? lambda proc exit exit! abort fork system warn format sprintf printf
      Integer Float Array Hash String Rational __callee__ __method__ __dir__ at_exit catch throw
-     gem local_variables
+     gem local_variables rand srand
     """
 }
 

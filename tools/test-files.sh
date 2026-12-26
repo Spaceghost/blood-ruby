@@ -70,6 +70,17 @@ File.open("hard") do |f|
   f.rewind
   p f.read
 end
+
+[0, 1, 255, 256, 257, 1025, 65537].each do |n|
+  data = Random.urandom(n)
+  p [data.bytesize, data.encoding == Encoding::BINARY]
+end
+p Random.urandom(32) != Random.urandom(32)
+begin
+  Random.urandom(-1)
+rescue ArgumentError
+  puts "negative size"
+end
 RUBY
 mkdir "$work/ruby" "$work/blood"
 (
@@ -80,4 +91,4 @@ mkdir "$work/ruby" "$work/blood"
     "$br" ../files.rb > ../blood.out
 )
 diff -u "$work/ruby.out" "$work/blood.out"
-echo "Directory, modes, links, descriptor lifetime and GC match CRuby."
+echo "Directory, modes, links, descriptor lifetime, GC and Random.urandom match CRuby."

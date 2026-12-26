@@ -1,0 +1,142 @@
+namespace blood_ruby
+
+// MT19937 for Ruby's deterministic Random instances. State lives in the
+// receiver, so dup and clone copy both the words and the next read position.
+// Never use this generator for Random.urandom or for new seeds.
+priv const MT_WORD: u64 = 0xffffffff
+priv const MT_SIZE: u64 = 624
+
+priv fn initial_words(seed: u64) -> Vec<u64> {
+    let words: Vec<u64> = Vec.with_capacity(MT_SIZE)
+    words.push(seed)
+    for i in 1..MT_SIZE {
+        let x = words[i-1]
+        words.push(((x ^ (x >> 30)) * 1812433253 + i) & MT_WORD)
+    }
+    words
+}
+
+// Ruby packs the absolute value least significant word first. A high 1
+// on multiword seeds is a guard word. Even when the guard is removed, the
+// array initialization is different from the scalar initialization.
+priv fn seeded_words(heap: Heap, seed: Value) -> Vec<u64> {
+    let n = wide(heap, seed).abs()
+    if n.bit_len() <= 32 { return initial_words(n.to_u64_wrapping()) }
+    let parts: Vec<u64> = []
+    while !n.is_zero() {
+        parts.push(n.to_u64_wrapping() & MT_WORD)
+        n = n.shr(32)
+    }
+    if parts[parts.len()-1] == 1 { let _ = parts.pop() ?? 0 }
+    let state = initial_words(19650218)
+    let i: u64 = 1
+    let first = std.num.max(MT_SIZE, parts.len())
+    for pass in 0..first+MT_SIZE-1 {
+        let x = state[i-1]
+        let m: u64 = if pass < first { 1664525 } else { 1566083941 }
+        let y = state[i] ^ ((x ^ (x >> 30)) * m)
+        if pass < first {
+            let j = pass % parts.len()
+            state[i] = (y + parts[j] + j) & MT_WORD
+        } else {
+            state[i] = y.wrapping_sub(i) & MT_WORD
+        }
+        i += 1
+        if i == MT_SIZE {
+            state[0] = state[MT_SIZE-1]
+            i = 1
+        }
+    }
+    state[0] = 0x80000000
+    state
+}
+
+priv fn next_word(mut generator: Cell) -> u64 {
+    if generator.meta >= MT_SIZE {
+        for i in 0..MT_SIZE {
+            let x = (generator.bins[i] & 0x80000000) | (generator.bins[(i+1) % MT_SIZE] & 0x7fffffff)
+            let twist: u64 = if (x & 1) == 0 { 0 } else { 0x9908b0df }
+            generator.bins[i] = generator.bins[(i+397) % MT_SIZE] ^ (x >> 1) ^ twist
+        }
+        generator.meta = 0
+    }
+    let y = generator.bins[generator.meta]
+    generator.meta += 1
+    y ^= y >> 11
+    y ^= (y << 7) & 0x9d2c5680
+    y ^= (y << 15) & 0xefc60000
+    y ^ (y >> 18)
+}
+
+priv fn random_unit(mut generator: Cell, inclusive: bool) -> f64 {
+    let hi = next_word(mut generator)
+    let lo = next_word(mut generator)
+    let bits = if inclusive {
+        // Scale a 64-bit sample to 2**53+1 buckets, including both ends.
+        let pair = (hi << 32) | lo
+        let tail = (pair & 2047) << 53
+        (pair >> 11) + (if pair.wrapping_add(tail) < pair { 1 } else { 0 })
+    } else {
+        ((hi >> 5) << 26) | (lo >> 6)
+    }
+    bits.to_f64() / 9007199254740992.0
+}
+
+// Reject samples above the inclusive bound instead of biasing with modulo.
+// For large bounds compare prefixes so that a rejected high word does not
+// consume any more of the sequence.
+priv fn random_bounded(mut generator: Cell, max: std.bigint.BigInt) -> std.bigint.BigInt {
+    if max.is_zero() { return std.bigint.BigInt.zero() }
+    let size = max.bit_len()
+    let mask: u64 = MT_WORD >> ((32 - size % 32) % 32)
+    if size <= 32 {
+        let bound = max.to_u64_wrapping()
+        loop {
+            let sample = next_word(mut generator) & mask
+            if sample <= bound { return std.bigint.BigInt.from_u64(sample) }
+        }
+    }
+    let parts: Vec<u64> = []
+    let part = max.clone()
+    while !part.is_zero() {
+        parts.push(part.to_u64_wrapping() & MT_WORD)
+        part = part.shr(32)
+    }
+    loop {
+        let i = parts.len()
+        let equal = true
+        let result = std.bigint.BigInt.zero()
+        while i > 0 {
+            let word = next_word(mut generator)
+            if i == parts.len() { word &= mask }
+            i -= 1
+            if equal && word > parts[i] { break }
+            if word < parts[i] { equal = false }
+            result = result.shl(32).add(std.bigint.BigInt.from_u64(word))
+            if i == 0 { return result }
+        }
+    }
+}
+
+priv fn random_chunk(mut generator: Cell, n: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(n)
+    while bytes.len() < n {
+        let x = next_word(mut generator)
+        for _ in 0..4 {
+            bytes.push(x.to_u8())
+            if bytes.len() == n { break }
+            x >>= 8
+        }
+    }
+    bytes
+}
+
+priv fn random_state(generator: Cell) -> std.bigint.BigInt {
+    let i = generator.bins.len()
+    let result = std.bigint.BigInt.zero()
+    while i > 0 {
+        i -= 1
+        result = result.shl(32).add(std.bigint.BigInt.from_u64(generator.bins[i]))
+    }
+    result
+}

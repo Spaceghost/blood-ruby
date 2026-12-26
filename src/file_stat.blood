@@ -18,12 +18,14 @@ priv extern service PosixFiles {
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
     fn umask(mode: u32) -> u32 = "umask"
+    fn entropy(mut buffer: [u8]) -> i32 fails { std.os.Errno } = "getentropy"
 }
 
 priv service HostFiles {
     fn chdir(path: str) fails { std.sys.IoError }
     fn chmod(path: str, descriptor: Option<i32>, mode: u32) fails { std.sys.IoError }
     fn umask(mode: u32) -> Option<u32>
+    fn entropy(n: u64) -> Vec<u8> fails { std.sys.IoError }
     fn stat(path: str, follow: bool) -> Option<FileMetadata> fails { std.sys.IoError }
     fn remove(path: str, dir: bool) -> bool fails { std.sys.IoError }
 }
@@ -51,6 +53,21 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles } {
     }
 
     fn umask(mode: u32) -> Option<u32> { .Some(PosixFiles.umask(mode)) }
+
+    // getentropy(3) fills the entire buffer or fails. Each call accepts
+    // at most 256 bytes. Never return partially initialized output.
+    fn entropy(n: u64) -> Vec<u8> fails { std.sys.IoError } {
+        let bytes: Vec<u8> = Vec.filled(n, 0)
+        let offset: u64 = 0
+        while offset < n {
+            let end = std.num.min(offset + 256, n)
+            let _ = PosixFiles.entropy(mut bytes[offset..end]) catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, "getentropy")
+            }
+            offset = end
+        }
+        bytes
+    }
 
     fn stat(path: str, follow: bool) -> Option<FileMetadata> fails { std.sys.IoError } {
         let raw = try {
@@ -81,6 +98,7 @@ pub layer HostFiles.Memory: HostFiles {
     fn chdir(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn chmod(path: str, _descriptor: Option<i32>, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn umask(_mode: u32) -> Option<u32> { .None }
+    fn entropy(_n: u64) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "getentropy") }
     fn stat(_path: str, _follow: bool) -> Option<FileMetadata> fails { std.sys.IoError } { .None }
     fn remove(_path: str, _dir: bool) -> bool fails { std.sys.IoError } { false }
 }

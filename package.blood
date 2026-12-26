@@ -3,6 +3,6 @@ Package {
     version: "0.4.0"
     entry: "blood_ruby.main"
     // Only the native command provides these effects. The browser uses MemFs.
-    ffi: Ffi { symbols: ["chdir", "chmod", "umask"] }
+    ffi: Ffi { symbols: ["chdir", "chmod", "umask", "getentropy"] }
     deps: [Dep { name: "regex", source: .Blood }, Dep { name: "tar", source: .Blood }, Dep { name: "yaml", source: .Blood }]
 }
