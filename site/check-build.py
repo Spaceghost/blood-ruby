@@ -38,6 +38,11 @@ check((dist / "blood-ruby.wasm").read_bytes() == (root / "bin/blood-ruby.wasm").
 for gem, expected in rails["gems"].items():
     for path in (files / gem, dist / "gems" / gem):
         check(digest(path.read_bytes()) == expected, str(path))
+movie_hash, movie = (root / "site/film.sha256").read_text().split()
+check(digest((files / movie).read_bytes()) == movie_hash, movie)
+check((files / movie).stat().st_size < 25 * 1024 * 1024, "movie size")
+for name in ["film/announcement.vtt", "film/poster.jpg", "live.html", "reel.js", "sections.js", "film.js"]:
+    check((dist / name).read_bytes() == (root / "site/public" / name).read_bytes(), name)
 listed = set()
 for line in (files / "SHA256SUMS").read_text().splitlines():
     expected, name = line.split()
@@ -47,7 +52,8 @@ check(listed == {path.name for path in files.iterdir() if path.name != "SHA256SU
 with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
     for path in ("tools/portable-cc", "tools/rails/redmine", "tools/rails/Redmine.lock",
                  "results/redmine.json", "docs/components.md", "motion/blood-motion.gemspec",
-                 "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", *rails["gems"].keys()):
+                 "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", "film/announce.rb",
+                 "film/contact.flac", "film/plates.sh", "site/public/optics.js", "tools/live.py", *rails["gems"].keys()):
         if path.endswith(".gem"):
             path = path.rsplit("-", 1)[0] + ".gemspec"
         check(source.extractfile("blood-ruby/" + path).read() == (root / path).read_bytes(), path)

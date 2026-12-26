@@ -1,0 +1,34 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:02.000
+Spaceghost presents
+
+00:00:02.000 --> 00:00:04.000
+A drop separates from a cut ruby.
+
+00:00:04.000 --> 00:00:08.000
+blood-ruby 0.2.0. A Ruby interpreter written in Blood.
+
+00:00:08.000 --> 00:00:12.000
+Ruby source becomes register bytecode. Six times seven prints 42.
+
+00:00:12.000 --> 00:00:16.000
+Start, print 42 and exit. blood-ruby takes 1.364 milliseconds.
+
+00:00:16.000 --> 00:00:20.000
+Fibonacci, 30. CRuby takes 82.79 milliseconds. blood-ruby takes 386.16.
+
+00:00:20.000 --> 00:00:24.000
+Keep Ruby. Swap one method with the blood-ruby-activesupport gem.
+
+00:00:24.000 --> 00:00:28.000
+Replaying Redmine calls, underscore is 5.02 times faster.
+
+00:00:28.000 --> 00:00:32.000
+CRuby with the adapter. 1,051 tests, 3 skipped. No overall page speedup.
+
+00:00:32.000 --> 00:00:36.000
+The experimental VM passes 678 of 680 selected CRuby checks.
+
+00:00:36.000 --> 00:00:40.000
+Try the interpreter at spacegho.st/blood-ruby.

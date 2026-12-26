@@ -1,0 +1,16 @@
+// Keep one run per line. On Linux v0.1.1 the preflight estimator uses SF
+// advances even for registered custom faces. Reserve enough room for both
+// its width and the actual IBM Plex Mono (600 units per em) or Anton copy.
+priv fn caption(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, text: str, x: f32, y: f32, style: bloodshot.TypeStyle) {
+    if style.ink.a <= 0.004 || text.len == 0 { return }
+    let em: f32 = if style.face == 16u8 { 0.50 } else { 0.60 }
+    let measured = em * text.len.to_f32() * style.size_pt
+    let estimated = bloodshot.text_w(text, style.size_pt, style.face)
+    let w = std.num.max<f32>(measured, estimated) + 6.0
+    let h = bloodshot.line_height(style.size_pt)
+    let g = stage.place_at(mut v, key, x, y, w, h)
+    let ink = v.style(ui.Style { font: ui.Font.sized(style.size_pt, style.face), color: .Some(style.ink) })
+    v.text_box("caption", text, ui.Sizing.Fixed { pt: w }, ui.Sizing.Fixed { pt: h }, ink)
+    stage.glide_last(v)
+    v.end(move g)
+}

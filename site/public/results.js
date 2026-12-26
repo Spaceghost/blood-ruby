@@ -100,7 +100,7 @@ async function charts() {
   choose(metric)
   document.querySelector('.plot').hidden = false
 }
-charts().catch(()=>{
+export const ready=charts().catch(()=>{
   tabs.forEach(btn=>btn.disabled=true)
   $('method').textContent='The chart data could not load. You can read the complete report on GitHub.'
 })

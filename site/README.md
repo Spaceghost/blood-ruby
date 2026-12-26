@@ -21,6 +21,14 @@ the same native binary for the measurements and the download. Use
 `python3 site/check-build.py` verifies that the packaged Linux executable,
 component gems and published samples have matching hashes.
 
+The announcement is pinned to the v0.2.0 edit. The build verifies the video
+against `site/film.sha256`, reusing the release file in `film/out/` or
+`site/dist/files/` when available. A clean build downloads that asset from
+the project's GitHub release. The [film guide](../film/README.md) covers
+rendering a new edit. With H.264 and AAC support in Chrome, run
+`SLOW_DATA=1 node site/test-film.mjs` to check the fragment target, six
+chapter jumps, all captions and the absence of an automatic video request.
+
 ```sh
 site/build.sh
 npm ci --prefix site

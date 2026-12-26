@@ -99,6 +99,6 @@ async function render() {
   document.querySelector('.rail-metrics').hidden = false
 }
 
-render().catch(()=>{
+export const ready=render().catch(()=>{
   $('rail-note').textContent = 'Timings are unavailable here. The full report and data are on GitHub.'
 })

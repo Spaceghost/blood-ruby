@@ -6,6 +6,10 @@ An experimental Ruby interpreter written in [Blood](https://blood-lang.org/).
 [Try it in the browser](https://spacegho.st/blood-ruby#play) or use the native CLI.
 Both builds execute the same register bytecode. No installed Ruby is needed to run them.
 
+[Watch the announcement](https://spacegho.st/blood-ruby#film) ·
+[Read the Ruby behind the film](film/README.md) ·
+[Replay the latest benchmarks](https://spacegho.st/blood-ruby/live.html)
+
 ## Build
 
 Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)

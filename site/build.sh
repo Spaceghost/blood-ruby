@@ -8,6 +8,19 @@ dir=site/dist
 mkdir -p "$dir/files" "$dir/results"
 cp results/{single,batch,bootstrap,redmine}.json "$dir/results/"
 cp -a site/public/. "$dir/"
+# The film is a fixed release, even as newer measurements ship. Reuse the
+# locally rendered edition or the same verified file from the project release.
+read -r film_sha film < site/film.sha256
+if ! (cd "$dir/files" && sha256sum --check --quiet ../../film.sha256 2>/dev/null); then
+    if [[ -f "film/out/$film" ]] && [[ $(sha256sum "film/out/$film" | cut -d' ' -f1) == "$film_sha" ]]; then
+        cp "film/out/$film" "$dir/files/$film"
+    else
+        curl --fail --location --retry 3 --silent --show-error \
+            "https://github.com/Spaceghost/blood-ruby/releases/download/blood-ruby-film-v0.2.0/$film" \
+            -o "$dir/files/$film"
+    fi
+    (cd "$dir/files" && sha256sum --check --quiet ../../film.sha256)
+fi
 cp bin/blood-ruby.wasm "$dir/"
 tools/build-components.sh
 mkdir -p "$dir/gems"
@@ -26,6 +39,7 @@ sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
          bench/*.rb bench/expected.json results/*.json results/*.md tools/*.sh tools/*.py tools/*.rb tools/zruby-revision tools/release tools/portable-cc
          tools/rails/{redmine,Redmine.lock,*.sh,*.rb,*.py,README.md} docs/*.md blood-ruby-*.gemspec lib/blood_ruby/*.rb
          ext/blood_ruby_inflector/{*.rb,*.c,*.blood.in} gem/RELEASE.md
+         film/{README.md,*.sh,*.rb,*.py,*.mjs,*.in,*.ffgraph,*.frag,*.glsl,*.c,clang,Containerfile,contact.flac}
          site/public/{live.html,live.css,reel.js,cut.js,optics.js,favicon.svg,mark.svg,fonts/*}
          motion/*.gemspec motion/README.md motion/examples/*.rb motion/lib/*.rb motion/lib/blood_motion/*.rb motion/test/*.rb motion/exe/*
          gem/*.gemspec gem/README.md gem/examples/*.rb gem/lib/*.rb gem/lib/bloodshot/*.rb gem/test/*.rb gem/exe/*)

@@ -1,0 +1,5 @@
+[0:a]afade=in:st=0.018:d=0.052:curve=qsin[music];
+anoisesrc=r=48000:c=white:s=937:d=40:a=0.018,highpass=f=1100,lowpass=f=8500[air];
+anoisesrc=r=48000:c=pink:s=786:d=40:a=0.99,highpass=f=33,lowpass=f=155,volume='0.04+0.64*exp(-2.5*pow(t-3.65,2))+0.98*exp(-0.24*pow(t-22,2))+0.86*exp(-2.5*pow(t-37.42,2))':eval=frame[wind];
+[air][wind]amix=inputs=2:normalize=0,afade=in:d=0.16,afade=out:st=39.88:d=0.12[bed];
+[music][bed]amix=inputs=2:normalize=0:duration=first[print]

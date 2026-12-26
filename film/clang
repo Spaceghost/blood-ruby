@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Bloodshot v0.1.1 predates Clang 23's deprecation of two vector builtins.
+# Keep the diagnostic visible and let that one translation unit compile.
+for arg in "$@"; do
+    if [[ $arg == */src/linux/stamps.c ]]; then
+        exec /usr/bin/clang -Wno-error=deprecated-builtins "$@"
+    fi
+done
+exec /usr/bin/clang "$@"
