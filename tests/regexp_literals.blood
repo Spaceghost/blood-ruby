@@ -76,3 +76,16 @@ test "Regexp subclasses inherit class methods and compile initializes a subclass
         end
         "##, "[CustomPattern, [\"snow\", \"i\"], true, \"snow\", \"US-ASCII\"]\n[true, \"a\\\\+b\", Regexp]\n\"Snow\"\n[TypeError, \"uninitialized Regexp\"]\n")?
 }
+
+test "Composite Unicode properties agree in positive, negative and POSIX forms" {
+    check_ruby(r##"
+        str = "0Aa.:\t\n\u0301\u0345\u00a0\u200d\u200c\u0085\u00b2\u2165\u0660\u2028\u2029\u2000\u0000あＲ🎀"
+        %w[Word Blank XDigit Alnum Graph Print].each do |key|
+          labels = ["\\p{#{key}}", "[\\p{#{key}}]", "[[:#{key.downcase}:]]",
+                    "\\P{#{key}}", "\\p{^#{key}}", "[[:^#{key.downcase}:]]"]
+          results = labels.map { |form| str.scan(Regexp.new(form)).join.codepoints }
+          p [key, results[0], results[0,3].uniq.length, results[3..-1].uniq.length, results[3]==str.codepoints-results[0]]
+        end
+        p /\p{Alpha}[\p{Alnum}-]*/.match("5日e3--Å!")[0]
+        "##, "[\"Word\", [48, 65, 97, 769, 837, 8205, 8204, 8549, 1632, 12354, 65330], 1, 1, true]\n[\"Blank\", [9, 160, 8192], 1, 1, true]\n[\"XDigit\", [48, 65, 97], 1, 1, true]\n[\"Alnum\", [48, 65, 97, 837, 8549, 1632, 12354, 65330], 1, 1, true]\n[\"Graph\", [48, 65, 97, 46, 58, 769, 837, 8205, 8204, 178, 8549, 1632, 12354, 65330, 127872], 1, 1, true]\n[\"Print\", [48, 65, 97, 46, 58, 769, 837, 160, 8205, 8204, 178, 8549, 1632, 8192, 12354, 65330, 127872], 1, 1, true]\n\"日e3--Å\"\n")?
+}

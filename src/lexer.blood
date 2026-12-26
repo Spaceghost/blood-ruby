@@ -382,12 +382,17 @@ priv fn scan(mut l: Scanner, s: str, depth: u64) fails { Syntax } {
                 continue
             }
             if c == '%' {
-                let tagged = next is 'q' | 'Q' | 'w' | 'W' | 'i' | 'I' | 'r'
+                let tagged = next is 'q' | 'Q' | 'w' | 'W' | 'i' | 'I' | 'r' | 's'
                 let delim = if tagged { start + 2 } else { start + 1 }
                 let d = byte_at(s, delim)
-                if d > 32 && !ident(d) && d != '=' {
+                if d > 32 && (!ident(d) || (tagged && d == '_')) && (tagged || d != '=') {
                     l.pos = delim
-                    quoted(mut l, s, if tagged { next } else { 'Q' }, space, depth)?
+                    if next == 's' {
+                        l.tokens.push(Token { kind: .Op, s: ":", line, col, space })
+                        quoted(mut l, s, 'q', false, depth)?
+                    } else {
+                        quoted(mut l, s, if tagged { next } else { 'Q' }, space, depth)?
+                    }
                     space = false
                     continue
                 }

@@ -469,6 +469,7 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
         newlines(mut p)
         if bp == 5 {
             let yes = expression(mut p, 3, allow_do)?
+            newlines(mut p)
             expect(mut p, ":")?
             newlines(mut p)
             let no = expression(mut p, 3, allow_do)?

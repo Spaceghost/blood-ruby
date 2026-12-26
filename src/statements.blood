@@ -91,6 +91,7 @@ priv fn protected_body(mut p: Parser) -> u64 fails { Syntax } {
                     kinds.push(add_node(mut p, Node { k: .Splat, line: at_line, a }))
                 } else { kinds.push(expression(mut p, 5, false)?) }
                 if !accept(mut p, ",") { break }
+                newlines(mut p)
             }
         }
         let var: u64 = if accept(mut p, "=>") { variable(mut p)? } else { 0 }

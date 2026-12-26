@@ -1,0 +1,35 @@
+namespace blood_ruby
+
+test "Percent symbol literals use paired delimiters without interpolation" {
+    check_ruby(r##"
+        p %s(single symbol).class
+        p [%s[ a b ], %s(()), %s!!, %s"()<>\[\]{}/%\s", %s{#{4+5}}, %s=x=]
+        p %s_a b_
+        "##, "Symbol\n[:\" a b \", :\"()\", :\"\", :\"()<>\\\\[\\\\]{}/%\\\\s\", :\"\\#{4+5}\", :x]\n:\"a b\"\n")?
+}
+
+test "Ternaries allow newlines before the colon and around nested branches" {
+    check_ruby(r##"
+        [true, false].each do |on|
+          n = on ? %s(light)
+                 : %s(dark)
+          p n
+        end
+        p [false ?
+          1
+          :
+          true ? 2
+               : 3]
+        "##, ":light\n:dark\n[2]\n")?
+}
+
+test "Rescue lists can continue on the next line" {
+    check_ruby(r##"
+        begin
+          raise ArgumentError, 'no number'
+        rescue KeyError,
+               ArgumentError => error
+          p error.message
+        end
+        "##, "\"no number\"\n")?
+}
