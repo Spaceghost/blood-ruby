@@ -516,9 +516,14 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
             emit(mut b, op, dst, fun, n.b, 0, ln)
         },
         .Class | .Module => {
-            generate(mut b, mut prog, nodes, n.b, dst)?
+            // Evaluate an explicit namespace before the superclass expression.
+            if n.c != 0 {
+                generate(mut b, mut prog, nodes, n.c, dst)?
+                generate(mut b, mut prog, nodes, n.b, dst + 1)?
+            } else { generate(mut b, mut prog, nodes, n.b, dst)? }
             let fun = compile_scope(mut prog, b, nodes, id)?
             let scope: u64 = if n.k == .Module { 1 } else if n.text == "<<" { 2 } else { 0 }
+            if n.c != 0 { scope |= 4 }
             let route: u64 = 0
             if !b.loops.is_empty() {
                 let i = b.loops.len() - 1

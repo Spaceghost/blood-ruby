@@ -200,6 +200,11 @@ priv fn parse_class(mut p: Parser) -> u64 fails { Syntax } {
         return add_node(mut p, Node { k, text: "<<", line, a: body, b: obj })
     }
     let global = accept(mut p, "::")
+    let namespace_expr: u64 = 0
+    if !global && (kind(p) is .Word | .Global | .Ivar) && !is_const(p.tokens[p.pos].s) && at_offset(p, 1, "::") {
+        namespace_expr = if at(p, "self") { primary(mut p, false)? } else { variable(mut p)? }
+        expect(mut p, "::")?
+    }
     if kind(p) != .Word || !is_const(p.tokens[p.pos].s) { fail unexpected(p, "class or module name") }
     let text = if global { "::" } else { "" }
     text.push(token_text(mut p))
@@ -209,10 +214,9 @@ priv fn parse_class(mut p: Parser) -> u64 fails { Syntax } {
         text.push(token_text(mut p))
     }
     let parent: u64 = if k == .Class && accept(mut p, "<") { expression(mut p, 1, true)? } else { 0 }
-    if !separator(p) { fail unexpected(p, "newline after class name") }
     let body = protected_body(mut p)?
     expect(mut p, "end")?
-    add_node(mut p, Node { k, text, line, a: body, b: parent })
+    add_node(mut p, Node { k, text, line, a: body, b: parent, c: namespace_expr })
 }
 
 priv fn parse_block(mut p: Parser) -> u64 fails { Syntax } {

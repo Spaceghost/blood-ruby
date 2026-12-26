@@ -8,8 +8,14 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
         let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls }
         return call_frame(mut vm, frame, [])
     }
-    let name = qualified(vm, owner, vm.code.names[vm.code.functions[ins.y].name])
-    if (try name.rfind("::")) is .Ok(at_colon) {
+    let path = vm.code.names[vm.code.functions[ins.y].name]
+    if ins.z & 4 != 0 {
+        let frame = vm.frames[vm.frames.len()-1]
+        let .Class(k) = vm.regs[frame.base + ins.x] else { return problem(mut vm, "TypeError", "expected a class or module") }
+        owner = k
+    }
+    let name = qualified(vm, owner, path)
+    if (ins.z & 4 == 0 || path.contains("::")) && (try name.rfind("::")) is .Ok(at_colon) {
         let outer = name[..at_colon].clone()
         if !(vm.constants.lookup(outer) is .Some(.Class(_))) {
             return problem(mut vm, "NameError", "uninitialized constant $outer")
@@ -24,13 +30,13 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     if vm.features.autoloads.remove(name).is_some() { let _ = vm.constants.remove(name) }
     if vm.constants.lookup(name) is .Some(old) {
         let .Class(id) = old else { return problem(mut vm, "TypeError", "$name is not a class") }
-        if vm.classes[id].is_module != (ins.z == 1) { return problem(mut vm, "TypeError", "class/module mismatch for $name") }
+        if vm.classes[id].is_module != (ins.z & 1 != 0) { return problem(mut vm, "TypeError", "class/module mismatch for $name") }
         if parent != .Nil && parent_id != vm.classes[id].parent {
             return problem(mut vm, "TypeError", "superclass mismatch for $name")
         }
         cls = id
     } else {
-        cls = create_class(mut vm, name, parent_id, ins.z != 0)
+        cls = create_class(mut vm, name, parent_id, ins.z & 1 != 0)
     }
     let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls }
     let none: Vec<Value> = []
@@ -191,7 +197,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     owner = k
                 }
                 let name = qualified(vm, owner, vm.code.names[y])
-                if vm.regs[x] is .Class(id) && vm.classes[id].name.is_empty() { vm.classes[id].name = name.clone() }
+                bind_class_name(mut vm, vm.regs[x], name)
                 let _ = vm.features.autoloads.remove(name)
                 vm.constants.insert(name, vm.regs[x])
             },
@@ -395,7 +401,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 vm.regs[x] = .Symbol(name)
             },
             .OpenClass => {
-                let parent = vm.regs[x]
+                let parent = vm.regs[if z & 4 != 0 { x + 1 } else { x }]
                 let result = open_class(mut vm, ins, parent)
                 vm.regs[x] = result
                 if vm.signal.kind is .OuterBreak | .OuterNext | .OuterRedo {

@@ -144,6 +144,7 @@ priv fn gather(mut b: Builder, nodes: Vec<Node>, id: u64, depth: u64) fails { Sy
     match n.k {
         .Def | .Block => { return },
         .Class | .Module => {
+            gather(mut b, nodes, n.c, depth + 1)?
             gather(mut b, nodes, n.b, depth + 1)?
             return
         },

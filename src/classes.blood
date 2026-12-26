@@ -369,9 +369,34 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     no_method(mut vm, .Class(k), name)
 }
 
+// Anonymous modules need distinct namespaces even before they get a name.
+// Move nested constants when their owner first acquires a permanent path.
+priv fn bind_class_name(mut vm: Vm, value: Value, name: str) {
+    let .Class(id) = value else { return }
+    if !vm.classes[id].name.is_empty() && !vm.classes[id].name.starts_with("#<") { return }
+    let old = qualified(vm, id, "")
+    vm.classes[id].name = name.clone()
+    let nested: Vec<str> = []
+    for key in vm.constants.keys_view() {
+        if key.starts_with(old) { nested.push(key.clone()) }
+    }
+    for key in nested {
+        let new_name = "$name::${key[old.len()..]}"
+        let child = vm.constants.remove(key) ?? Value.Nil
+        if child is .Class(k) && vm.classes[k].name == key { vm.classes[k].name = new_name.clone() }
+        if vm.private_constants.remove(key).is_some() { vm.private_constants.insert(new_name.clone(), true) }
+        if vm.features.autoloads.remove(key) is .Some(path) { vm.features.autoloads.insert(new_name.clone(), path) }
+        vm.constants.insert(new_name, child)
+    }
+}
+
 priv fn qualified(vm: Vm, k: u64, name: str) -> str {
     if name.starts_with("::") { return name[2..].clone() }
     if k == 0 { return name.clone() }
+    if vm.classes[k].name.is_empty() {
+        let kind = if vm.classes[k].is_module { "Module" } else { "Class" }
+        return "#<$kind:0x$k>::$name"
+    }
     "${vm.classes[k].name}::$name"
 }
 
@@ -391,6 +416,7 @@ priv fn constant_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value n
     if name == "const_defined?" { return boolean(vm.constants.contains(key)) }
     if name == "const_set" {
         let v = arg_at(args, 1)
+        bind_class_name(mut vm, v, key)
         let _ = vm.features.autoloads.remove(key)
         vm.constants.insert(key, v)
         return v

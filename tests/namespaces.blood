@@ -1,0 +1,40 @@
+namespace blood_ruby
+
+test "separate anonymous namespaces and preserve their constants when named" {
+    check_ruby(r##"
+        a, b = Module.new, Module.new
+        module a::N
+          SUM = 3
+        end
+        module b::N
+          SUM = 4
+        end
+        class a::Item < Array
+          def size = 21
+        end
+        p a::N::SUM, b::N::SUM
+        p a::N.equal?(b::N), a::Item.new.size
+        Named = a::N
+        p Named.name, Named::SUM, a::N::SUM
+        begin
+          bad = nil
+          class bad::Missing; end
+        rescue TypeError => error
+          p error.class
+        end
+        "##, "3\n4\nfalse\n21\n\"Named\"\n3\n3\nTypeError\n")?
+}
+
+test "resolve nested class and module definitions through a receiver" {
+    check_ruby(r##"
+        module OuterScope
+          module self::Nested
+            def self.greet = "hi"
+          end
+        end
+        root = OuterScope
+        module root::Nested::NextOne; end
+        p OuterScope::Nested.greet, root::Nested::NextOne.name
+        p root.const_get(:Nested) == OuterScope::Nested
+        "##, "\"hi\"\n\"OuterScope::Nested::NextOne\"\ntrue\n")?
+}
