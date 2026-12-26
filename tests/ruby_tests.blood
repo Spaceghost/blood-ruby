@@ -346,3 +346,67 @@ test "chunked and sliding windows enumerate without losing a short tail" {
         p ["a","b"].each_cons(3).to_a
         """, "[[1, 2, 3, 4], [5, 6]]\n[[1, 2, 3], [2, 3, 4]]\n7\n[1, 1, 1]\n[]\n")?
 }
+
+test "variable reflection, inherited slots and non-evaluating defined?" {
+    check_ruby(r##"
+        class Counter
+          @@v ||= 0
+          @marker = nil
+          def self.val
+            @@v
+          end
+          def tick
+            @@v += 1
+            @n = nil
+          end
+          def status
+            [defined?(@@v), defined?(@n), defined?(@@missing), defined?(yield), defined?(tick), defined?(missing), defined?(self.class)]
+          end
+        end
+        class Sub < Counter
+          def self.modify; @@v += 2; end
+        end
+        p [Counter.instance_variable_defined?(:@marker),Counter.instance_variables,Sub.instance_variable_defined?(:@marker), Counter.class_variables,Sub.class_variables(false)]
+        s=Sub.new
+        p s.status
+        s.tick
+        p s.status { 3 }
+        p [Sub.val,Sub.modify,Counter.val,Sub < Counter, Sub <= Counter, String < Array]
+        a=["thing"]
+        a.instance_variable_set("@payload", ["root"])
+        GC.start
+        p [a,a.instance_variables,a.instance_variable_get(:@payload),a.remove_instance_variable(:@payload),a.instance_variables]
+        p [defined?(String),defined?(NotThere),defined?(String.new),defined?(String::Missing),defined? String::Missing]
+        p [defined?(puts(raise("test"))),defined?($!),defined?(a),defined?(a=3),a]
+        "##, "[true, [:@marker], false, [:@@v], []]\n[\"class variable\", nil, nil, nil, \"method\", nil, \"method\"]\n[\"class variable\", \"instance-variable\", nil, \"yield\", \"method\", nil, \"method\"]\n[1, 3, 3, true, true, nil]\n[[\"thing\"], [:@payload], [\"root\"], [\"root\"], []]\n[\"constant\", nil, \"method\", nil, nil]\n[\"method\", \"global-variable\", \"local-variable\", \"assignment\", [\"thing\"]]\n")?
+}
+
+test "native collection subclasses preserve fields across super and GC" {
+    check_ruby(r##"
+        class Label < String
+          attr_reader :tag
+          def initialize(s,tag)
+            @tag = tag
+            super(s)
+          end
+          def upcase
+            super + "!"
+          end
+        end
+        class Rows < Array
+          def initialize
+            super(3) {|i| i * 2}
+            @meta = "list"
+          end
+        end
+        class Settings < Hash; end
+        s=Label.new("word", ["x"])
+        a=Rows.new
+        h=Settings.new(3)
+        h[:a]=8
+        GC.start
+        p [s,s.class,s.upcase,s.tag,s.dup.tag,s.to_s.class]
+        p [a, a.class, a.instance_variable_get(:@meta),a.to_a.class]
+        p [h, h.class,h[:x],h.to_h.class]
+        "##, "[\"word\", Label, \"WORD!\", [\"x\"], [\"x\"], String]\n[[0, 2, 4], Rows, \"list\", Array]\n[{a: 8}, Settings, 3, Hash]\n")?
+}

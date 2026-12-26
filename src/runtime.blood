@@ -26,7 +26,8 @@ priv struct Klass {
     mixins: Vec<u64> = []
     prepends: Vec<u64> = []
     chain: Vec<u64> = []
-    fields: Cell = Cell {}
+    fields: Vec<Value> = []
+    variables: Vec<Value> = []
     members: Vec<Member> = []
     keyword_init: Value = .Nil
 }
@@ -227,7 +228,10 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
 priv fn class_of(vm: Vm, v: Value) -> u64 {
     match v {
         .Nil => 2, .True => 3, .False => 4, .Int(_) | .Big(_) => 5, .Float(_) => 6,
-        .Rational(_) => vm.rational_class, .Symbol(_) => 7, .String(_) => 8, .Array(_) => 9, .Hash(_) => 10,
+        .Rational(_) => vm.rational_class, .Symbol(_) => 7,
+        .String(i) => if vm.heap.cells[i].klass == 0 { 8 } else { vm.heap.cells[i].klass },
+        .Array(i) => if vm.heap.cells[i].klass == 0 { 9 } else { vm.heap.cells[i].klass },
+        .Hash(i) => if vm.heap.cells[i].klass == 0 { 10 } else { vm.heap.cells[i].klass },
         .Range(_) => 11, .Proc(_) => 12, .Class(k) => if vm.classes[k].is_module { 14 } else { 1 },
         .Object(i) => vm.heap.cells[i].klass, .Env(_) => 0,
     }
@@ -278,26 +282,6 @@ priv fn find_method(vm: Vm, recv: Value, name: u64) -> Option<Method> {
     lookup_method(vm, class_of(vm, recv), name, false)
 }
 
-priv fn get_field(vm: Vm, obj: Value, key: u64) -> Value {
-    match obj {
-        .Object(i) => pair_lookup(vm.heap.cells[i], key),
-        .Class(k) => pair_lookup(vm.classes[k].fields, key),
-        _ => .Nil,
-    }
-}
-
-priv fn set_field(mut vm: Vm, obj: Value, key: u64, value: Value) -> Value {
-    match obj {
-        .Object(i) => {
-            if vm.heap.cells[i].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
-            pair_store(mut vm.heap.cells[i], key, value)
-        },
-        .Class(k) => pair_store(mut vm.classes[k].fields, key, value),
-        _ => { return problem(mut vm, "TypeError", "cannot set an instance variable on this value") },
-    }
-    value
-}
-
 priv fn raise_value(mut vm: Vm, value: Value) -> Value {
     let file = if vm.frames.is_empty() { 0 } else { vm.code.functions[vm.frames[vm.frames.len()-1].fun].file }
     vm.signal = Signal { kind: .Raise, value, line: vm.line, file }
@@ -345,7 +329,8 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> {
     }
     for cls in vm.classes {
         mark(mut work, cls.keyword_init)
-        for value in cls.fields.items { mark(mut work, value) }
+        for value in cls.fields { mark(mut work, value) }
+        for value in cls.variables { mark(mut work, value) }
         cls.methods.for_each { _k, method => mark(mut work, method.closure) }
     }
     vm.globals.for_each { _k, v => mark(mut work, v) }

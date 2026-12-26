@@ -90,13 +90,42 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
         let text = if args.len() == 0 { name.clone() } else { show_value(vm, args[0], false) }
         return .Object(alloc(mut vm.heap, Cell { klass: k, text }))
     }
-    let obj = Value.Object(alloc(mut vm.heap, Cell { klass: k }))
+    let id = alloc(mut vm.heap, Cell { klass: k })
+    let obj = if inherits(vm, k, 8) { Value.String(id) }
+        else if inherits(vm, k, 9) { Value.Array(id) }
+        else if inherits(vm, k, 10) { Value.Hash(id) }
+        else { Value.Object(id) }
     vm.roots.push(obj)
     let init = symbol_id(mut vm, "initialize")
     if lookup_method(vm, k, init, false) is .Some(m) {
         let _ = invoke_method(mut vm, m, obj, args, block)
+    } else if obj is .String(_) | .Hash(_) | .Array(_) {
+        return collection_init(mut vm, obj, args, block)
     } else if args.len() > 0 {
         return wrong_count(mut vm, args.len(), 0)
+    }
+    obj
+}
+
+// Keep the receiver and its instance variables intact when initialize
+// in a subclass calls the built-in implementation via super.
+priv fn collection_init(mut vm: Vm, obj: Value, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
+    let id = cell_id(obj)
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
+    if obj is .String(_) {
+        if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
+        if args.is_empty() { vm.heap.cells[id].encoding = .Binary; return obj }
+        let .String(i) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
+        vm.heap.cells[id].text = vm.heap.cells[i].text.clone()
+        vm.heap.cells[id].encoding = vm.heap.cells[i].encoding
+        vm.heap.cells[id].octets = vm.heap.cells[i].octets
+    } else if obj is .Array(_) {
+        let .Array(i) = array_new(mut vm, args, block) else { return .Nil }
+        vm.heap.cells[id].items = vm.heap.cells[i].items.clone()
+    } else {
+        if args.len() > 1 || (!args.is_empty() && block != .Nil) { return wrong_count(mut vm, args.len(), 0) }
+        vm.heap.cells[id].extra = if block != .Nil { block } else { arg_at(args, 0) }
+        vm.heap.cells[id].flag = block != .Nil
     }
     obj
 }
@@ -124,6 +153,9 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     }
     if k == vm.encoding_class { return encoding_class_method(mut vm, name, args) }
     if name == "new" { return construct(mut vm, k, args, block) }
+    if name is "class_variables" | "class_variable_defined?" | "class_variable_get" | "class_variable_set" | "remove_class_variable" {
+        return class_variable(mut vm, k, name, args)
+    }
     if name == "define_method" { return define_closure(mut vm, k, args, block) }
     if name == "class_eval" || name == "module_eval" {
         if !args.is_empty() { return eval_under(mut vm, .Class(k), k, args[0]) }

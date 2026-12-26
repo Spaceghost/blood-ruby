@@ -195,6 +195,12 @@ priv fn binary(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
     if op == .CaseEq && is_regexp(vm, a) { return regexp_op(mut vm, op, a, b) }
     if op == .CaseEq { return boolean(case_equal(vm, a, b)) }
     if op is .Gt | .Lt | .Ge | .Le | .Cmp {
+        if a is .Class(left) && b is .Class(right) {
+            if left == right { return int_op(mut vm, op, 0, 0) }
+            if ancestors(vm, left).contains(right) { return int_op(mut vm, op, -1, 0) }
+            if ancestors(vm, right).contains(left) { return int_op(mut vm, op, 1, 0) }
+            return .Nil
+        }
         let cmp = compare_values(vm.heap, a, b, 0)
         if cmp == 2 {
             if op == .Cmp { return .Nil }

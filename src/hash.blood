@@ -19,6 +19,11 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
     match name {
         "size" | "length" => .Int((len / 2).to_i64()),
         "empty?" => boolean(len == 0),
+        "to_h" if vm.heap.cells[id].klass != 0 => {
+            let cell = Cell { items: vm.heap.cells[id].items.clone(), bins: vm.heap.cells[id].bins.clone(),
+                              flag: vm.heap.cells[id].flag, extra: vm.heap.cells[id].extra }
+            .Hash(alloc(mut vm.heap, cell))
+        },
         "to_h" | "to_hash" => recv,
         "default" => if vm.heap.cells[id].flag { .Nil } else { vm.heap.cells[id].extra },
         "default=" => {

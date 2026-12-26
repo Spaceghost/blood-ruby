@@ -81,7 +81,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         "trace_var" | "untrace_var" => { return variable_trace(mut vm, name, args, block) },
         "class" => { return .Class(class_of(vm, recv)) },
         "to_s" | "inspect" => {
-            if name == "to_s" && recv is .String(_) { return recv }
+            if name == "to_s" && recv is .String(i) {
+                if vm.heap.cells[i].klass != 0 { return string_copy(mut vm.heap, i) }
+                return recv
+            }
             if name == "to_s" && recv is .Big(id) && first is .Int(base) {
                 if base < 2 || base > 36 { return problem(mut vm, "ArgumentError", "invalid radix") }
                 let s = vm.heap.cells[id].large.to_str_radix(base.to_u32())
@@ -156,7 +159,11 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         _ => (),
     }
     if generic_method(mut vm, recv, name, args, block) is .Some(v) { return v }
-    if name == "to_a" && recv is .Array(_) { return recv }
+    if name == "to_a" && recv is .Array(i) {
+        if vm.heap.cells[i].klass == 0 { return recv }
+        let items = vm.heap.cells[i].items.clone()
+        return array_value(mut vm.heap, items)
+    }
     if name == "loop" || (recv is .Int(_) && (name == "times" || name == "upto" || name == "downto" || name == "step")) ||
        (recv is .Array(_) | .Hash(_) | .Range(_) && (enumerable_name(name) || name == "step")) {
         return enumerate(mut vm, recv, name, args, block)

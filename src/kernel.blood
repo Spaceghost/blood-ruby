@@ -27,13 +27,14 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if vm.code.symbols.lookup(name) is .Some(id) && find_method(vm, obj, id).is_some() { return true }
     match name {
         "to_s" | "class" | "inspect" | "nil?" | "object_id" | "dup" | "respond_to?" | "freeze" |
-        "tap" | "then" | "extend" | "send" | "is_a?" | "kind_of?" | "equal?" | "frozen?" => true,
+        "instance_variable_get" | "instance_variable_set" | "instance_variable_defined?" | "instance_variables" |
+        "require" | "eval" | "binding" | "puts" | "print" | "p" | "tap" | "then" | "extend" | "send" | "is_a?" | "kind_of?" | "equal?" | "frozen?" => true,
         "new" | "name" | "superclass" | "ancestors" | "included_modules" | "include" => obj is .Class(_),
         "call" | "arity" | "lambda?" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
-        "to_str" | "chars" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
+        "encoding" | "valid_encoding?" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
         "each" | "map" | "select" | "inject" | "reduce" => obj is .Array(_) | .Hash(_) | .Range(_),
         "push" | "pop" | "join" | "to_ary" => obj is .Array(_),
         "times" | "even?" | "odd?" => obj is .Int(_),
@@ -181,13 +182,8 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             }
             .Some(send(mut vm, recv, sym, args[1..], block))
         },
-        "instance_variable_get" | "instance_variable_set" => {
-            let text = method_text(vm, first)
-            if !text.starts_with("@") { return .Some(problem(mut vm, "NameError", "invalid instance variable name")) }
-            let key = symbol_id(mut vm, text)
-            if name == "instance_variable_set" { return .Some(set_field(mut vm, recv, key, arg_at(args, 1))) }
-            .Some(get_field(vm, recv, key))
-        },
+        "instance_variable_get" | "instance_variable_set" | "instance_variable_defined?" |
+        "instance_variables" | "remove_instance_variable" => .Some(instance_variable(mut vm, recv, name, args)),
         "between?" => {
             let a = compare_values(vm.heap, first, recv, 0)
             let b = compare_values(vm.heap, recv, arg_at(args, 1), 0)

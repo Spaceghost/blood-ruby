@@ -21,7 +21,7 @@ priv fn cell_id(v: Value) -> u64 {
 priv enum Callback { Ruby, Bound, Curry, Iterate }
 
 // A cell's items are always traced. They hold array elements, alternating
-// hash keys and values, ivars, or the links in a closure environment.
+// hash keys and values, or the links in a closure environment.
 // Only hashes allocate bins. The string and vector defaults allocate nothing.
 priv struct Cell {
     text: str = ""
@@ -29,6 +29,7 @@ priv struct Cell {
     octets: bool = false
     large: std.bigint.BigInt = std.bigint.BigInt.zero()
     items: Vec<Value> = []
+    fields: Vec<Value> = []
     bins: Vec<u64> = []
     extra: Value = .Nil
     klass: u64 = 0
@@ -83,6 +84,7 @@ priv fn sweep(mut h: Heap, move work: Vec<Value>, snapshot: bool) -> Vec<Value> 
         if snapshot && !(value is .Env(_)) { objects.push(value) }
         mark(mut work, h.cells[id].extra)
         for child in h.cells[id].items { mark(mut work, child) }
+        for child in h.cells[id].fields { mark(mut work, child) }
     }
     h.free.clear()
     let live: u64 = 0
@@ -108,28 +110,6 @@ priv fn offset(len: u64, index: i64) -> u64 {
     if index >= 0 { return index.to_u64() }
     let adjusted = len.to_i64() + index
     if adjusted < 0 { NO_SLOT } else { adjusted.to_u64() }
-}
-
-priv fn pair_lookup(c: Cell, key: u64) -> Value {
-    let i: u64 = 0
-    while i < c.items.len() {
-        if c.items[i] == .Symbol(key) { return c.items[i + 1] }
-        i += 2
-    }
-    .Nil
-}
-
-priv fn pair_store(mut c: Cell, key: u64, value: Value) {
-    let i: u64 = 0
-    while i < c.items.len() {
-        if c.items[i] == .Symbol(key) {
-            c.items[i + 1] = value
-            return
-        }
-        i += 2
-    }
-    c.items.push(.Symbol(key))
-    c.items.push(value)
 }
 
 priv fn value_equal(h: Heap, a: Value, b: Value, depth: u64) -> bool {

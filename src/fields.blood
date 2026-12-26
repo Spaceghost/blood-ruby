@@ -1,0 +1,139 @@
+namespace blood_ruby
+
+// The word pairs here are independent of an Array or Hash's contents
+// and of the internal data used by built-in classes.
+priv fn field_position(fields: [Value], key: u64) -> u64 {
+    let i: u64 = 0
+    while i < fields.len() {
+        if fields[i] == .Symbol(key) { return i }
+        i += 2
+    }
+    NO_SLOT
+}
+
+priv fn field_read(fields: [Value], key: u64) -> Value {
+    let i = field_position(fields, key)
+    if i == NO_SLOT { .Nil } else { fields[i+1] }
+}
+
+priv fn field_store(mut fields: Vec<Value>, key: u64, value: Value) {
+    let i = field_position(fields, key)
+    if i == NO_SLOT { fields.push(.Symbol(key)); fields.push(value) }
+    else { fields[i+1] = value }
+}
+
+priv fn field_remove(mut fields: Vec<Value>, key: u64) -> Value {
+    let pos = field_position(fields, key)
+    if pos == NO_SLOT { return .Nil }
+    let value = fields[pos+1]
+    for i in pos+2..fields.len() { fields[i-2] = fields[i] }
+    fields.truncate(fields.len()-2)
+    value
+}
+
+priv fn get_field(vm: Vm, obj: Value, key: u64) -> Value {
+    if obj is .Class(k) { return field_read(vm.classes[k].fields, key) }
+    let i = cell_id(obj)
+    if i == NO_SLOT { .Nil } else { field_read(vm.heap.cells[i].fields, key) }
+}
+
+priv fn has_field(vm: Vm, obj: Value, key: u64) -> bool {
+    if obj is .Class(k) { return field_position(vm.classes[k].fields, key) != NO_SLOT }
+    let i = cell_id(obj)
+    i != NO_SLOT && field_position(vm.heap.cells[i].fields, key) != NO_SLOT
+}
+
+priv fn set_field(mut vm: Vm, obj: Value, key: u64, value: Value) -> Value {
+    if obj is .Class(k) { field_store(mut vm.classes[k].fields, key, value) }
+    else {
+        let i = cell_id(obj)
+        if i == NO_SLOT || vm.heap.cells[i].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
+        field_store(mut vm.heap.cells[i].fields, key, value)
+    }
+    value
+}
+
+priv fn field_names(fields: [Value], mut names: Vec<Value>) {
+    for i in 0..fields.len()/2 {
+        let key = fields[2*i]
+        if !names.contains(key) { names.push(key) }
+    }
+}
+
+priv fn variable_name(vm: Vm, value: Value, prefix: str) -> str {
+    let name = method_text(vm, value)
+    if !name.starts_with(prefix) || !letter(byte_at(name, prefix.len())) { return "" }
+    for i in prefix.len()+1..name.len() { if !ident(name.byte(i)) { return "" } }
+    name
+}
+
+priv fn instance_variable(mut vm: Vm, obj: Value, name: str, args: [Value]) -> Value {
+    let count: u64 = if name == "instance_variable_set" { 2 } else if name == "instance_variables" { 0 } else { 1 }
+    if args.len() != count { return wrong_count(mut vm, args.len(), count) }
+    let id = cell_id(obj)
+    if name == "instance_variables" {
+        let list: Vec<Value> = []
+        if obj is .Class(k) { field_names(vm.classes[k].fields, mut list) }
+        else if id != NO_SLOT { field_names(vm.heap.cells[id].fields, mut list) }
+        return array_value(mut vm.heap, list)
+    }
+    let text = variable_name(vm, args[0], "@")
+    if text.is_empty() { return problem(mut vm, "NameError", "invalid instance variable name") }
+    let key = symbol_id(mut vm, text)
+    if name == "instance_variable_set" { return set_field(mut vm, obj, key, args[1]) }
+    if name == "instance_variable_get" { return get_field(vm, obj, key) }
+    if name == "instance_variable_defined?" { return boolean(has_field(vm, obj, key)) }
+    if !has_field(vm, obj, key) { return problem(mut vm, "NameError", "instance variable $text not defined") }
+    if obj is .Class(k) { return field_remove(mut vm.classes[k].fields, key) }
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
+    field_remove(mut vm.heap.cells[id].fields, key)
+}
+
+// Class variables are shared along the defining class's ancestry. An
+// inherited write updates the original slot, including for module methods.
+priv fn class_scope(vm: Vm, k: u64) -> u64 {
+    if vm.classes[k].attached == NO_SLOT { k } else { vm.classes[k].attached }
+}
+
+priv fn class_var_owner(vm: Vm, cls: u64, key: u64) -> u64 {
+    let k = class_scope(vm, cls)
+    if field_position(vm.classes[k].variables, key) != NO_SLOT { return k }
+    for parent in ancestors(vm, k) {
+        if field_position(vm.classes[parent].variables, key) != NO_SLOT { return parent }
+    }
+    NO_SLOT
+}
+
+priv fn get_class_var(mut vm: Vm, cls: u64, key: u64, optional: bool) -> Value {
+    let owner = class_var_owner(vm, cls, key)
+    if owner != NO_SLOT { return field_read(vm.classes[owner].variables, key) }
+    if optional { return .Nil }
+    let text = vm.code.names[key].clone()
+    problem(mut vm, "NameError", "uninitialized class variable $text")
+}
+
+priv fn set_class_var(mut vm: Vm, cls: u64, key: u64, value: Value) -> Value {
+    let owner = class_var_owner(vm, cls, key)
+    if owner == NO_SLOT { owner = class_scope(vm, cls) }
+    field_store(mut vm.classes[owner].variables, key, value)
+    value
+}
+
+priv fn class_variable(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    if name == "class_variables" {
+        let list: Vec<Value> = []
+        let parents = if args.is_empty() || truth(args[0]) { ancestors(vm, k) } else { Vec.filled(1, k) }
+        for owner in parents { field_names(vm.classes[owner].variables, mut list) }
+        return array_value(mut vm.heap, list)
+    }
+    let count: u64 = if name == "class_variable_set" { 2 } else { 1 }
+    if args.len() != count { return wrong_count(mut vm, args.len(), count) }
+    let text = variable_name(vm, args[0], "@@")
+    if text.is_empty() { return problem(mut vm, "NameError", "invalid class variable name") }
+    let key = symbol_id(mut vm, text)
+    if name == "class_variable_set" { return set_class_var(mut vm, k, key, args[1]) }
+    if name == "class_variable_get" { return get_class_var(mut vm, k, key, false) }
+    if name == "class_variable_defined?" { return boolean(class_var_owner(vm, k, key) != NO_SLOT) }
+    if field_position(vm.classes[k].variables, key) == NO_SLOT { return problem(mut vm, "NameError", "class variable $text not defined") }
+    field_remove(mut vm.classes[k].variables, key)
+}

@@ -49,8 +49,9 @@ priv fn symbol_text(s: str) -> str {
         "<" | ">" | "<=" | ">=" | "<=>" | "[]" | "[]=" | "`" => { return s.clone() },
         _ => (),
     }
-    if s.is_empty() || !letter(s.byte(0)) { return quoted_text(s) }
-    for i in 1..s.len() {
+    let start: u64 = if s.starts_with("@@") { 2 } else if s.starts_with("@") || s.starts_with("$$") { 1 } else { 0 }
+    if !letter(byte_at(s, start)) { return quoted_text(s) }
+    for i in start+1..s.len() {
         if !ident(s.byte(i)) && !(i + 1 == s.len() && (s.byte(i) is '?' | '!' | '=')) {
             return quoted_text(s)
         }

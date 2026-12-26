@@ -183,7 +183,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let s = vm.heap.cells[id].text.clone()
     let needle = if first is .String(i) { vm.heap.cells[i].text.clone() } else { "" }
     match name {
-        "to_str" => recv,
+        "to_str" => if vm.heap.cells[id].klass != 0 { string_copy(mut vm.heap, id) } else { recv },
         "succ" | "succ!" | "next" | "next!" => changed_text(mut vm, id, name, string_successor(s)),
         "to_i" => string_integer(mut vm, s, int_or(first, 10), false),
         "hex" => string_integer(mut vm, s, 16, false),

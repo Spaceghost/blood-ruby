@@ -342,6 +342,13 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     }
     if at(p, "class") || at(p, "module") { return parse_class(mut p)? }
     if at(p, "case") { return parse_case(mut p)? }
+    if accept(mut p, "defined?") {
+        let parens = accept(mut p, "(")
+        newlines(mut p)
+        let a = expression(mut p, if parens { 1 } else { 3 }, allow_do)?
+        if parens { newlines(mut p); expect(mut p, ")")? }
+        return add_node(mut p, Node { k: .Defined, a, line })
+    }
     if accept(mut p, "begin") {
         let id = protected_body(mut p)?
         expect(mut p, "end")?

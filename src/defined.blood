@@ -1,0 +1,101 @@
+namespace blood_ruby
+
+// defined? is a language form. Checking a variable must distinguish a
+// present nil from an absent slot, and checking a call must not invoke it.
+priv fn constant_path(nodes: Vec<Node>, start: u64) -> str {
+    let path = nodes[start].text.clone()
+    let i = nodes[start].a
+    while i != 0 {
+        if nodes[i].k != .Const { return "" }
+        path = "${nodes[i].text}::$path"
+        i = nodes[i].a
+    }
+    path
+}
+
+priv fn gen_defined(mut b: Builder, mut prog: Program, nodes: Vec<Node>, start: u64, dst: u64) fails { Syntax } {
+    let id = start
+    while nodes[id].k == .Seq && nodes[id].list.len() == 1 { id = nodes[id].list[0] }
+    let n = nodes[id]
+    let key = n.text.clone()
+    let target: u64 = 0
+    let label: str = match n.k {
+        .Ivar => if key.starts_with("@@") { "class variable" } else { "instance-variable" },
+        .Global => "global-variable",
+        .Const => { key = constant_path(nodes, id); "constant" },
+        .Name => if resolve(b, key).1 != NO_SLOT { "local-variable" } else { "method" },
+        .Send | .SafeSend => {
+            if n.a != 0 {
+                let base = nodes[n.a]
+                if base.k == .Const {
+                    let path = constant_path(nodes, n.a)
+                    target = intern(mut prog, path) + 1
+                } else if base.k == .Name && resolve(b, base.text).1 == NO_SLOT {
+                    simple(mut b, .Nil, dst, 0, n.line)
+                    return
+                } else {
+                    generate(mut b, mut prog, nodes, n.a, dst)?
+                    target = NO_SLOT
+                }
+            }
+            "method"
+        },
+        .Binary => if key is "&&" | "||" | "and" | "or" { "expression" } else { "method" },
+        .Assign | .Parallel => "assignment",
+        .Receiver => "self", .True => "true", .False => "false", .Nil => "nil",
+        .Yield => "yield", .Super => "super",
+        _ => "expression",
+    }
+    let description = intern(mut prog, label)
+    if n.k is .Ivar | .Global | .Const | .Yield | .Super | .Send | .SafeSend ||
+       (n.k == .Name && label == "method") {
+        let symbol = intern(mut prog, key)
+        emit(mut b, .Defined, dst, symbol, description, target, n.line)
+    } else {
+        simple(mut b, .Text, dst, description, n.line)
+    }
+}
+
+priv fn defined_constant(vm: Vm, f: Frame, name: str) -> Option<Value> {
+    if name == "" { return .None }
+    if name.starts_with("::") { return vm.constants.lookup(name[2..]) }
+    let k = class_scope(vm, f.owner)
+    if k != 0 {
+        if vm.constants.lookup(qualified(vm, k, name)) is .Some(value) { return .Some(value) }
+        let scopes = vm.code.functions[f.fun].nesting
+        let i = scopes.len()
+        while i > 0 {
+            i -= 1
+            let path = vm.code.names[scopes[i]]
+            if vm.constants.lookup("$path::$name") is .Some(value) { return .Some(value) }
+        }
+        for parent in ancestors(vm, k) {
+            if vm.constants.lookup(qualified(vm, parent, name)) is .Some(value) { return .Some(value) }
+        }
+    }
+    vm.constants.lookup(name)
+}
+
+priv fn is_defined(vm: Vm, f: Frame, ins: Instruction) -> bool {
+    let key = ins.y
+    let text = vm.code.names[key]
+    match vm.code.names[ins.z] {
+        "instance-variable" => has_field(vm, f.receiver, key),
+        "class variable" => class_var_owner(vm, f.owner, key) != NO_SLOT,
+        "global-variable" => vm.globals.contains(key) || text == "$$!" || text == "$$~" || read_global(vm, text, key) != .Nil,
+        "constant" => defined_constant(vm, f, text).is_some(),
+        "yield" => f.block_given,
+        "super" => super_method(vm, f.receiver, f.owner, f.called).is_some(),
+        "method" => {
+            let obj = f.receiver
+            if ins.w == NO_SLOT { obj = vm.regs[f.base+ins.x] }
+            else if ins.w != 0 {
+                let .Some(constant) = defined_constant(vm, f, vm.code.names[ins.w-1]) else { return false }
+                obj = constant
+            }
+            if find_method(vm, obj, key) is .Some(m) { return ins.w == 0 || m.visibility != .Private }
+            responds(vm, obj, text)
+        },
+        _ => false,
+    }
+}

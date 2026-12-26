@@ -302,7 +302,13 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
             }
             if hook == "included" || hook == "extended" || hook == "prepended" || hook == "inherited" { return .Nil }
         }
-        if vm.code.names[name] == "initialize" && args.is_empty() { return .Nil }
+        if vm.code.names[name] == "initialize" {
+            if recv is .String(_) | .Array(_) | .Hash(_) { return collection_init(mut vm, recv, args, block) }
+            if args.is_empty() { return .Nil }
+        } else if recv is .Array(_) | .String(_) | .Hash(_) {
+            let native = vm.code.names[name].clone()
+            return builtin(mut vm, recv, native, args, block)
+        }
         return no_method(mut vm, recv, "super")
     }
     if (ins.w & EXPLICIT_CALL) != 0 && find_method(vm, recv, ins.y) is .Some(m) && !visible(vm, m, f.receiver) {

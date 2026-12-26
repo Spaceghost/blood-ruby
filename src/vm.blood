@@ -115,10 +115,18 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs } {
                 let value = vm.regs[x]
                 write_outer(mut vm, f, y, z, value)
             },
-            .Ivar => vm.regs[x] = get_field(vm, f.receiver, y),
+            .Defined => {
+                let yes = is_defined(vm, f, ins)
+                vm.regs[x] = if yes { string_value(mut vm.heap, vm.code.names[z].clone()) } else { .Nil }
+            },
+            .Ivar => {
+                if vm.code.names[y].starts_with("@@") { vm.regs[x] = get_class_var(mut vm, f.owner, y, z != 0) }
+                else { vm.regs[x] = get_field(vm, f.receiver, y) }
+            },
             .SetIvar => {
                 let value = vm.regs[x]
-                let _ = set_field(mut vm, f.receiver, y, value)
+                if vm.code.names[y].starts_with("@@") { let _ = set_class_var(mut vm, f.owner, y, value) }
+                else { let _ = set_field(mut vm, f.receiver, y, value) }
             },
             .Global => {
                 vm.regs[x] = read_global(vm, vm.code.names[y], y)
