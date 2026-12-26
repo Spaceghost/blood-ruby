@@ -8,7 +8,7 @@ queue or cache in this experiment.
 
 ## Reproduce a run
 
-Use Linux x86-64, rootless Podman, curl, Python 3, Blood 0.0.23, Clang,
+Use Linux x86-64, rootless Podman, curl, Python 3, Blood 0.0.24, Clang,
 Zig and a local CRuby with RubyGems to package the component gems. From
 the repository root, run the following.
 

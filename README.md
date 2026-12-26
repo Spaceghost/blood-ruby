@@ -13,7 +13,7 @@ Both builds execute the same register bytecode. No installed Ruby is needed to r
 
 ## Build
 
-Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24)
 and make sure `blood` is on PATH. Run these commands from the project root.
 
 ```sh

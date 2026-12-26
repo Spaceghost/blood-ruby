@@ -42,7 +42,7 @@ BloodRuby::ActiveSupport.enabled?(:titleize)    # => true
 The prebuilt packages target x86-64 Linux with glibc 2.31 or newer.
 On that target CRuby and JRuby can use the prebuilt gems without installing
 Blood. A forced source install, an older resolver that picks the source gem,
-or TruffleRuby requires [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23),
+or TruffleRuby requires [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24),
 Clang and make. CRuby source builds also need Ruby development headers.
 On a different platform, build from source with a supported Blood toolchain
 and test locally. The Java package requires a compatible `libbru` on other

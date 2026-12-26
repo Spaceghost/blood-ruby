@@ -68,7 +68,7 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
         if cell.fields.len() != 0 { return .Nil }
         let force = truth(args[1])
         if !force && !cell.octets {
-            return .String(alloc(mut vm.heap, Cell { text: cell.text }))
+            return .String(alloc(mut vm.heap, Cell { text: cell.text.clone() }))
         }
         let bytes = string_bytes(cell)
         let fixed: Vec<u8> = []
