@@ -1,0 +1,468 @@
+namespace blood_ruby
+
+priv fn digest_loaded(mut vm: Vm, part: str) -> Value {
+    let file = "$part.rb"
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        for v in vm.heap.cells[id].items {
+            if v is .String(i) && vm.heap.cells[i].text == file { return .False }
+        }
+        let entry = string_value(mut vm.heap, file)
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}
+
+priv fn require_digest(mut vm: Vm, part: str) -> Value needs { RubyRuntime } {
+    if !vm.constants.contains("Digest::SHA256") {
+        eval_library(mut vm, "<internal:digest>", r##"
+module Digest
+  def self.hexencode(data)
+    __string(data).unpack1("H*").force_encoding(Encoding::US_ASCII)
+  end
+
+  module Instance
+    def update(data)
+      raise RuntimeError, "#{self.class} does not implement update()"
+    end
+    alias << update
+
+    def reset
+      raise RuntimeError, "#{self.class} does not implement reset()"
+    end
+
+    def new
+      clone.reset
+    end
+
+    def digest(*values)
+      return finish if values.empty?
+      raise ArgumentError, "expected at most one argument" if values.length > 1
+      reset
+      begin
+        update(values.first)
+        finish
+      ensure
+        reset
+      end
+    end
+
+    def digest!
+      bytes = digest
+      reset
+      bytes
+    end
+
+    def hexdigest(*values)
+      ::Digest.hexencode(digest(*values))
+    end
+
+    def hexdigest!
+      ::Digest.hexencode(digest!)
+    end
+
+    def base64digest(*values)
+      [digest(*values)].pack("m0").force_encoding(Encoding::US_ASCII)
+    end
+
+    def base64digest!
+      [digest!].pack("m0").force_encoding(Encoding::US_ASCII)
+    end
+
+    def file(path)
+      File.open(path, "rb") do |file|
+        while data = file.read(16384)
+          update(data)
+        end
+      end
+      self
+    end
+
+    def ==(other)
+      return digest == other.digest if other.is_a?(::Digest::Instance)
+      other.respond_to?(:to_str) && hexdigest == other.to_str
+    end
+
+    def to_s
+      hexdigest
+    end
+
+    def inspect
+      "#<#{self.class.name}: #{hexdigest}>"
+    end
+
+    def length
+      digest_length
+    end
+    alias size length
+  end
+
+  class Class
+    include Instance
+
+    def self.digest(value, *args)
+      new(*args).digest(value)
+    end
+    def self.hexdigest(value, *args)
+      ::Digest.hexencode(digest(value, *args))
+    end
+    def self.base64digest(value, *args)
+      [digest(value, *args)].pack("m0").force_encoding(Encoding::US_ASCII)
+    end
+    def self.file(path, *args)
+      new(*args).file(path)
+    end
+
+    def reset
+      @input = "".b
+      self
+    end
+
+    def update(value)
+      bytes = ::Digest.__string(value)
+      # A duplicate shares the old buffer until either copy is updated.
+      @input = @input + bytes.b
+      self
+    end
+    alias << update
+
+    def digest_length
+      case @algorithm
+      when "MD5" then 16
+      when "SHA1" then 20
+      when "SHA3-224" then 28
+      when "SHA256", "SHA3-256" then 32
+      when "SHA384", "SHA3-384" then 48
+      when "SHA512", "SHA3-512" then 64
+      else
+        raise ArgumentError, "unsupported digest"
+      end
+    end
+
+    def block_length
+      return 200 - digest_length * 2 if @algorithm.start_with?("SHA3-")
+      digest_length > 32 ? 128 : 64
+    end
+
+    private
+    def finish
+      raise RuntimeError, "not initialized" unless @algorithm
+      ::Digest.__digest(@algorithm, @input)
+    end
+  end
+
+  class Base < Class
+    private
+    def initialize
+      @algorithm = self.class.name.split("::").last
+      reset
+    end
+  end
+
+  class MD5 < Base; end
+  class SHA1 < Base; end
+  class SHA256 < Base; end
+  class SHA384 < Base; end
+  class SHA512 < Base; end
+  class SHA2 < Class
+    def initialize(bits = 256)
+      raise ArgumentError, "unsupported SHA2 bit length" unless [256,384,512].include?(bits)
+      @bits = bits
+      @algorithm = "SHA#{bits}"
+      reset
+    end
+    def inspect
+      "#<Digest::SHA2:#{@bits} #{hexdigest}>"
+    end
+  end
+  class SHA3 < Class
+    def initialize(bits = 256)
+      raise ArgumentError, "unsupported SHA3 bit length" unless [224,256,384,512].include?(bits)
+      @algorithm = "SHA3-#{bits}"
+      reset
+    end
+  end
+end
+
+module Kernel
+  private
+  def Digest(name)
+    ::Digest.const_get(name)
+  end
+end
+        "##)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    if part != "digest" { let _ = digest_loaded(mut vm, "digest") }
+    digest_loaded(mut vm, part)
+}
+
+priv fn require_openssl(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if !vm.constants.contains("OpenSSL::Digest") {
+        let _ = require_digest(mut vm, "digest")
+        if vm.signal.kind != .Normal { return .Nil }
+        eval_library(mut vm, "<internal:openssl>", r##"
+module OpenSSL
+  # Identify the implementation honestly to libraries detecting libssl.
+  VERSION = "#{RUBY_ENGINE_VERSION}.blood".freeze
+  OPENSSL_VERSION = "Blood std.crypto".freeze
+  OPENSSL_LIBRARY_VERSION = OPENSSL_VERSION
+  OPENSSL_VERSION_NUMBER = 0
+
+  class OpenSSLError < StandardError; end
+  class HMACError < OpenSSLError; end
+
+  def self.fixed_length_secure_compare(a, b)
+    __fixed_compare(a, b)
+  end
+
+  def self.secure_compare(a, b)
+    x = ::Digest::SHA256.digest(a)
+    y = ::Digest::SHA256.digest(b)
+    fixed_length_secure_compare(x, y) && a == b
+  end
+
+  module Random
+    class RandomError < OpenSSLError; end
+    def self.random_bytes(length)
+      ::Random.urandom(length)
+    end
+    def self.pseudo_bytes(length)
+      random_bytes(length)
+    end
+  end
+
+  class Digest < ::Digest::Class
+    class DigestError < OpenSSLError; end
+    attr_reader :name
+
+    def self.algorithm(digest)
+      return digest.name if digest.is_a?(OpenSSL::Digest)
+      raise TypeError, "expected a digest name" unless digest.is_a?(String)
+      name = digest.upcase
+      name = name.delete("-") unless name.start_with?("SHA3-")
+      case name
+      when "MD5", "SHA1", "SHA256", "SHA384", "SHA512", "SHA3-224", "SHA3-256", "SHA3-384", "SHA3-512"
+        name
+      else
+        raise DigestError, "Unsupported digest algorithm (#{digest})"
+      end
+    end
+
+    def initialize(digest, data = nil)
+      @name = OpenSSL::Digest.algorithm(digest).dup.freeze
+      @algorithm = @name
+      reset
+      update(data) unless data.nil?
+    end
+
+    def self.digest(algorithm, message = nil)
+      if self == OpenSSL::Digest
+        raise ArgumentError, "data is required" if message.nil?
+        new(algorithm).digest(message)
+      else
+        new.digest(algorithm)
+      end
+    end
+
+    def self.hexdigest(*args)
+      ::Digest.hexencode(digest(*args))
+    end
+
+    class MD5 < Digest
+      def initialize(data = nil); super("MD5", data); end
+    end
+    class SHA1 < Digest
+      def initialize(data = nil); super("SHA1", data); end
+    end
+    class SHA256 < Digest
+      def initialize(data = nil); super("SHA256", data); end
+    end
+    class SHA384 < Digest
+      def initialize(data = nil); super("SHA384", data); end
+    end
+    class SHA512 < Digest
+      def initialize(data = nil); super("SHA512", data); end
+    end
+  end
+
+  class HMAC
+    def self.digest(digest, key, message)
+      OpenSSL.__hmac(OpenSSL::Digest.algorithm(digest), key, message)
+    end
+
+    def self.hexdigest(*args)
+      digest(*args).unpack1("H*").b
+    end
+
+    def self.base64digest(*args)
+      [digest(*args)].pack("m0")
+    end
+
+    def initialize(key, digest)
+      @key = ::Digest.__string(key).b.freeze
+      @algorithm = OpenSSL::Digest.algorithm(digest).dup.freeze
+      reset
+    end
+
+    def update(message)
+      @input = @input + ::Digest.__string(message).b
+      self
+    end
+    alias << update
+
+    def reset
+      @input = "".b
+      self
+    end
+
+    def digest
+      OpenSSL.__hmac(@algorithm, @key, @input)
+    end
+
+    def hexdigest
+      digest.unpack1("H*").b
+    end
+    alias to_s hexdigest
+    alias inspect hexdigest
+
+    def base64digest
+      [digest].pack("m0")
+    end
+
+    def ==(other)
+      other.is_a?(HMAC) && OpenSSL.secure_compare(digest, other.digest)
+    end
+  end
+
+  module KDF
+    class KDFError < OpenSSLError; end
+
+    def self.pbkdf2_hmac(password, salt:, iterations:, length:, hash:)
+      OpenSSL.__pbkdf2(password, salt, iterations, length, OpenSSL::Digest.algorithm(hash))
+    end
+  end
+
+  module PKCS5
+    def self.pbkdf2_hmac(password, salt, iterations, length, digest)
+      OpenSSL.__pbkdf2(password, salt, iterations, length, OpenSSL::Digest.algorithm(digest))
+    end
+
+    def self.pbkdf2_hmac_sha1(password, salt, iterations, length)
+      pbkdf2_hmac(password, salt, iterations, length, "SHA1")
+    end
+  end
+end
+module OpenSSL
+  # Blood's AEAD implementation consumes a complete message. Buffer chunks
+  # until final, including on decryption. Never expose unverified plaintext.
+  class Cipher
+    class CipherError < OpenSSLError; end
+    attr_reader :name, :key_len
+
+    def self.ciphers
+      ["aes-128-gcm", "aes-256-gcm"]
+    end
+
+    def initialize(algorithm)
+      @name = ::Digest.__string(algorithm).upcase.freeze
+      case @name
+      when "AES-128-GCM" then @key_len = 16
+      when "AES-256-GCM" then @key_len = 32
+      else
+        raise RuntimeError, "unsupported cipher algorithm: #{@name}"
+      end
+      @encrypting = nil
+      reset
+    end
+
+    def iv_len; 12; end
+    def block_size; 1; end
+    def authenticated?; true; end
+
+    def reset
+      @iv = nil
+      @auth_data = "".b
+      @tag = nil
+      @input = "".b
+      @finished = false
+      self
+    end
+
+    def encrypt
+      @encrypting = true
+      reset
+    end
+    def decrypt
+      @encrypting = false
+      reset
+    end
+
+    def key=(input)
+      key = ::Digest.__string(input).b
+      raise ArgumentError, "key must be #{@key_len} bytes" unless key.bytesize == @key_len
+      @key = key.freeze
+    end
+    def iv=(input)
+      value = ::Digest.__string(input).b
+      raise ArgumentError, "iv must be 12 bytes" unless value.bytesize == iv_len
+      @iv = value.freeze
+    end
+    def random_key
+      self.key = OpenSSL::Random.random_bytes(key_len)
+    end
+    def random_iv
+      self.iv = OpenSSL::Random.random_bytes(iv_len)
+    end
+    def auth_data=(data)
+      raise CipherError, "auth_data must precede message data" unless @input.empty? && !@finished
+      @auth_data = ::Digest.__string(data).b.freeze
+    end
+    def auth_tag=(tag)
+      raise CipherError, "authentication tag must be set before final" if @finished || @encrypting
+      bytes = ::Digest.__string(tag).b
+      raise CipherError, "expected a 16 byte GCM authentication tag" unless bytes.bytesize == 16
+      @tag = bytes.freeze
+    end
+    def auth_tag(length = 16)
+      raise CipherError, "authentication tag is unavailable" unless @tag && @encrypting && @finished
+      raise CipherError, "expected a 16 byte GCM authentication tag" unless length == 16
+      @tag.dup
+    end
+    def update(value, buffer = nil)
+      ready
+      input = ::Digest.__string(value)
+      raise ArgumentError, "data must not be empty" if input.empty?
+      @input = @input + input.b
+      buffer ? buffer.replace("".b) : "".b
+    end
+
+    def final
+      ready
+      @finished = true
+      begin
+        if @encrypting
+          sealed = OpenSSL.__gcm(@key, @iv, @auth_data, @input, true)
+          @tag = sealed.byteslice(-16,16).freeze
+          sealed.byteslice(0, sealed.bytesize - 16)
+        else
+          raise CipherError, "authentication tag missing" unless @tag
+          OpenSSL.__gcm(@key, @iv, @auth_data, @input + @tag, false)
+        end
+      ensure
+        @input = "".b
+        @iv = nil
+      end
+    end
+    private
+    def ready
+      raise CipherError, "cipher has already been finalized" if @finished
+      raise CipherError, "set encrypt or decrypt mode first" if @encrypting.nil?
+      raise CipherError, "key and IV are required" unless @key && @iv
+    end
+  end
+end
+        "##)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    digest_loaded(mut vm, "openssl")
+}

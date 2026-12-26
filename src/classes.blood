@@ -266,8 +266,13 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if name == "ancestors" || name == "included_modules" || name == "include?" {
         return module_ancestors(mut vm, k, name, args)
     }
-    if (vm.classes[k].name is "Digest::SHA256" | "Digest::SHA2") && (name is "hexdigest" | "digest" | "base64digest") {
-        return sha256_method(mut vm, name, args)
+    if name == "__string" && vm.classes[k].name == "Digest" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        return implicit_string(mut vm, args[0])
+    }
+    if name == "__digest" && vm.classes[k].name == "Digest" { return digest_call(mut vm, args) }
+    if name.starts_with("__") && vm.classes[k].name == "OpenSSL" {
+        return openssl_call(mut vm, k, name, args)
     }
     if vm.classes[k].name == "Process" { return process_method(mut vm, k, name, args) }
     if k == vm.encoding_class { return encoding_class_method(mut vm, name, args) }

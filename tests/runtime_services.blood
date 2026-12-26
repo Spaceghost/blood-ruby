@@ -1,0 +1,82 @@
+namespace blood_ruby
+
+test "Digest and HMAC interoperate for binary input, independent copies and reset" {
+    check_ruby(r##"
+        require "digest/sha2"
+        require "openssl"
+        p Digest::SHA256.hexdigest("abc")
+        d = Digest::SHA512.new
+        d << "a" << "\x00\x81".b
+        copy = d.dup
+        d << "z"
+        p [copy.hexdigest, d.hexdigest, copy.hexdigest == d.hexdigest]
+        p [d.digest_length,d.block_length,d.hexdigest!.size,d == Digest::SHA512.new]
+        ["sha1","sha256","SHA384","sha512"].each do |name|
+          dig = OpenSSL::Digest.new(name, "abc")
+          p [dig.name, dig.hexdigest, dig.base64digest, dig.block_length, dig.digest_length]
+          p OpenSSL::HMAC.hexdigest(dig,"sample key\0","ruby")
+        end
+        p [OpenSSL.secure_compare("same","same"),OpenSSL.secure_compare("1","2"),OpenSSL.secure_compare("1","long")]
+        begin; OpenSSL.fixed_length_secure_compare("a","ab"); rescue ArgumentError; puts "length"; end
+        "##, "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"\n[\"eb9674cf4740d63aac82fff4441487a62c73bd2f42d317b2cc2ef89ff58f466582632d5bdd107c505409e5217fc07196232ec794189bd423c2eac92224bfebb7\", \"6746af87179093ee475dda6c67b310a0129e47f1ef828f65c6fe5ce7ab90564ec156d414471fed48d52353e57683f7f19ef0fdfb34726c6c2663a2d88be5ac8e\", false]\n[64, 128, 128, true]\n[\"SHA1\", \"a9993e364706816aba3e25717850c26c9cd0d89d\", \"qZk+NkcGgWq6PiVxeFDCbJzQ2J0=\", 64, 20]\n\"0a85597fa4e300d2f4c8f2e0317878948c025994\"\n[\"SHA256\", \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\", \"ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=\", 64, 32]\n\"8b0c53a2096b7d24bffc5df59169faa7a4d2e21ce10da406b7f42633a8af4c5a\"\n[\"SHA384\", \"cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7\", \"ywB1P0WjXou1oD1pmsZQBycsMqsO3tFjGotgWkP/W+2AhgcroefMI1i67KE0yCWn\", 128, 48]\n\"48515d809920ca5b9b3bde299e0a5b78ccdf7c496bcee1c91d2c75bb26906654ec6784c5f89baffc94f3b3ccabb6760c\"\n[\"SHA512\", \"ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f\", \"3a81oZNherrMQXNJriBBMRLm+k6JqX6iCp7u5ktV05ohkpkqJ0/BqDa6PCOj/uu9RU1EI2Q86A4qmslPpUyknw==\", 128, 64]\n\"021920ab49dd569986ae8ee3ccb5859605633b2869fd8fa8277cfd694ec704b0ea8688989ce4851eaf57840528d0cb2a6d5963dfc1f3ecb8ca887bbd14d58c84\"\n[true, false, false]\nlength\n")?
+}
+
+test "PKCS5 and KDF derive the same bytes through the two Ruby entry points" {
+    check_ruby(r##"
+        require "openssl"
+        p OpenSSL::PKCS5.pbkdf2_hmac("pw\x00rd", "test-salt", 600, 64, OpenSSL::Digest::SHA1.new).unpack1("H*")
+        p OpenSSL::KDF.pbkdf2_hmac("sample", salt: "test", iterations: 10, length: 64, hash: "sha256").unpack1("H*")
+        p OpenSSL::KDF.pbkdf2_hmac("sample", salt: "test", iterations: 10, length: 64, hash: "SHA512").unpack1("H*")
+        begin; OpenSSL::PKCS5.pbkdf2_hmac("a", "b", 1, 32, "not-supported"); rescue => e; p e.class; end
+        "##, "\"2fd535f09a660b493569b63d43b8da2d1837cd12c6b079b6ff826b545ce0edc10628fe3bc59b4286d33c5bb80ef0588fe4093d167e4182a22071bb729230e18d\"\n\"3797e5784ae862728a093213e25c6563e3b950d633d511415d71117d5d4843f1fe57fc83516d784272ed656cf4cbbe0097ed4457200c454f03cdbe89d5b8b9e2\"\n\"e7c73222be3a31d8049af669e54a7f2067a6854b2b7e804d5f3b48a154e441b3b51ff98d4b0ad08ddfa34a45ea751860cb1c9baffce83f3d91b8a19df9bc3dc2\"\nOpenSSL::Digest::DigestError\n")?
+}
+
+test "GCM buffers all chunks until authentication and rejects invalid tags" {
+    check_ruby(r##"
+        require "openssl"
+        ["aes-128-gcm","aes-256-gcm"].each do |algorithm|
+          c = OpenSSL::Cipher.new(algorithm)
+          c.encrypt
+          key = "K".b * c.key_len
+          iv = "test nonce 1".b
+          c.key = key
+          c.iv = iv
+          c.auth_data = "header"
+          wire = c.update("hi\x00".b) + c.update("\x80data".b) + c.final
+          p [wire.unpack1("H*"), c.auth_tag.unpack1("H*")]
+          [c.auth_tag, "\0" * 16].each do |tag|
+            d = OpenSSL::Cipher.new(algorithm)
+            d.decrypt
+            d.key = key
+            d.iv = iv
+            d.auth_tag = tag
+            d.auth_data = "header"
+            begin
+              p (d.update(wire) + d.final).bytes
+            rescue OpenSSL::Cipher::CipherError
+              p :rejected
+            end
+          end
+        end
+        "##, "[\"19f84daec1d93934\", \"b5cb9f77e3ceb17eee4ee1f2600af32e\"]\n[104, 105, 0, 128, 100, 97, 116, 97]\n:rejected\n[\"2c228e8b100bd26a\", \"ad62f294a0585815ba05bf6ad53da28b\"]\n[104, 105, 0, 128, 100, 97, 116, 97]\n:rejected\n")?
+}
+
+test "GC statistics count allocations and explicit collection with independent enable state" {
+    check_ruby(r##"
+        before = GC.stat(:total_allocated_objects)
+        a = 50.times.map { Object.new }
+        p GC.stat(:total_allocated_objects) >= before + 50
+        h = {extra: 23}
+        p GC.stat(h).equal?(h)
+        p [h[:extra], h[:heap_free_slots].class, GC.total_time.class]
+        before = GC.stat(:count)
+        GC.start
+        p [GC.count > before, GC.stat(:count) == GC.count]
+        p [GC.disable, GC.disable, GC.enable, GC.enable]
+        begin
+          GC.stat(:missing)
+        rescue => e
+          p e.class
+        end
+        "##, "true\ntrue\n[23, Integer, Integer]\n[true, true]\n[false, true, true, false]\nArgumentError\n")?
+}

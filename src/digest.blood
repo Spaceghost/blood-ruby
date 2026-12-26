@@ -1,25 +1,126 @@
 namespace blood_ruby
 
-// Use Blood's standard-library digest over the original byte string, even
-// for embedded NULs and binary data.
-priv fn require_sha2(mut vm: Vm) -> Value {
-    if vm.constants.contains("Digest::SHA256") { return .False }
-    if !vm.constants.contains("Digest") { let _ = create_class(mut vm, "Digest", 0, true) }
-    let _ = create_class(mut vm, "Digest::SHA256", 0, false)
-    let _ = create_class(mut vm, "Digest::SHA2", 0, false)
-    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
-        let entry = string_value(mut vm.heap, "digest/sha2.rb")
-        vm.heap.cells[id].items.push(entry)
-    }
-    .True
+// Binary-only interfaces to Blood's standard library. Digest names are
+// normalized in the Ruby facade. Reject unsupported algorithms explicitly.
+priv fn digest_bytes(mut vm: Vm, input: Value) -> Vec<u8> needs { RubyRuntime } {
+    let .String(id) = implicit_string(mut vm, input) else { return [] }
+    string_bytes(vm.heap.cells[id])
 }
 
-priv fn sha256_method(mut vm: Vm, name: str, args: [Value]) -> Value {
-    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
-    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
-    let bytes = string_bytes(vm.heap.cells[id])
-    let hash = std.crypto.sha256(bytes)
-    if name == "digest" { return encoded_value(mut vm.heap, hash, .Binary) }
-    let text = if name == "base64digest" { std.enc.base64_str(hash, .Standard) } else { std.enc.hex_32(hash) }
-    .String(alloc(mut vm.heap, Cell { text, encoding: .Ascii }))
+priv fn digest_result(mut vm: Vm, data: [u8]) -> Value {
+    encoded_value(mut vm.heap, data, .Binary)
+}
+
+priv fn digest_call(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
+    let alg = method_text(vm, args[0])
+    let data = digest_bytes(mut vm, args[1])
+    if vm.signal.kind != .Normal { return .Nil }
+    match alg {
+        "MD5" => digest_result(mut vm, std.crypto.md5(data)),
+        "SHA1" => digest_result(mut vm, std.crypto.sha1(data)),
+        "SHA256" => digest_result(mut vm, std.crypto.sha256(data)),
+        "SHA384" => digest_result(mut vm, std.crypto.sha384(data)),
+        "SHA512" => digest_result(mut vm, std.crypto.sha512(data)),
+        "SHA3-224" => digest_result(mut vm, std.crypto.sha3_224(data)),
+        "SHA3-256" => digest_result(mut vm, std.crypto.sha3_256(data)),
+        "SHA3-384" => digest_result(mut vm, std.crypto.sha3_384(data)),
+        "SHA3-512" => digest_result(mut vm, std.crypto.sha3_512(data)),
+        _ => problem(mut vm, "ArgumentError", "unsupported digest $alg"),
+    }
+}
+
+priv fn hmac_call(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 3 { return wrong_count(mut vm, args.len(), 3) }
+    let alg = method_text(vm, args[0])
+    let key = digest_bytes(mut vm, args[1])
+    if vm.signal.kind != .Normal { return .Nil }
+    let data = digest_bytes(mut vm, args[2])
+    if vm.signal.kind != .Normal { return .Nil }
+    match alg {
+        "SHA1" => digest_result(mut vm, std.crypto.hmac_sha1(key, data)),
+        "SHA256" => digest_result(mut vm, std.crypto.hmac_sha256(key, data)),
+        "SHA384" => digest_result(mut vm, std.crypto.hmac_sha384(key, data)),
+        "SHA512" => digest_result(mut vm, std.crypto.hmac_sha512(key, data)),
+        _ => problem(mut vm, "OpenSSL::HMACError", "unsupported HMAC digest $alg"),
+    }
+}
+
+priv fn digest_compare(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
+    let a = digest_bytes(mut vm, args[0])
+    if vm.signal.kind != .Normal { return .Nil }
+    let b = digest_bytes(mut vm, args[1])
+    if vm.signal.kind != .Normal { return .Nil }
+    if a.len() != b.len() { return problem(mut vm, "ArgumentError", "inputs must be of equal length") }
+    boolean(std.crypto.ct_eq_fixed(a, b))
+}
+
+priv fn pbkdf_call(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 5 { return wrong_count(mut vm, args.len(), 5) }
+    let password = digest_bytes(mut vm, args[0])
+    if vm.signal.kind != .Normal { return .Nil }
+    let salt = digest_bytes(mut vm, args[1])
+    if vm.signal.kind != .Normal { return .Nil }
+    let rounds = implicit_int(mut vm, args[2])
+    if vm.signal.kind != .Normal { return .Nil }
+    let size = implicit_int(mut vm, args[3])
+    if vm.signal.kind != .Normal { return .Nil }
+    let .Int(iterations) = rounds else { return too_large(mut vm) }
+    let .Int(length) = size else { return too_large(mut vm) }
+    if iterations <= 0 || iterations > 2147483647 { return problem(mut vm, "OpenSSL::KDF::KDFError", "invalid iteration count") }
+    if length < 0 { return problem(mut vm, "ArgumentError", "negative string size (or size too big)") }
+    if length > 16777216 { return too_large(mut vm) }
+    let alg = method_text(vm, args[4])
+    let count = iterations.to_u32()
+    let n = length.to_u64()
+    if n == 0 { return encoded_value(mut vm.heap, [], .Binary) }
+    let derived = try {
+        match alg {
+            "SHA1" => std.crypto.pbkdf2_hmac_sha1(password, salt, count, n)?,
+            "SHA256" => std.crypto.pbkdf2_hmac_sha256(password, salt, count, n)?,
+            "SHA512" => std.crypto.pbkdf2_hmac_sha512(password, salt, count, n)?,
+            _ => { return problem(mut vm, "OpenSSL::KDF::KDFError", "unsupported PBKDF2 digest $alg") },
+        }
+    }
+    let .Ok(data) = derived else { return problem(mut vm, "OpenSSL::KDF::KDFError", "PBKDF2 failed") }
+    digest_result(mut vm, data)
+}
+
+// AES-GCM is a one-shot API. In particular, never return unauthenticated
+// plaintext from a streaming update, even when a later tag is invalid.
+priv fn gcm_call(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 5 { return wrong_count(mut vm, args.len(), 5) }
+    let key = digest_bytes(mut vm, args[0])
+    if vm.signal.kind != .Normal { return .Nil }
+    let nonce = digest_bytes(mut vm, args[1])
+    if vm.signal.kind != .Normal { return .Nil }
+    let aad = digest_bytes(mut vm, args[2])
+    if vm.signal.kind != .Normal { return .Nil }
+    let data = digest_bytes(mut vm, args[3])
+    if vm.signal.kind != .Normal { return .Nil }
+    if (key.len() != 16 && key.len() != 32) || nonce.len() != 12 {
+        return problem(mut vm, "OpenSSL::Cipher::CipherError", "invalid AES-GCM key or nonce length")
+    }
+    let result = std.bytes.Bytes.new()
+    if truth(args[4]) {
+        if (try std.crypto.aes_gcm_seal(key, nonce, aad, data, mut result)) is .Err(_) {
+            return problem(mut vm, "OpenSSL::Cipher::CipherError", "AES-GCM failed")
+        }
+    } else {
+        if (try std.crypto.aes_gcm_open(key, nonce, aad, data, mut result)) is .Err(_) {
+            return problem(mut vm, "OpenSSL::Cipher::CipherError", "authentication failed")
+        }
+    }
+    digest_result(mut vm, result.view_of())
+}
+
+priv fn openssl_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    match name {
+        "__fixed_compare" => digest_compare(mut vm, args),
+        "__hmac" => hmac_call(mut vm, args),
+        "__pbkdf2" => pbkdf_call(mut vm, args),
+        "__gcm" => gcm_call(mut vm, args),
+        _ => no_method(mut vm, .Class(k), name),
+    }
 }

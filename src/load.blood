@@ -122,8 +122,14 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     if !reload && !relative && (feature is "random/formatter" | "random/formatter.rb") { return require_formatter(mut vm) }
     if !reload && !relative && (feature is "pathname" | "pathname.rb") { return require_pathname(mut vm) }
     if !reload && !relative && (feature is "rbconfig" | "rbconfig.rb") { return .False }
-    if !reload && !relative && (feature is "digest" | "digest.rb" | "digest/sha2" | "digest/sha2.rb") {
-        return require_sha2(mut vm)
+    if !reload && !relative && (feature.starts_with("digest") || feature.starts_with("openssl")) {
+        let part = feature.strip_suffix(".rb") ?? feature
+        if part is "digest" | "digest/md5" | "digest/sha1" | "digest/sha2" | "digest/sha3" | "digest/base" {
+            return require_digest(mut vm, part)
+        }
+        if part is "openssl" | "openssl/digest" | "openssl/hmac" | "openssl/cipher" {
+            return require_openssl(mut vm)
+        }
     }
     if !reload && !relative && (feature == "set" || feature == "set.rb") {
         ensure_set(mut vm)
