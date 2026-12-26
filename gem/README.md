@@ -4,11 +4,11 @@ A small, independent RubyGem for composing [Bloodshot](https://github.com/anomal
 
 ## Install
 
-Use the [blood-ruby gem source](https://spacegho.st/blood-ruby#film), or download [bloodshot-0.1.0.gem](https://spacegho.st/blood-ruby/files/bloodshot-0.1.0.gem) and run `gem install --local --no-document ./bloodshot-0.1.0.gem`. A dedicated gem home makes the same installation visible to both interpreters.
+Use the [blood-ruby gem source](https://spacegho.st/blood-ruby#film) or install a [release asset](https://github.com/Spaceghost/blood-ruby/releases) using `gem install --local <file.gem>`. A dedicated gem home makes the same installation visible to both interpreters.
 
 ```sh
 export GEM_HOME="$PWD/.gems"
-gem install --clear-sources --source https://spacegho.st/blood-ruby/ bloodshot -v 0.1.0 --no-document
+gem install --clear-sources --source https://spacegho.st/blood-ruby/ bloodshot --no-document
 "$GEM_HOME/bin/bloodshot-rb" --demo > contact.blood
 ```
 
@@ -35,7 +35,7 @@ blood-ruby contact.rb > other.blood
 cmp contact.blood other.blood
 ```
 
-In a [Bloodshot checkout](https://github.com/anomalyco/bloodshot/tree/4982c8d23843a44d4dc08d55c7491c714a113e03), run `./scripts/bloodshot setup` and place the generated program at `src/examples/flagship/contact.blood`. The name passed to `Film.new` must match the filename. Then run these commands in that checkout.
+Check out the [Bloodshot release](https://github.com/anomalyco/bloodshot/releases) that matches `bloodshot-rb --version`. The tested engine commit is available as `Bloodshot::ENGINE_REVISION`. Run `./scripts/bloodshot setup` and place the generated program at `src/examples/flagship/contact.blood`. The name passed to `Film.new` must match the filename. Then run these commands in that checkout.
 
 ```sh
 ./scripts/bloodshot verify contact

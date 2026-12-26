@@ -11,7 +11,7 @@ def rejects
   raise "invalid input was accepted"
 end
 
-raise "wrong version" unless Bloodshot::VERSION == "0.1.0"
+raise "wrong version" unless /\A\d+\.\d+\.\d+\z/.match?(Bloodshot::VERSION)
 
 film = Bloodshot::Film.new("demo", audio: "target/test.wav")
 film.font(:title, "assets/fonts/anton.ttf")

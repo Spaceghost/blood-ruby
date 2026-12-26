@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cache="${BLOOD_RUBY_CACHE:-$HOME/.cache/blood-ruby/runtimes}"
+if [[ -x "$cache/ruby/bin/ruby" ]]; then export PATH="$cache/ruby/bin:$PATH"; fi
+exec ruby tools/release-gem.rb "$@"

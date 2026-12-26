@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Check the packaged gem with unmodified Ruby distributions. Run make
-# gem-test first. Each VM has a clean gem directory and no network.
+# Check the packaged gem with unmodified Ruby distributions. Run
+# tools/test-gem.sh first. Each VM has a clean gem directory and no network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+version=$(sed -n 's/^  VERSION = "\(.*\)"$/\1/p' gem/lib/bloodshot/version.rb)
 for ruby in 3.1 3.4 4.0; do
     podman run --rm --security-opt=label=disable --network=none \
-        -v "$PWD/pkg/bloodshot-0.1.0.gem:/tmp/bloodshot.gem:ro" \
+        -v "$PWD/pkg/bloodshot-$version.gem:/tmp/bloodshot.gem:ro" \
         -v "$PWD/pkg/test:/tmp/reference:ro" \
         -v "$PWD/gem/test:/tmp/checks:ro" \
         "docker.io/library/ruby:$ruby-bookworm" bash -ec '

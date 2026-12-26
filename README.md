@@ -70,16 +70,17 @@ scene. Here is a two-shot demo.
 
 ```sh
 export GEM_HOME="$PWD/.gems"
-gem install --clear-sources --source https://spacegho.st/blood-ruby/ bloodshot -v 0.1.0 --no-document
+gem install --clear-sources --source https://spacegho.st/blood-ruby/ bloodshot --no-document
 "$GEM_HOME/bin/bloodshot-rb" --demo > contact.blood.txt
 bin/blood-ruby gem/examples/contact.rb > proof.blood.txt
 cmp contact.blood.txt proof.blood.txt
 ```
 
 Copy `contact.blood.txt` to `src/examples/flagship/contact.blood` in the separate
-Bloodshot checkout. See the [render instructions](gem/README.md). Use `make gem-test`
+Bloodshot checkout. See the [render instructions](gem/README.md). Run `tools/test-gem.sh`
 to build and check a local gem, then `tools/gem-matrix.sh` to compare the result
-with clean CRuby containers.
+with clean CRuby containers. The [release guide](gem/RELEASE.md) covers version
+matching and publishing.
 
 ## Compare the runtimes
 

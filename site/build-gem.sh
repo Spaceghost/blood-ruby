@@ -3,11 +3,11 @@
 # this directory is also the gem source URL, including its trailing slash.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+version=$(sed -n 's/^  VERSION = "\(.*\)"$/\1/p' gem/lib/bloodshot/version.rb)
 cache="${BLOOD_RUBY_CACHE:-$HOME/.cache/blood-ruby/runtimes}"
 if [[ -x "$cache/ruby/bin/ruby" ]]; then export PATH="$cache/ruby/bin:$PATH"; fi
-make gem
-file=bloodshot-0.1.0.gem
-ruby -rrubygems/package -e 'Gem::Package.new(ARGV.fetch(0)).verify' "pkg/$file"
+./tools/build-gem.sh
+file=bloodshot-$version.gem
 dir=site/dist
 mkdir -p "$dir/files" "$dir/gems"
 cp "pkg/$file" "$dir/files/"
