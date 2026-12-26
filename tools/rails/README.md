@@ -42,7 +42,7 @@ running Redmine deployment.
 ## Test the adapter against upstream Rails
 
 [`test-activesupport.sh`](test-activesupport.sh) runs the inflector, string
-extensions, blank checks and ERB utilities tests from [Rails](https://github.com/rails/rails).
+extensions, blank checks, multibyte character and proxy tests, and ERB utilities tests from [Rails](https://github.com/rails/rails).
 The script verifies the pinned archives and extracts just the tests and their
 helpers into a temporary directory. It uses the installed gems. No Redmine
 checkout or database is needed for this check.
@@ -58,20 +58,20 @@ tools/rails/test-activesupport.sh
 ```
 
 Each row below ran twice on CRuby 4.1.0 with seed 42, first on stock
-ActiveSupport and then with all 23 methods enabled. Both configurations
+ActiveSupport and then with all 24 methods enabled. Both configurations
 passed with no skips.
 
 | ActiveSupport | Tests per run | Assertions per run |
 | --- | ---: | ---: |
-| [7.2.4](https://github.com/rails/rails/tree/48e05e6355f9c617758df1ee4f8c3f555d0f3d74/activesupport/test) | 633 | 2,496 |
-| [8.0.5.2](https://github.com/rails/rails/tree/235c597b100321b6bd2d62f8df63707f42b25b2d/activesupport/test) | 635 | 2,501 |
-| [8.1.4.1](https://github.com/rails/rails/tree/3f290b759c8e2ffe7c257951b1255740751355e4/activesupport/test) | 641 | 2,525 |
+| [7.2.4](https://github.com/rails/rails/tree/48e05e6355f9c617758df1ee4f8c3f555d0f3d74/activesupport/test) | 724 | 2,972 |
+| [8.0.5.2](https://github.com/rails/rails/tree/235c597b100321b6bd2d62f8df63707f42b25b2d/activesupport/test) | 726 | 2,977 |
+| [8.1.4.1](https://github.com/rails/rails/tree/3f290b759c8e2ffe7c257951b1255740751355e4/activesupport/test) | 732 | 3,258 |
 
 On JRuby 10.1 and TruffleRuby Community 40.1, run
 `tools/rails/test-activesupport.sh --compare` to compare both configurations
-even when stock Rails fails. In the 0.5.0 checks for each Rails version,
-JRuby had three failures and two errors and TruffleRuby had four failures.
-They covered constant lookup on both engines and timestamps on JRuby.
+even when stock Rails fails. In the 0.6.0 checks for each Rails version,
+JRuby had four failures and two errors and TruffleRuby had five failures.
+They covered grapheme length and constant lookup on both engines and timestamps on JRuby.
 Both modes produced the same assertions, failures, errors and backtraces.
 The default command still requires a clean run.
 
@@ -94,9 +94,17 @@ The default command still requires a clean run.
   It checks the version, result types and exact bytes, including
   the integer quotient that BigDecimal 4 returns from `divmod`. The [installed adapter
   test](vm-adapter.rb) runs with just the two local source gems and seven
-  archives from the locked bundle. It checks 86 observations before, during
-  and after enabling all 22 methods. The script compares stock CRuby with
-  Blood Ruby byte for byte. Full boot uses the installed bundle.
+  archives from the locked bundle. It checks 95 observations before, during
+  and after enabling all 23 methods. The script compares stock CRuby with
+  Blood Ruby byte for byte. A separate check compresses and restores
+  11,000 bytes with the actual `ActiveSupport::Gzip` wrapper.
+  The stock app boot uses the installed bundle. A second process preloads
+  `blood_ruby/concurrent_map` after `./config/boot` to work around
+  concurrent-ruby's non-reentrant synchronized backend. The adapter performs
+  the locked lookup through `get_or_default`, then calls the default proc on
+  misses after the lock is released. Stored `nil` and `false` values, a
+  recursive `compute_if_absent` and identity on a subsequent hit are checked
+  against CRuby. The app and its dependencies stay unmodified.
 - **Partial adoption.** The stock and component runs use CRuby and Redmine's
   actual issue, project, pagination, account and controller tests, seed 42.
   The opt-in run adds two local source gems, linked against the same Blood
@@ -106,7 +114,7 @@ The default command still requires a clean run.
 - **Method and request timings.** [requests.rb](requests.rb) calls Rails through
   Rack, drains and closes the response, and checks six pages. A separate
   untimed pass captures calls to `underscore`, `camelize`, `humanize`,
-  `pluralize`, `singularize`, `String#blank?`, `present?`, `presence` and
+  `pluralize`, `singularize`, `String#blank?`, `present?`, `presence`, `tidy_bytes` and
   the ERB helpers `xml_name_escape`, `html_escape` and `unwrapped_html_escape` during boot and first requests. We record
   plain String inputs to the inflector and preserve subclasses for blank
   and presence checks, symbols for XML names, HTML safety, encodings and

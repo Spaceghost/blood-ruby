@@ -6,42 +6,46 @@ Each number is stock time divided by adapter time on the same runtime. **Higher 
 
 | Operation | CRuby | JRuby | TruffleRuby |
 | --- | ---: | ---: | ---: |
-| `issue_card` | 13.03× | 2.69× | 2.64× |
-| `pluralize` | 6.56× | 2.30× | 2.44× |
-| `singularize` | 7.77× | 2.86× | 3.09× |
-| `tableize` | 6.14× | 2.65× | 3.93× |
-| `classify` | 5.75× | 2.70× | 2.35× |
-| `dasherize` | 1.10× | — | — |
-| `underscore` | 4.37× | 1.20× | 2.28× |
-| `camelize` | 4.47× | 1.95× | 0.74× |
-| `humanize` | 5.57× | 1.94× | 0.94× |
-| `titleize` | 13.18× | 4.80× | 7.03× |
-| `parameterize` | 6.49× | 1.51× | — |
-| `truncate` | 1.42× | — | — |
-| `remove` | 4.67× | — | — |
-| `remove!` | 3.23× | — | — |
-| `html_escape_once` | 2.64× | — | — |
-| `truncate_words` | 37.46× | 3.59× | 1.16× |
-| `truncate_bytes` | 159.03× | 24.72× | 13.81× |
-| `squish` | 10.16× | 4.77× | 2.62× |
-| `squish!` | 8.79× | 4.11× | 2.59× |
-| `strip_heredoc` | 15.51× | 7.41× | 1.47× |
-| `blank?` | 2.27× | — | — |
-| `xml_name_escape` | 3.91× | — | — |
-| `json_escape` | 2.17× | — | — |
-| `unwrapped_html_escape` | 1.56× | — | — |
-| `html_escape` | 1.16× | — | — |
-| `present?` | 1.93× | — | — |
-| `presence` | 1.80× | — | — |
-| `indent` | 8.92× | 5.45× | 6.09× |
-| `indent!` | 8.01× | 4.59× | 8.43× |
-| `truncate_bytes_unicode` | 6.83× | 3.34× | 2.19× |
+| `issue_card` | 13.07× | 2.43× | 2.73× |
+| `pluralize` | 6.57× | 2.18× | 3.59× |
+| `singularize` | 7.71× | 2.76× | 4.88× |
+| `tableize` | 6.07× | 2.61× | 4.04× |
+| `classify` | 5.82× | 2.33× | 4.02× |
+| `dasherize` | 1.07× | — | — |
+| `underscore` | 4.27× | 1.52× | 3.06× |
+| `camelize` | 4.35× | 2.02× | — |
+| `humanize` | 5.65× | 1.61× | 3.28× |
+| `titleize` | 13.01× | 2.89× | 11.15× |
+| `parameterize` | 6.22× | 1.71× | — |
+| `truncate` | 1.39× | — | — |
+| `remove` | 4.72× | — | — |
+| `remove!` | 3.31× | — | — |
+| `html_escape_once` | 2.59× | — | — |
+| `truncate_words` | 37.82× | 2.11× | 1.01× |
+| `truncate_bytes` | 170.01× | 22.48× | 9.37× |
+| `squish` | 10.30× | 3.56× | 2.02× |
+| `squish!` | 8.78× | 4.44× | 2.69× |
+| `strip_heredoc` | 15.54× | 6.53× | 3.26× |
+| `blank?` | 2.12× | — | — |
+| `xml_name_escape` | 4.07× | — | — |
+| `json_escape` | 2.22× | — | — |
+| `unwrapped_html_escape` | 1.58× | — | — |
+| `html_escape` | 1.20× | — | — |
+| `present?` | 1.90× | — | — |
+| `presence` | 1.78× | — | — |
+| `indent` | 8.63× | 5.83× | 7.62× |
+| `indent!` | 7.73× | 4.13× | 7.80× |
+| `truncate_bytes_unicode` | 6.95× | 3.17× | 2.16× |
+| `tidy_bytes` | 1.21× | — | — |
+| `tidy_bytes_unicode` | 1.41× | — | — |
+| `tidy_bytes_repair` | 11.49× | — | — |
+| `tidy_bytes_force` | 5.85× | — | — |
 
 Rails still implements `tableize`, `classify`, `present?`, `presence` and `html_escape`. They benefit indirectly when the adapter accelerates methods they call. The `issue_card` row combines five calls to make a slug, a three-word summary, a field label and a model title. That synthetic workload excludes HTML rendering and database queries.
 
 ## Inputs and timing
 
-Model paths, class names, issue subjects, attribute names and multiline fixture records come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. The JSON test encodes the records before timing. The byte test allows 96 bytes per record. Each bang method starts with a fresh copy on both sides. The Unicode truncation case adds `更新 👩🏽‍💻 · ` to each subject and asks for 18 bytes, cutting through the emoji.
+Model paths, class names, issue subjects, attribute names and multiline fixture records come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. The JSON test encodes the records before timing. The byte test allows 96 bytes per record. The tidy_bytes variants use original subjects, an added UTF-8 prefix, or synthetic Windows-1252 quotation marks with and without forced conversion. The repair ratios describe damaged input only. Each bang method starts with a fresh copy on both sides. The Unicode truncation case adds `更新 👩🏽‍💻 · ` to each subject and asks for 18 bytes, cutting through the emoji.
 
 Host CPU was Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz. We ran 4 pairs of fresh processes in alternating order with 7 samples of at least 16,000 operations per method per process. Each pair used the same shuffled order. We divide the medians of the per-process medians. The input and result digests must match in every process across engines. Timings include garbage collection and exclude loading, warmup and the output checks. JIT compilation and system load can still affect the results. Compare stock and adapter columns within each engine.
 
@@ -55,36 +59,40 @@ CPU affinity `1-3` with at least 16,000 warmup calls per workload.
 
 | Workload | Stock ns | Adapter ns | Paired ratios |
 | --- | ---: | ---: | --- |
-| `pluralize` | 8,619.5 | 1,313.4 | 6.56×, 5.48×, 6.55×, 6.65× |
-| `singularize` | 10,038.1 | 1,292.1 | 7.82×, 7.46×, 8.02×, 7.72× |
-| `tableize` | 10,480.0 | 1,706.1 | 6.68×, 6.11×, 6.09×, 6.07× |
-| `classify` | 11,836.3 | 2,058.7 | 5.97×, 5.69×, 5.75×, 5.73× |
-| `dasherize` | 214.1 | 194.8 | 1.10×, 1.09×, 1.11×, 0.98× |
-| `underscore` | 1,544.1 | 353.5 | 3.09×, 4.55×, 4.40×, 4.25× |
-| `camelize` | 1,891.9 | 423.0 | 4.68×, 4.52×, 4.33×, 4.47× |
-| `humanize` | 2,344.7 | 421.2 | 5.51×, 5.69×, 5.53×, 5.60× |
-| `titleize` | 5,975.2 | 453.5 | 13.27×, 12.89×, 13.05×, 13.48× |
-| `parameterize` | 2,415.2 | 372.0 | 6.52×, 6.43×, 6.47×, 6.01× |
-| `truncate` | 250.7 | 176.5 | 1.48×, 1.45×, 1.39×, 1.27× |
-| `remove` | 1,043.2 | 223.6 | 4.90×, 4.69×, 4.47×, 4.64× |
-| `remove!` | 938.8 | 290.7 | 3.13×, 3.36×, 3.26×, 3.20× |
-| `html_escape_once` | 3,883.8 | 1,468.4 | 2.56×, 2.64×, 2.68×, 2.70× |
-| `truncate_words` | 7,964.0 | 212.6 | 38.54×, 37.60×, 35.55×, 38.45× |
-| `truncate_bytes` | 32,034.6 | 201.4 | 155.15×, 116.29×, 173.38×, 163.17× |
-| `squish` | 12,056.0 | 1,186.4 | 10.43×, 10.24×, 9.95×, 10.11× |
-| `squish!` | 12,103.3 | 1,376.3 | 8.77×, 8.95×, 8.85×, 8.57× |
-| `strip_heredoc` | 18,218.8 | 1,174.9 | 15.41×, 15.77×, 15.51×, 15.47× |
-| `blank?` | 201.6 | 88.9 | 2.27×, 2.32×, 2.29×, 2.09× |
-| `xml_name_escape` | 417.6 | 106.7 | 3.66×, 4.08×, 4.01×, 3.79× |
-| `json_escape` | 4,825.9 | 2,223.3 | 2.14×, 2.18×, 2.26×, 2.08× |
-| `unwrapped_html_escape` | 191.6 | 122.7 | 1.57×, 1.57×, 1.56×, 1.49× |
-| `html_escape` | 444.0 | 384.4 | 1.19×, 1.26×, 1.11×, 1.11× |
-| `present?` | 228.1 | 118.4 | 1.95×, 1.67×, 1.94×, 1.90× |
-| `presence` | 248.1 | 137.5 | 1.80×, 1.53×, 1.86×, 1.78× |
-| `indent` | 13,193.3 | 1,478.3 | 8.88×, 9.17×, 8.97×, 8.93× |
-| `indent!` | 13,105.1 | 1,637.1 | 8.14×, 8.18×, 7.80×, 7.93× |
-| `truncate_bytes_unicode` | 2,885.8 | 422.6 | 6.97×, 6.87×, 6.81×, 6.60× |
-| `issue_card` | 25,687.1 | 1,971.7 | 13.22×, 13.45×, 12.43×, 12.96× |
+| `pluralize` | 8,733.1 | 1,328.7 | 6.66×, 6.57×, 6.53×, 6.57× |
+| `singularize` | 10,220.2 | 1,325.2 | 7.49×, 6.62×, 7.80×, 8.03× |
+| `tableize` | 10,491.5 | 1,728.1 | 6.01×, 5.98×, 6.13×, 6.14× |
+| `classify` | 11,992.7 | 2,059.9 | 5.76×, 5.82×, 5.93×, 6.66× |
+| `dasherize` | 217.8 | 203.5 | 1.05×, 1.10×, 1.14×, 1.03× |
+| `underscore` | 1,549.1 | 362.5 | 4.31×, 4.33×, 2.89×, 4.21× |
+| `camelize` | 1,909.2 | 438.6 | 4.43×, 4.14×, 4.45×, 4.32× |
+| `humanize` | 2,350.0 | 415.7 | 5.22×, 5.68×, 5.69×, 5.90× |
+| `titleize` | 6,062.0 | 465.8 | 13.27×, 9.99×, 13.42×, 12.76× |
+| `parameterize` | 2,368.1 | 380.8 | 6.13×, 6.33×, 6.30×, 6.11× |
+| `truncate` | 245.2 | 176.0 | 1.37×, 1.33×, 1.43×, 1.48× |
+| `remove` | 1,026.5 | 217.5 | 4.71×, 4.30×, 4.73×, 4.85× |
+| `remove!` | 927.1 | 279.7 | 3.27×, 2.81×, 3.35×, 3.51× |
+| `html_escape_once` | 3,799.2 | 1,467.2 | 2.58×, 2.59×, 2.56×, 2.62× |
+| `truncate_words` | 8,175.2 | 216.2 | 38.72×, 35.63×, 36.96×, 41.11× |
+| `truncate_bytes` | 32,122.3 | 188.9 | 170.28×, 170.72×, 147.68×, 179.73× |
+| `squish` | 12,276.6 | 1,192.3 | 10.34×, 10.42×, 10.21×, 10.25× |
+| `squish!` | 12,136.4 | 1,382.9 | 8.57×, 8.88×, 8.32×, 9.64× |
+| `strip_heredoc` | 18,433.2 | 1,185.8 | 15.63×, 15.41×, 15.54×, 15.71× |
+| `blank?` | 203.6 | 96.1 | 2.15×, 2.14×, 2.11×, 2.04× |
+| `xml_name_escape` | 420.0 | 103.2 | 4.06×, 4.09×, 4.06×, 4.15× |
+| `json_escape` | 4,943.7 | 2,230.1 | 2.23×, 2.20×, 2.08×, 2.29× |
+| `unwrapped_html_escape` | 193.5 | 122.5 | 1.56×, 1.58×, 1.59×, 1.57× |
+| `html_escape` | 442.9 | 368.7 | 1.18×, 1.22×, 1.18×, 1.20× |
+| `present?` | 231.0 | 121.4 | 1.93×, 1.87×, 1.92×, 1.90× |
+| `presence` | 256.8 | 144.4 | 1.82×, 1.77×, 1.74×, 1.86× |
+| `indent` | 13,127.3 | 1,521.9 | 8.54×, 8.19×, 8.99×, 8.71× |
+| `indent!` | 13,103.8 | 1,695.3 | 7.56×, 6.76×, 7.89×, 8.08× |
+| `truncate_bytes_unicode` | 2,880.8 | 414.5 | 7.09×, 6.87×, 6.94×, 6.85× |
+| `tidy_bytes` | 89.1 | 73.6 | 1.19×, 1.24×, 1.07×, 1.16× |
+| `tidy_bytes_unicode` | 151.4 | 107.5 | 1.31×, 1.59×, 1.34×, 1.47× |
+| `tidy_bytes_repair` | 2,642.0 | 229.9 | 11.59×, 11.42×, 11.83×, 11.13× |
+| `tidy_bytes_force` | 1,338.9 | 229.0 | 5.83×, 5.96×, 5.89×, 5.19× |
+| `issue_card` | 25,848.8 | 1,977.4 | 12.67×, 13.36×, 13.24×, 12.97× |
 
 ### CRuby allocations per operation
 
@@ -121,84 +129,96 @@ We divide the change in `GC.stat(:total_allocated_objects)` by the number of cal
 | `indent` | 9.00 | 1.00 |
 | `indent!` | 9.00 | 3.00 |
 | `truncate_bytes_unicode` | 7.00 | 1.00 |
+| `tidy_bytes` | 0.00 | 0.00 |
+| `tidy_bytes_unicode` | 1.00 | 1.00 |
+| `tidy_bytes_repair` | 9.00 | 1.00 |
+| `tidy_bytes_force` | 3.00 | 1.00 |
 | `issue_card` | 67.14 | 6.00 |
 
 ## JRuby
 
 `jruby 10.1.3.1 (4.0.9) 2026-12-03 6335ea54ea OpenJDK 64-Bit Server VM 21.0.13.1+2-LTS on 21.0.13.1+2-LTS +indy +jit [x86_64-linux]`
 
-CPU affinity `1-3` with at least 100,000 warmup calls per workload.
+CPU affinity `1-3` with at least 16,000 warmup calls per workload.
 
 | Workload | Stock ns | Adapter ns | Paired ratios |
 | --- | ---: | ---: | --- |
-| `pluralize` | 9,771.8 | 4,254.1 | 2.23×, 2.30×, 2.56×, 2.28× |
-| `singularize` | 11,976.7 | 4,194.4 | 3.13×, 3.23×, 2.44×, 2.64× |
-| `tableize` | 11,321.3 | 4,279.3 | 2.64×, 2.74×, 2.27×, 2.76× |
-| `classify` | 13,439.0 | 4,971.0 | 2.63×, 2.21×, 2.75×, 2.94× |
-| `dasherize` (control) | 203.2 | 196.0 | 1.10×, 0.97×, 0.37×, 0.97× |
-| `underscore` | 1,164.3 | 973.0 | 1.00×, 1.72×, 0.86×, 1.50× |
-| `camelize` | 1,541.7 | 792.3 | 2.06×, 2.25×, 1.89×, 1.10× |
-| `humanize` | 1,818.2 | 938.2 | 1.98×, 1.89×, 1.24×, 1.86× |
-| `titleize` | 4,533.2 | 945.0 | 3.21×, 4.55×, 5.01×, 5.16× |
-| `parameterize` | 2,122.8 | 1,405.0 | 1.99×, 1.26×, 1.23×, 1.87× |
-| `truncate` (control) | 141.4 | 800.0 | 0.16×, 0.18×, 0.28×, 0.40× |
-| `remove` (control) | 573.1 | 606.8 | 1.10×, 1.14×, 0.98×, 0.89× |
-| `remove!` (control) | 522.7 | 600.0 | 0.45×, 1.00×, 1.02×, 0.78× |
-| `html_escape_once` (control) | 2,130.7 | 2,260.9 | 1.05×, 1.01×, 0.94×, 0.86× |
-| `truncate_words` | 2,527.2 | 704.0 | 3.75×, 4.10×, 3.03×, 3.44× |
-| `truncate_bytes` | 33,587.0 | 1,358.7 | 45.10×, 22.37×, 23.56×, 36.81× |
-| `squish` | 9,983.7 | 2,095.2 | 4.82×, 3.77×, 5.35×, 4.22× |
-| `squish!` | 9,469.4 | 2,303.4 | 4.83×, 3.88×, 3.71×, 4.32× |
-| `strip_heredoc` | 19,026.5 | 2,566.5 | 6.76×, 7.58×, 7.26×, 7.63× |
-| `blank?` (control) | 237.2 | 353.5 | 0.82×, 1.14×, 0.97×, 0.56× |
-| `xml_name_escape` (control) | 472.7 | 463.4 | 0.58×, 0.94×, 1.01×, 1.09× |
-| `json_escape` (control) | 3,873.0 | 3,604.4 | 1.10×, 1.04×, 1.08×, 0.99× |
-| `unwrapped_html_escape` (control) | 193.7 | 219.3 | 0.84×, 0.88×, 1.12×, 0.97× |
-| `html_escape` (control) | 321.0 | 358.4 | 0.42×, 0.84×, 1.19×, 0.95× |
-| `present?` (control) | 155.9 | 158.2 | 0.99×, 0.91×, 1.02×, 1.50× |
-| `presence` (control) | 282.7 | 289.8 | 1.00×, 0.97×, 1.05×, 0.91× |
-| `indent` | 14,386.6 | 2,641.0 | 6.28×, 4.39×, 4.84×, 6.09× |
-| `indent!` | 13,982.6 | 3,045.8 | 4.99×, 4.45×, 4.49×, 5.78× |
-| `truncate_bytes_unicode` | 4,145.5 | 1,242.3 | 4.64×, 4.32×, 2.67×, 2.64× |
-| `issue_card` | 13,268.9 | 4,939.3 | 2.62×, 1.65×, 2.80×, 2.72× |
+| `pluralize` | 9,726.5 | 4,465.0 | 2.09×, 2.16×, 2.33×, 2.03× |
+| `singularize` | 12,153.3 | 4,399.2 | 2.75×, 2.49×, 3.29×, 2.74× |
+| `tableize` | 11,734.6 | 4,489.0 | 2.39×, 2.36×, 2.81×, 2.91× |
+| `classify` | 13,963.3 | 6,004.6 | 2.36×, 2.05×, 2.29×, 4.84× |
+| `dasherize` (control) | 734.2 | 836.1 | 1.14×, 0.40×, 1.00×, 0.38× |
+| `underscore` | 2,746.1 | 1,804.2 | 3.58×, 1.31×, 0.69×, 1.47× |
+| `camelize` | 1,773.9 | 877.4 | 1.87×, 2.07×, 2.18×, 2.19× |
+| `humanize` | 2,058.6 | 1,276.1 | 1.92×, 2.57×, 1.14×, 1.37× |
+| `titleize` | 4,609.2 | 1,593.4 | 2.93×, 3.06×, 5.28×, 1.60× |
+| `parameterize` | 2,589.2 | 1,511.0 | 2.16×, 2.29×, 1.30×, 1.86× |
+| `truncate` (control) | 1,080.5 | 1,167.1 | 0.91×, 0.96×, 0.67×, 1.18× |
+| `remove` (control) | 1,180.0 | 1,032.8 | 1.27×, 0.90×, 1.73×, 0.56× |
+| `remove!` (control) | 962.7 | 1,451.3 | 1.25×, 0.57×, 0.81×, 0.26× |
+| `html_escape_once` (control) | 4,282.5 | 4,111.1 | 0.39×, 1.13×, 2.18×, 0.69× |
+| `truncate_words` | 3,660.6 | 1,732.9 | 1.60×, 2.62×, 5.96×, 1.50× |
+| `truncate_bytes` | 31,621.6 | 1,406.5 | 42.30×, 22.69×, 24.75×, 19.39× |
+| `squish` | 9,922.1 | 2,788.5 | 3.42×, 3.63×, 3.70×, 3.51× |
+| `squish!` | 10,015.5 | 2,257.3 | 4.89×, 3.61×, 4.85×, 7.21× |
+| `strip_heredoc` | 20,397.2 | 3,123.8 | 5.81×, 5.47×, 6.41×, 10.63× |
+| `blank?` (control) | 278.2 | 205.2 | 1.24×, 1.27×, 1.16×, 2.70× |
+| `xml_name_escape` (control) | 625.5 | 915.1 | 0.79×, 1.34×, 0.55×, 0.58× |
+| `json_escape` (control) | 3,900.4 | 3,700.9 | 1.56×, 1.01×, 1.07×, 0.54× |
+| `unwrapped_html_escape` (control) | 527.3 | 746.6 | 0.66×, 0.66×, 0.69×, 0.75× |
+| `html_escape` (control) | 1,419.1 | 981.0 | 0.93×, 1.77×, 1.97×, 1.83× |
+| `present?` (control) | 241.0 | 307.9 | 1.07×, 0.22×, 0.64×, 1.08× |
+| `presence` (control) | 408.8 | 694.5 | 0.97×, 0.41×, 1.01×, 1.06× |
+| `indent` | 15,460.0 | 2,652.6 | 6.85×, 2.64×, 6.57×, 5.37× |
+| `indent!` | 15,055.2 | 3,641.0 | 4.07×, 3.07×, 5.46×, 3.60× |
+| `truncate_bytes_unicode` | 4,080.5 | 1,287.1 | 4.52×, 2.49×, 2.89×, 3.95× |
+| `tidy_bytes` (control) | 440.4 | 318.2 | 5.56×, 1.73×, 0.20×, 2.34× |
+| `tidy_bytes_unicode` (control) | 500.9 | 375.6 | 1.05×, 2.36×, 0.78×, 0.59× |
+| `tidy_bytes_repair` (control) | 3,019.9 | 3,147.7 | 1.02×, 1.01×, 0.89×, 0.94× |
+| `tidy_bytes_force` (control) | 4,490.8 | 4,476.2 | 0.69×, 0.81×, 0.81×, 1.26× |
+| `issue_card` | 13,482.3 | 5,549.0 | 1.72×, 2.83×, 2.87×, 2.20× |
 
 ## TruffleRuby
 
 `truffleruby 40.1.1 (2026-12-04), like ruby 4.0.10, GraalVM CE Native [x86_64-linux]`
 
-CPU affinity `1-3` with at least 100,000 warmup calls per workload.
+CPU affinity `1-3` with at least 16,000 warmup calls per workload.
 
 | Workload | Stock ns | Adapter ns | Paired ratios |
 | --- | ---: | ---: | --- |
-| `pluralize` | 8,308.2 | 3,408.5 | 3.07×, 1.69×, 3.45×, 1.38× |
-| `singularize` | 10,973.7 | 3,551.5 | 4.79×, 3.55×, 2.62×, 2.34× |
-| `tableize` | 24,454.0 | 6,217.6 | 4.47×, 4.05×, 3.17×, 3.47× |
-| `classify` | 15,345.6 | 6,542.3 | 1.72×, 2.88×, 2.59×, 2.57× |
-| `dasherize` (control) | 1,391.7 | 876.9 | 1.29×, 0.98×, 2.42×, 2.95× |
-| `underscore` | 7,029.4 | 3,087.8 | 2.09×, 1.23×, 2.72×, 2.44× |
-| `camelize` | 1,959.6 | 2,654.2 | 0.66×, 0.53×, 0.79×, 0.72× |
-| `humanize` | 2,565.5 | 2,719.1 | 0.69×, 0.73×, 1.03×, 0.93× |
-| `titleize` | 18,212.7 | 2,591.3 | 11.80×, 4.62×, 8.44×, 5.92× |
-| `parameterize` (control) | 2,451.0 | 2,264.3 | 1.12×, 1.03×, 2.03×, 1.30× |
-| `truncate` (control) | 700.0 | 233.5 | 5.59×, 0.11×, 0.50×, 8.42× |
-| `remove` (control) | 1,006.7 | 798.9 | 2.04×, 0.89×, 1.05×, 1.14× |
-| `remove!` (control) | 1,430.5 | 1,007.1 | 0.79×, 1.18×, 0.86×, 3.72× |
-| `html_escape_once` (control) | 3,740.8 | 3,719.3 | 0.85×, 0.40×, 1.16×, 0.94× |
-| `truncate_words` | 2,687.6 | 2,307.2 | 1.23×, 2.63×, 1.18×, 1.01× |
-| `truncate_bytes` | 36,239.1 | 2,624.3 | 16.58×, 11.61×, 13.80×, 13.64× |
-| `squish` | 10,524.1 | 4,011.4 | 2.16×, 2.67×, 2.85×, 2.98× |
-| `squish!` | 10,525.8 | 4,058.8 | 2.79×, 2.09×, 3.17×, 2.41× |
-| `strip_heredoc` | 7,422.7 | 5,053.3 | 1.34×, 1.26×, 2.08×, 1.53× |
-| `blank?` (control) | 105.2 | 90.6 | 1.19×, 1.01×, 1.35×, 0.99× |
-| `xml_name_escape` (control) | 229.9 | 233.1 | 0.91×, 1.30×, 0.98×, 0.77× |
-| `json_escape` (control) | 4,575.2 | 4,464.3 | 0.88×, 0.93×, 1.52×, 0.99× |
-| `unwrapped_html_escape` (control) | 452.1 | 597.5 | 0.67×, 1.31×, 0.46×, 0.80× |
-| `html_escape` (control) | 1,865.2 | 501.0 | 1.88×, 7.43×, 5.85×, 0.96× |
-| `present?` (control) | 86.0 | 148.2 | 1.48×, 0.18×, 0.70×, 0.99× |
-| `presence` (control) | 701.9 | 342.4 | 8.14×, 0.10×, 1.71×, 8.43× |
-| `indent` | 31,326.8 | 5,140.5 | 6.06×, 4.73×, 7.07×, 6.00× |
-| `indent!` | 31,581.6 | 3,744.4 | 7.96×, 6.65×, 8.98×, 10.41× |
-| `truncate_bytes_unicode` | 5,934.0 | 2,704.9 | 2.36×, 1.50×, 2.45×, 2.15× |
-| `issue_card` | 35,134.6 | 13,288.9 | 1.64×, 3.46×, 2.43×, 2.90× |
+| `pluralize` | 12,844.9 | 3,578.0 | 5.82×, 2.97×, 4.48×, 1.62× |
+| `singularize` | 17,204.8 | 3,529.0 | 6.05×, 4.37×, 5.42×, 2.83× |
+| `tableize` | 26,858.3 | 6,653.0 | 3.83×, 4.61×, 2.38×, 3.28× |
+| `classify` | 26,865.5 | 6,689.4 | 3.68×, 4.19×, 4.23×, 3.78× |
+| `dasherize` (control) | 1,131.6 | 1,143.4 | 1.04×, 0.87×, 0.55×, 2.82× |
+| `underscore` | 8,287.0 | 2,707.3 | 3.99×, 2.85×, 2.09×, 2.44× |
+| `camelize` (control) | 4,482.4 | 3,519.0 | 2.09×, 1.04×, 1.01×, 1.14× |
+| `humanize` | 7,518.6 | 2,292.6 | 1.60×, 5.23×, 0.84×, 4.98× |
+| `titleize` | 24,890.4 | 2,231.4 | 13.93×, 9.49×, 11.49×, 9.96× |
+| `parameterize` (control) | 3,913.3 | 1,974.9 | 3.93×, 2.50×, 1.62×, 0.85× |
+| `truncate` (control) | 1,198.9 | 874.7 | 0.33×, 1.04×, 2.53×, 2.29× |
+| `remove` (control) | 1,632.6 | 1,527.1 | 1.07×, 0.84×, 1.28×, 0.58× |
+| `remove!` (control) | 1,085.7 | 1,722.2 | 0.11×, 0.50×, 0.82×, 1.98× |
+| `html_escape_once` (control) | 7,327.5 | 5,448.6 | 2.16×, 2.46×, 0.84×, 0.62× |
+| `truncate_words` | 3,924.2 | 3,902.7 | 0.82×, 1.16×, 1.01×, 1.14× |
+| `truncate_bytes` | 36,648.9 | 3,912.0 | 8.99×, 9.80×, 15.07×, 4.33× |
+| `squish` | 10,832.0 | 5,365.0 | 2.04×, 1.88×, 1.67×, 2.95× |
+| `squish!` | 10,587.8 | 3,935.1 | 2.92×, 2.73×, 2.19×, 2.45× |
+| `strip_heredoc` | 15,219.4 | 4,662.5 | 2.87×, 2.82×, 5.40×, 2.40× |
+| `blank?` (control) | 254.5 | 118.4 | 1.04×, 1.74×, 3.20×, 2.71× |
+| `xml_name_escape` (control) | 1,599.3 | 2,777.5 | 18.42×, 1.03×, 0.09×, 0.10× |
+| `json_escape` (control) | 14,663.1 | 4,368.6 | 1.82×, 3.08×, 3.90×, 3.63× |
+| `unwrapped_html_escape` (control) | 589.0 | 633.0 | 1.60×, 0.73×, 7.22×, 0.93× |
+| `html_escape` (control) | 1,422.1 | 1,495.6 | 0.09×, 1.60×, 2.89×, 2.48× |
+| `present?` (control) | 210.2 | 448.3 | 1.42×, 0.13×, 0.18×, 0.83× |
+| `presence` (control) | 559.8 | 656.6 | 0.74×, 1.22×, 1.13×, 0.26× |
+| `indent` | 33,446.4 | 4,387.4 | 7.87×, 6.17×, 8.73×, 7.53× |
+| `indent!` | 31,009.2 | 3,976.3 | 7.13×, 8.55×, 8.09×, 7.90× |
+| `truncate_bytes_unicode` | 7,494.8 | 3,467.1 | 0.80×, 2.58×, 2.33×, 2.91× |
+| `tidy_bytes` (control) | 498.1 | 518.4 | 1.57×, 0.18×, 0.94×, 1.04× |
+| `tidy_bytes_unicode` (control) | 956.1 | 880.3 | 0.66×, 1.54×, 0.99×, 0.99× |
+| `tidy_bytes_repair` (control) | 7,537.4 | 4,976.3 | 2.20×, 0.93×, 1.93×, 1.02× |
+| `tidy_bytes_force` (control) | 6,968.9 | 5,100.8 | 4.23×, 0.95×, 1.79×, 1.05× |
+| `issue_card` | 45,571.1 | 16,718.6 | 3.35×, 2.45×, 2.09×, 3.50× |
 
 [Raw samples and gem checksums](components.json) · [Reproduce the runs](../docs/components.md)

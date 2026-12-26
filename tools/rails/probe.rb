@@ -157,17 +157,17 @@ def installed_adapter
 
   script = File.join(__dir__, "vm-adapter.rb")
   reference, err, ok = Open3.capture3("timeout", "60", "bundle", "exec", "ruby", script, "stock")
-  raise "stock ActiveSupport failed: #{err}" unless ok.success? && reference.lines.size == 86
+  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 95
   actual, err, ok = Open3.capture3(env, "timeout", "60", BIN, script, "adapter")
   raise "Blood Ruby adapter failed: #{err}" unless ok.success?
   raise "installed ActiveSupport observations differ" unless reference == actual
   { methods: 23, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
 end
 
-def boot(name, require_path, code)
+def boot(name, require_path, code, blood_preloads: [])
   ruby, err, status = Open3.capture3("bundle", "exec", "ruby", "-r#{require_path}", "-e", code)
   raise "reference #{name} failed: #{err}" unless status.success? && !ruby.strip.empty?
-  out, err, status = Open3.capture3(GEMS, "timeout", "30", BIN, "-r#{require_path}", "-e", code)
+  out, err, status = Open3.capture3(GEMS, "timeout", "30", BIN, *blood_preloads.map { |path| "-r#{path}" }, "-r#{require_path}", "-e", code)
   raise "#{name} crashed or timed out" if status.signaled? || status.exitstatus > 2
   { reference: ruby.strip, match: status.success? && ruby == out, exit: status.exitstatus,
     output: out.strip.slice(0, 300), error: status.success? ? "" : err.lines.last.to_s.strip.delete_prefix("#{HOME_DIR}/gems/").slice(0, 300) }
@@ -187,6 +187,27 @@ unless ARGV.include?("--quick")
     puts "#{key} parsed #{item[:blood_ruby]}/#{item[:ruby]}, #{item[:non_ruby].size} reference exclusions"
   end
   result[:load][:redmine] = boot("Redmine", "./config/environment", "puts Rails.version")
+  # Keep the unmodified app as the primary result. This second attempt
+  # changes only the synchronized fallback in the Blood Ruby process.
+  adapted = %w[./config/boot blood_ruby/concurrent_map]
+  result[:load][:redmine_map] = boot("Redmine with concurrent map adapter", "./config/environment",
+                                    "puts Rails.version", blood_preloads: adapted)
+  result[:load][:concurrent_map] = boot("concurrent map", "concurrent/map", <<~'RUBY', blood_preloads: adapted)
+    calls = 0
+    cache = Concurrent::Map.new do |map, key|
+      calls += 1
+      map.compute_if_absent(key) { [key] }
+    end
+    cache[:f] = false
+    cache[:n] = nil
+    p [cache[:f], cache[:n], cache[:a], cache[:a], calls, cache[:a].equal?(cache[:a]), cache.size]
+  RUBY
+  result[:load][:gzip] = boot("gzip", "active_support/gzip", <<~'RUBY')
+    original = "🎯赤\0red" * 1000
+    compressed = ActiveSupport::Gzip.compress(original)
+    data = ActiveSupport::Gzip.decompress(compressed)
+    p [compressed.encoding.name, data.encoding.name, data.bytesize, data.b == original.b]
+  RUBY
   result[:load][:inflector] = boot("inflector", "active_support/inflector", 'puts ActiveSupport::Inflector.underscore("HTTPServer")')
   result[:load].each { |key, item| puts "#{key} load: #{item[:match] ? 'pass' : item[:error]}" }
 end

@@ -123,6 +123,8 @@ def collect(directory, cpu):
     suite = {mode: tests(directory / f"{mode}.log") for mode in MODES}
     verify(suite["stock"] == suite["adapter"], "Stock and adapter tests or skips differ")
     probe = read(directory / "probe.json")
+    for name in ("gzip", "concurrent_map"):
+        verify(probe["load"][name]["match"], f"Failed Rails load probe {name}")
     verify(probe["decimal"]["rows"] == 11 and len(probe["decimal"]["output_sha256"]) == 64,
            "Incomplete BigDecimal comparison")
     verify(probe["installed"]["methods"] == 23 and probe["installed"]["observations"] == 95 and
@@ -175,7 +177,10 @@ def markdown(data):
     rev = data["runtime_commit"]
     commit = f"[`{rev[:7]}`](https://github.com/Spaceghost/blood-ruby/commit/{rev})" if rev else "local build"
     scan = "\n".join(f"| {k} | {v['blood_ruby']} / {v['ruby']} | {len(v['non_ruby'])} |" for k, v in data["parser"].items())
-    boot = "\n".join(f"- **{k}** " + ("returned the reference output." if item["match"] else
+    names = {"redmine": "Redmine, stock", "redmine_map": "Redmine, map adapter",
+             "concurrent_map": "Concurrent::Map, map adapter", "gzip": "ActiveSupport::Gzip",
+             "inflector": "ActiveSupport::Inflector"}
+    boot = "\n".join(f"- **{names.get(k, k)}** " + ("returned the reference output." if item["match"] else
                      f"stopped at `{item['error'] or 'unexpected output'}`.") for k, item in data["load"].items())
     warm = "\n".join(
         f"| {k} | {r['ruby']['process_ms']:.3f} | {r['blood-ruby']['process_ms']:.3f} | "
@@ -209,6 +214,12 @@ Tests use the app's own fixtures and run offline without a web server or externa
 ## Direct interpreter
 
 {boot}
+
+The second boot explicitly loads `blood_ruby/concurrent_map` after the application's
+boot file. It moves the default callback outside concurrent-ruby's non-reentrant lock.
+The separate map check covers stored false and nil values, a missing key and a repeated
+lookup. The gzip check runs Rails' wrapper on 11,000 bytes including UTF-8 and NUL,
+then checks the encodings, length and full decompressed content on both engines.
 
 Blood Ruby matched CRuby on **{data['inflections']['comparisons']:,} results in each mode**.
 The [comparison script](../tools/rails/inflections.rb) calls 13 Rails inflector operations on
