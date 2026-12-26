@@ -2,6 +2,20 @@ const $ = id => document.getElementById(id)
 const code = $('code')
 const examples = {
   facets: code.value,
+  invoice: `require "yaml"
+require "bigdecimal/util"
+
+order = YAML.safe_load(<<~YAML)
+  ruby: "19.95"
+  garnet: "6.74"
+  spinel: "3.30"
+YAML
+
+subtotal = order.values.sum { |s| s.to_d }
+tax = (subtotal * "0.0825".to_d).round(2, :half_even)
+puts "Stones: $#{subtotal.to_s("F")}"
+puts "Tax: $#{tax.to_s("F")}"
+puts "Total: $#{(subtotal + tax).to_s("F")}"`,
   closures: `def counter(step)
   value = 0
   -> { value += step }

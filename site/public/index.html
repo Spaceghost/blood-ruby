@@ -62,7 +62,7 @@
 <main id="top">
   <section class="hero" aria-labelledby="title">
     <div class="hero-text">
-      <div class="micro edition"><span class="ink">v0.4.0</span> Experimental interpreter</div>
+      <div class="micro edition"><span class="ink">v0.5.0</span> Experimental interpreter</div>
       <h1 id="title" aria-label="blood-ruby">blood<span>-ruby</span></h1>
       <p class="line">A Ruby interpreter written in <a href="https://blood-lang.org">Blood</a>.</p>
       <p class="intro">Run scripts and pure Ruby gems on Linux. Try the same bytecode VM in your browser.</p>
@@ -95,6 +95,7 @@
       <button data-example="closures" aria-pressed="false">Closures</button>
       <button data-example="inheritance" aria-pressed="false">Classes</button>
       <button data-example="primes" aria-pressed="false">Primes</button>
+      <button data-example="invoice" aria-pressed="false">Invoice</button>
     </div>
     <div class="bench">
       <div class="source">
@@ -193,6 +194,21 @@ end</textarea>
         </table>
       </div>
       <p class="hint" id="spec-explain">A match needs the same passing example and expectation count in a completed file on both engines. Guards and load errors change how many examples run. These totals cover the selected files.</p>
+      <div class="spec-compare" hidden>
+        <div>
+          <a id="spec-base" class="text-link"></a>
+          <span id="spec-delta" aria-live="polite"></span>
+        </div>
+        <label class="micro" for="spec-change">Compare files
+          <select id="spec-change">
+            <option value="all">All files</option>
+            <option value="gain">More matches</option>
+            <option value="loss">Fewer matches</option>
+            <option value="finished">Newly complete</option>
+            <option value="unfinished">Newly incomplete</option>
+          </select>
+        </label>
+      </div>
       <div class="spec-key" role="group" aria-label="Filter files by Blood Ruby result">
         <button data-outcome="all" aria-pressed="true">All files <b></b></button>
         <button data-outcome="clean" aria-pressed="false">Passed <b></b></button>

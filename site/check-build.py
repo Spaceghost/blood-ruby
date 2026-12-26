@@ -37,6 +37,11 @@ check(spec["binary_sha256"] == digest(binary), "RubySpec interpreter")
 check(set(spec["versions"]) == {"ruby", "blood-ruby"}, "RubySpec engines")
 check(len(spec["files"]) == spec["summary"]["ruby"]["files"] == spec["summary"]["blood-ruby"]["files"], "RubySpec inventory")
 check(sum(r["shared"] for r in spec["files"].values()) == spec["summary"]["shared"] > 0, "RubySpec shared passes")
+baseline = json.loads((dist / "spec-base.json").read_bytes())
+check(baseline["reference"] == spec["versions"]["ruby"] and baseline["sources"] == spec["sources"],
+      "RubySpec baseline sources")
+check(len(baseline["matches"]) == len(spec["files"]) and baseline["files_sha256"] == spec["files_sha256"] ==
+      digest("\n".join(spec["files"]).encode()), "RubySpec baseline file order")
 for name, sha in spec["harness"].items():
     check(digest((root / "tools/rubyspec" / name).read_bytes()) == sha, f"RubySpec harness {name}")
 rails = results("redmine")
@@ -69,8 +74,8 @@ for line in (files / "SHA256SUMS").read_text().splitlines():
     listed.add(name)
 check(listed == {path.name for path in files.iterdir() if path.name != "SHA256SUMS"}, "SHA256SUMS")
 with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
-    for path in ("tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py",
-                 "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
+    for path in ("tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py",
+                 "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/decimal.rb", "tools/rails/locales.rb", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
                  "results/redmine.json", "results/rubyspec.json", "results/rubyspec.md", "results/components.json", "docs/components.md", "lib/blood-ruby-activesupport.rb",
                  "lib/blood_ruby/inflector_ffi.rb", "tools/compare-components.py", "motion/blood-motion.gemspec",
                  "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", "film/announce.rb",

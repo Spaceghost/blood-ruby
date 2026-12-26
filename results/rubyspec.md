@@ -2,8 +2,8 @@
 
 [Per-file counts](rubyspec.json) · [Run the suite](../tools/rubyspec/README.md) · [Bootstrap checks](README.md)
 
-On 2026-12-26 UTC, Blood Ruby 0.4.0 passed **10,472 examples** across a scan
-of 3,798 upstream files. **10,401 examples** passed on both engines
+On 2026-12-26 UTC, Blood Ruby 0.5.0 passed **14,238 examples** across a scan
+of 3,798 upstream files. **14,150 examples** passed on both engines
 in complete files with the same description, occurrence and number of expectations.
 This stricter count can exclude generated names and implementation-specific behavior.
 
@@ -14,15 +14,15 @@ The [raw counts](rubyspec.json) identify each file, the tested executable, harne
 | Suite | Engine | Files | Pass | Fail | Error | Skipped | Incomplete files |
 |---|---|---:|---:|---:|---:|---:|---:|
 | language | CRuby | 80 | 2,938 | 0 | 0 | 6 | 0 |
-| language | Blood Ruby | 80 | 1,205 | 186 | 355 | 6 | 19 |
+| language | Blood Ruby | 80 | 1,336 | 195 | 221 | 6 | 18 |
 | core | CRuby | 2,159 | 23,129 | 5 | 4 | 90 | 0 |
-| core | Blood Ruby | 2,159 | 8,844 | 2,363 | 9,964 | 85 | 95 |
+| core | Blood Ruby | 2,159 | 11,202 | 1,923 | 8,665 | 85 | 65 |
 | library | CRuby | 1,527 | 6,913 | 4 | 0 | 254 | 0 |
-| library | Blood Ruby | 1,527 | 422 | 58 | 304 | 0 | 1,333 |
+| library | Blood Ruby | 1,527 | 1,699 | 85 | 408 | 76 | 980 |
 | command_line | CRuby | 32 | 174 | 0 | 0 | 0 | 0 |
 | command_line | Blood Ruby | 32 | 1 | 1 | 172 | 0 | 0 |
 | **Total** | CRuby | 3,798 | 33,154 | 9 | 4 | 350 | 0 |
-| **Total** | Blood Ruby | 3,798 | 10,472 | 2,608 | 10,795 | 91 | 1,447 |
+| **Total** | Blood Ruby | 3,798 | 14,238 | 2,204 | 9,466 | 167 | 1,063 |
 
 Pass, fail, error and skipped count **examples**. Failure means an expectation failed or was missing.
 Error means an exception escaped the example or its setup or teardown. A skip or an unimplemented
@@ -34,8 +34,8 @@ No percentage of full Ruby compatibility follows from these counts.
 
 | Engine | Outside-example errors | Runner errors | Timeouts | Signals | Empty complete files | Expectations |
 |---|---:|---:|---:|---:|---:|---:|
-| CRuby | 0 | 0 | 0 | 0 | 164 | 182,935 |
-| Blood Ruby | 1,439 | 0 | 8 | 0 | 156 | 27,866 |
+| CRuby | 0 | 0 | 0 | 0 | 164 | 187,575 |
+| Blood Ruby | 1,063 | 0 | 0 | 0 | 158 | 84,291 |
 
 The first four columns sum to incomplete files. These include load or parse errors, errors in
 shared setup, missing or inconsistent event streams, wall timeouts and processes stopped by
@@ -45,12 +45,12 @@ signals. An empty complete file emitted no examples, often because of a guard.
 
 | Directory | CRuby passes | Blood Ruby passes | Shared passes |
 |---|---:|---:|---:|
-| `core/string` | 3,930 | 2,307 | 2,306 |
-| `core/array` | 2,877 | 1,069 | 1,069 |
-| `core/hash` | 562 | 259 | 259 |
-| `core/integer` | 598 | 340 | 340 |
-| `core/regexp` | 258 | 44 | 44 |
-| `core/thread` | 378 | 129 | 127 |
+| `core/string` | 3,930 | 2,370 | 2,369 |
+| `core/array` | 2,877 | 1,706 | 1,706 |
+| `core/hash` | 562 | 362 | 362 |
+| `core/integer` | 598 | 408 | 408 |
+| `core/regexp` | 258 | 45 | 45 |
+| `core/thread` | 378 | 211 | 208 |
 
 Each file runs in a fresh process with a 12-second limit in a network-disabled,
 read-only Linux container. Some specs need unavailable OS features, subprocesses, writable

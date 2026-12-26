@@ -51,6 +51,9 @@ async function render() {
   if (comparison && data.installed) {
     $('load-summary').textContent += ` Blood Ruby matched ${number(comparison.comparisons)} inflector results per mode and all ${number(data.installed.observations)} checks with the installed adapter.`
   }
+  if (data.locales && data.decimal) {
+    $('load-summary').textContent += ` The two engines agreed on ${number(data.locales.values)} values from ${number(data.locales.files)} locale files and ${number(data.decimal.rows)} rows of BigDecimal ${data.decimal.version} results.`
+  }
   $('adapter-summary').textContent = `Stock CRuby and CRuby with the adapter each ran ${number(checks.tests)} Redmine tests and ${number(checks.assertions)} assertions. Both had zero failures, zero errors and ${checks.skipped.length} skips.`
   $('page-summary').textContent = `The six-page median went from ${fixed(requests.stock.six_pages_ms,1)} to ${fixed(requests.adapter.six_pages_ms,1)} ms. ${gap>=0?'No overall page speedup in this run.':'Small differences can reflect normal variation.'}`
 

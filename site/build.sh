@@ -53,7 +53,7 @@ trap 'rm -r "$src_metadata"' EXIT
 sed 's|(site/public/blood-ruby.png)|(https://spacegho.st/blood-ruby/blood-ruby.png)|' README.md > "$src_metadata/README.md"
 sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
          bench/*.rb bench/expected.json results/*.json results/*.md tools/*.sh tools/*.py tools/*.rb tools/zruby-revision tools/release tools/portable-cc
-         tools/rubyspec/{run,*.rb,*.py,README.md}
+         tools/rubyspec/{run,compare,*.rb,*.py,README.md}
          tools/rails/{redmine,Redmine.lock,*.sh,*.rb,*.py,README.md} docs/*.md blood-ruby-*.gemspec lib/*.rb lib/blood_ruby/*.rb
          ext/blood_ruby_inflector/{*.rb,*.c,*.blood.in} gem/RELEASE.md
          film/{README.md,*.sh,*.rb,*.py,*.mjs,*.in,*.ffgraph,*.frag,*.glsl,*.c,clang,Containerfile,contact.flac}

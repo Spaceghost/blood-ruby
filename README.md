@@ -77,11 +77,31 @@ test offline installs and the live Bloodshot release with both interpreters.
 The installer never runs a gem's `extconf.rb`. It accepts the matching
 `blood-ruby-inflector` source gem because its routines are built into the
 interpreter. Two pinned packages, `cgi` 0.5.2 and `erb` 6.1.0, can use
-their Ruby implementations. Other native extensions remain unsupported.
+their Ruby implementations. `blood-ruby gem install bigdecimal -v 4.1.4`
+installs the Ruby portion of that release. The VM supplies the decimal methods
+it requests through `require "bigdecimal.so"`. It never loads a CRuby
+shared object. Other native extensions remain unsupported.
 
 `File.read` and `File.write` operate on UTF-8 text. `require "json"` provides
 single-argument `JSON.parse` and `JSON.generate` backed by Blood's JSON
 library. The browser uses a fresh in-memory filesystem on every run.
+
+Try the **Invoice** sample in the [playground](https://spacegho.st/blood-ruby#play).
+It reads YAML and keeps the prices in base ten through summation and tax rounding.
+
+```ruby
+require "yaml"
+require "bigdecimal/util"
+
+prices = YAML.safe_load('["19.95", "6.74", "3.30"]')
+subtotal = prices.sum(&:to_d)
+tax = (subtotal * "0.0825".to_d).round(2, :half_even)
+puts (subtotal + tax).to_s("F")  # 32.46
+```
+
+Psych handles data such as the Redmine locale files. It does not construct
+arbitrary Ruby objects from YAML tags. Decimal arithmetic uses integer
+coefficients and powers of ten. BigMath and complex arithmetic are incomplete.
 
 ## Speed up ActiveSupport in an existing app
 
@@ -105,9 +125,10 @@ On ActiveSupport 8.1.4.1, a five-call workload built from Redmine issue data
 ran **13.03×** faster on CRuby 4.1.0, **2.13×** on JRuby 10.1.3.1 and
 **1.79×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
 On the actual Redmine call trace, `pluralize` and `singularize` ran
-4.58× and 5.25× faster on CRuby 3.4.13. Six complete Redmine pages took
-250.22 ms with stock Rails and 253.93 ms with the adapter. The adapter
-was 1.5% slower in this run. Small differences can reflect normal variation.
+4.40× and 4.93× faster on CRuby 3.4.13. The six-page Redmine median was
+269.09 ms with stock Rails and 255.46 ms with the adapter, 5.1% lower in
+this run. The same component was 1.5% slower on the previous run. The
+page timings vary more than the individual method timings.
 
 [Compare the three hosts](results/components.md) · [Install just one method](docs/components.md#enable-one-method)
 
@@ -122,9 +143,12 @@ tests three questions.
   Redmine's permission mapper and diff/patch code, plus ActiveSupport
   text filters, grouping, concerns and the standalone Rails inflector.
   It checks 13 inflections on 256 model names with and without the adapter.
-  Blood Ruby with the adapter was 2.95× faster on the warm four-call
-  inflector benchmark and 6.06× faster on text filtering. Full Rails
-  boot still stops at `require "pathname"`.
+  The adapter made Blood Ruby’s warm four-call inflector workload 2.99×
+  faster and text filtering 5.97× faster. Blood Ruby matched CRuby on
+  71,223 scalar values across all 50 locale files, and on decimal operations
+  using BigDecimal 4.1.4 in both the locked bundle and a clean gem home.
+  The interpreter compiles all 780 files accepted by CRuby in the three
+  source sets. Full application boot still stops at `require "ipaddr"`.
 - Can a Rails app use part of the VM today? The opt-in adapter runs
   inside CRuby. Stock and component runs use the same six Redmine test files.
 - Does the component speed up the app? The runner times both a replay of
@@ -150,7 +174,8 @@ dispatch, and `src/heap.blood` for memory management.
 Try arrays, hashes, iterators, modules, inheritance, exceptions, closures,
 regular expressions, binary strings, exact rationals and big integers.
 File and directory support includes block-scoped `File.open`, `Dir.glob`,
-and `StringIO`. See [the host filesystem tests](tools/test-files.sh) for
+`Pathname`, `FileUtils`, `Tempfile` and `StringIO`. The VM also implements
+parts of `Date`, `DateTime`, `Time`, `Digest`, `Random` and `SecureRandom`. See [the host filesystem tests](tools/test-files.sh) for
 examples with permissions, links and descriptor cleanup.
 Fibers can suspend and resume Ruby frames. Experimental threads share one
 interpreter and run cooperatively. They provide no CPU parallelism.
@@ -177,10 +202,17 @@ tools/rubyspec/run --offline core/string
 tools/rubyspec/run --offline --report
 ```
 
-In the 0.4.0 run, **10,401 examples** passed on both engines with equal
-expectation counts. Blood Ruby reported 10,472 passes, 2,608 failures,
-10,795 errors and 91 skips. It completed 2,351 of the 3,798 files.
-The remaining files include 1,439 errors outside examples and 8 timeouts.
+The [file explorer](https://spacegho.st/blood-ruby#rubyspec) can filter for
+newly complete files or changes in the number of matching passes since 0.4.0.
+For an example-by-example regression check, save both runs with `--out`
+and use [`tools/rubyspec/compare --strict`](tools/rubyspec/README.md#compare-local-builds).
+
+In the 0.5.0 run, **14,150 examples** passed on both engines with equal
+expectation counts, up from 10,401 in 0.4.0. Blood Ruby reported 14,238
+passes, 2,204 failures, 9,466 errors and 167 skips. It completed 2,735 of
+3,798 files. The remaining 1,063 stopped outside an example. No file timed
+out. The strict comparison with 0.4.0 found 384 newly complete files and
+no lost passes in complete files.
 
 The full report covers language, core, library and command-line specs.
 It separates expectations, example results, file errors and timeouts.

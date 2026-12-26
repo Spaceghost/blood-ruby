@@ -37,7 +37,7 @@ BloodRuby::ActiveSupport.enabled?(:titleize)    # => true
 | CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | All 20 methods |
 | JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | 12 methods covering naming, whitespace and truncation |
 | TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `pluralize`, `singularize`, `underscore`, `camelize`, `titleize`, `squish`, `squish!`, `strip_heredoc` and `truncate_bytes` |
-| Blood Ruby 0.4.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 17 methods, with the three ERB helpers available on request |
+| Blood Ruby 0.4.0 and 0.5.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 17 methods, with the three ERB helpers available on request |
 
 The prebuilt packages target x86-64 Linux with glibc 2.31 or newer.
 On that target CRuby and JRuby can use the prebuilt gems without installing

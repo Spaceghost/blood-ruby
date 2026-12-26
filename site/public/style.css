@@ -269,8 +269,8 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
 .assay-controls{border-top:1px solid var(--rule);padding:20px 0;flex-wrap:wrap}
 .assay-controls .tabs{margin:0}
 .assay-controls label{display:flex;gap:16px;align-items:center}
-#assay-op{color:var(--paper);background:var(--coal);font:14px var(--mono);border:0;border-bottom:1px solid var(--red);border-radius:0;padding:7px 2px;min-width:19ch}
-#assay-op:focus-visible{outline:2px solid var(--paper);outline-offset:4px}
+#assay-op,#spec-change{color:var(--paper);background:var(--coal);font:14px var(--mono);border:0;border-bottom:1px solid var(--red);border-radius:0;padding:7px 2px;min-width:19ch}
+#assay-op:focus-visible,#spec-change:focus-visible{outline:2px solid var(--paper);outline-offset:4px}
 .assay-plot,.assay-install{display:grid;grid-template-columns:minmax(0,38%) minmax(0,1fr);gap:6%;align-items:center}
 .assay-plot{border-block:1px dashed var(--rule);padding:42px 0}
 .assay-lead{display:grid;align-content:center;justify-items:start;isolation:isolate;position:relative;min-width:0}
@@ -351,6 +351,10 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
 .spec-totals th:first-child{text-align:left;padding-left:0}
 .spec-totals :is(th,td):nth-child(2){color:#ff5352}
 #spec-explain{margin:0;max-width:108ch}
+.spec-compare:not([hidden]){display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 20px;margin:20px 0 0;font-size:13px}
+.spec-compare :is(div,label){display:flex;align-items:center;flex-wrap:wrap;gap:7px 16px;min-width:0}
+.spec-compare #spec-change{min-width:0;max-width:100%}
+#spec-delta{font-variant-numeric:tabular-nums;text-wrap:balance}
 .spec-key{flex-wrap:wrap;justify-content:start;gap:10px clamp(20px,3vw,54px);border-top:1px dashed var(--rule);padding:22px 0 16px;margin-top:26px;font-size:13px}
 .spec-key button{display:flex;align-items:center;gap:.6em;padding:5px 0;white-space:nowrap}
 .spec-key button+button::before{content:"";width:9px;height:9px;background:#ffe6bd}
@@ -366,7 +370,7 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
 #spec-empty{font-size:14px;color:var(--muted);padding-block:14px}
 .spec-pick{border-block:1px dashed var(--rule);margin-top:20px;min-height:100px;padding:15px 0}
 .spec-pick>div:first-child{min-width:0}
-#spec-file{overflow-wrap:anywhere;border:0;font-size:15px;color:var(--paper);text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--red)}
+#spec-file{overflow-wrap:anywhere;text-wrap:balance;border:0;font-size:15px;color:var(--paper);text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--red)}
 #spec-file:hover{color:var(--red)}
 #spec-detail{color:var(--muted);font-size:12px;margin-top:7px}
 .spec-step{gap:14px;flex-shrink:0;white-space:nowrap}

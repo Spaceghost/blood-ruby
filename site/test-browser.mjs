@@ -30,7 +30,7 @@ try {
     return value
   }
   await result()
-  const cases = {facets:'◆ RUBY',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11'}
+  const cases = {facets:'◆ RUBY',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
   for (const [id, part] of Object.entries(cases)) {
     await page.click('[data-example="'+id+'"]')
     assert((await result()).includes(part))
@@ -76,6 +76,28 @@ try {
   }
   await page.waitForSelector('#spec-map')
   await expectSpecs(specs.summary)
+  const base = await page.evaluate(async () => (await fetch('/blood-ruby/spec-base.json')).json())
+  assert.equal(base.files_sha256,specs.files_sha256)
+  const delta = specs.summary.shared-base.matches.reduce((sum,x)=>sum+(x??0),0)
+  assert((await page.textContent('#spec-delta')).includes(formatted(delta)+' matching passes'))
+  const rows = Object.values(specs.files)
+  for (const [option,qualifies] of Object.entries({
+    gain:(row,n)=>row.shared > (n??0),
+    loss:(row,n)=>row.shared < (n??0),
+    finished:(row,n)=>n===null && row['blood-ruby'][0]==='complete',
+    unfinished:(row,n)=>n!==null && row['blood-ruby'][0]!=='complete'
+  })) {
+    const chosen = rows.filter((row,i)=>qualifies(row,base.matches[i]))
+    await page.selectOption('#spec-change',option)
+    assert.equal(await page.textContent('#spec-matches'),formatted(chosen.reduce((n,r)=>n+r.shared,0)))
+    assert.equal(await page.isVisible('#spec-empty'),chosen.length===0)
+    if (chosen.length) {
+      assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),String(chosen.length))
+      assert((await page.textContent('#spec-detail')).includes('v'+base.version))
+    }
+  }
+  await page.selectOption('#spec-change','all')
+  await expectSpecs(specs.summary)
   for(const suite of ['language','library','command_line','core']) {
     await page.click('[data-suite="'+suite+'"]')
     await expectSpecs(specs.groups[suite])
@@ -110,7 +132,7 @@ try {
   await page.click('#spec-map')
   const chosen = Number(await page.getAttribute('#spec-map','aria-valuenow'))
   assert(chosen>1000 && chosen<3000)
-  assert.equal(await page.textContent('#spec-file'),Object.keys(specs.files)[chosen-1]+' ↗')
+  assert.equal(await page.textContent('#spec-file'),Object.keys(specs.files)[chosen-1]+'\u00a0↗')
   console.log('RubySpec totals, core/string, source links, filtering and keyboard navigation passed')
   await page.waitForSelector('.assay-plot')
   const components = await page.evaluate(async () => (await fetch('/blood-ruby/results/components.json')).json())
@@ -147,6 +169,9 @@ try {
   assert.equal(progress.sha256, await page.evaluate(async () =>
     (await (await fetch('/blood-ruby/results/single.json')).json()).executables_sha256['blood-ruby']))
   assert((await page.textContent('#adapter-summary')).includes(progress.tests.adapter.tests.toLocaleString('en-US')))
+  const detail = await page.textContent('#load-summary')
+  assert(detail.includes(formatted(progress.locales.values)))
+  assert(detail.includes('BigDecimal '+progress.decimal.version))
   assert.equal(await page.textContent('#rail-figure'), progress.summary.replay.underscore.speedup.toFixed(2)+'×')
   for (const metric of ['pages','fresh','warm','replay']) {
     await page.click('[data-rails="'+metric+'"]')

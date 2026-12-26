@@ -16,7 +16,7 @@ function decode(row, columns) {
   return values
 }
 
-function explore(data) {
+function explore(data,baseline) {
   const report = document.querySelector('.spec-report')
   const buttons = document.querySelectorAll('[data-suite]')
   const filters = document.querySelectorAll('[data-outcome]')
@@ -26,10 +26,29 @@ function explore(data) {
   const pick = document.querySelector('.spec-pick')
   const versions = data.versions
   const revision = data.sources.spec.commit
-  const files = Object.entries(data.files).map(([path,row])=>({
-    path, shared:row.shared,
+  const change = $('spec-change')
+  // Each entry is a count or null (file did not finish). Only compare
+  // reports using the same upstream revisions and ordered file inventory.
+  const compare = baseline && baseline.files_sha256 === data.files_sha256 &&
+    baseline.matches?.length === Object.keys(data.files).length &&
+    baseline.reference?.ruby === versions.ruby.ruby &&
+    ['spec','mspec'].every(k=>baseline.sources?.[k]?.commit === data.sources[k].commit)
+  const files = Object.entries(data.files).map(([path,row],i)=>({
+    path, shared:row.shared, previous:compare ? baseline.matches[i] : null,
     blood:decode(row['blood-ruby'],data.file_columns), ruby:decode(row.ruby,data.file_columns)
   }))
+  const changes = {
+    all:()=>true,
+    gain:f=>f.shared>(f.previous??0),
+    loss:f=>f.shared<(f.previous??0),
+    finished:f=>f.previous===null && !f.blood.incomplete,
+    unfinished:f=>f.previous!==null && f.blood.incomplete
+  }
+  if (compare) {
+    $('spec-base').href = 'https://github.com/Spaceghost/blood-ruby/blob/v'+encodeURIComponent(baseline.version)+'/results/rubyspec.md'
+    $('spec-base').textContent = 'Since v'+baseline.version+' ↗'
+    document.querySelector('.spec-compare').hidden = false
+  }
   let suite = '', outcome = 'all', visible = [], current = 0, cols = 1, rows = 1
   const blood = versions['blood-ruby']
   $('spec-blood').textContent = 'Blood Ruby '+blood.runtime
@@ -83,9 +102,9 @@ function explore(data) {
   function choose(index) {
     if (!visible.length) return
     current = Math.max(0,Math.min(index,visible.length-1))
-    const {path,blood,ruby,shared} = visible[current]
+    const {path,blood,ruby,shared,previous} = visible[current]
     const label = $('spec-file')
-    label.textContent = path+' ↗'
+    label.textContent = path+'\u00a0↗'
     label.href = `https://github.com/ruby/spec/blob/${revision}/${path.split('/').map(encodeURIComponent).join('/')}`
     const url = new URL(location.pathname,location.origin)
     url.searchParams.set('spec',path)
@@ -94,6 +113,7 @@ function explore(data) {
     const outcome = status[blood.status]||labels[blood.outcome]
     const counts = run => `${number(run.pass)} passed, ${number(run.fail)} failed, ${number(run.error)} errors`
     $('spec-detail').textContent = `${outcome} · Blood Ruby ${counts(blood)} · CRuby ${counts(ruby)} · ${number(shared)} matched`
+    if (compare) $('spec-detail').textContent += ` · v${baseline.version} ${previous===null?'incomplete':number(previous)+' matched'}`
     $('spec-index').textContent = `${number(current+1)} / ${number(visible.length)}`
     $('spec-prev').disabled = !current
     $('spec-next').disabled = current+1===visible.length
@@ -105,7 +125,12 @@ function explore(data) {
 
   function filter() {
     const term = search.value.trim().toLowerCase()
-    const subset = files.filter(f=>(!suite || f.path.startsWith(suite+'/')) && f.path.toLowerCase().includes(term))
+    const candidates = files.filter(f=>(!suite || f.path.startsWith(suite+'/')) && f.path.toLowerCase().includes(term))
+    if (compare) for (const option of change.options) {
+      option.dataset.title ||= option.textContent
+      option.textContent = option.dataset.title+' ('+number(candidates.filter(changes[option.value]).length)+')'
+    }
+    const subset = compare ? candidates.filter(changes[change.value]) : candidates
     const counts = {all:subset.length,clean:0,issues:0,partial:0,empty:0}
     for (const f of subset) counts[f.blood.outcome]++
     for (const btn of buttons) btn.setAttribute('aria-pressed',String(suite===btn.dataset.suite))
@@ -115,7 +140,16 @@ function explore(data) {
       btn.querySelector('b').textContent = number(counts[key])
     }
     visible = outcome==='all' ? subset : subset.filter(f=>f.blood.outcome===outcome)
-    $('spec-matches').textContent = number(visible.reduce((n,f)=>n+f.shared,0))
+    const matches = visible.reduce((n,f)=>n+f.shared,0)
+    $('spec-matches').textContent = number(matches)
+    if (compare) {
+      const delta = matches-visible.reduce((n,f)=>n+(f.previous??0),0)
+      const plus = delta>0 ? '+' : ''
+      const finished = visible.filter(changes.finished).length
+      const unfinished = visible.filter(changes.unfinished).length
+      $('spec-delta').textContent = visible.length ?
+        plus+number(delta)+' matching passes · '+number(finished)+' newly complete · '+number(unfinished)+' newly incomplete' : ''
+    }
     $('spec-count').textContent = `Across ${number(visible.length)} ${visible.length===1?'file':'files'}`
     $('spec-stats').replaceChildren(...measures.map(([name,title])=>{
       const tr = document.createElement('tr')
@@ -137,7 +171,7 @@ function explore(data) {
 
   for (const btn of buttons) btn.addEventListener('click',()=>{
     suite = btn.dataset.suite
-    outcome = 'all'
+    change.value = outcome = 'all'
     search.value = ''
     filter()
   })
@@ -145,10 +179,14 @@ function explore(data) {
     outcome = btn.dataset.outcome
     filter()
   })
+  change.addEventListener('change',()=>{
+    outcome = 'all'
+    filter()
+  })
   search.addEventListener('input',filter)
   $('spec-clear').addEventListener('click',()=>{
     search.value = suite = ''
-    outcome = 'all'
+    change.value = outcome = 'all'
     search.focus()
     filter()
   })
@@ -174,12 +212,14 @@ function explore(data) {
   new ResizeObserver(draw).observe(canvas.parentElement)
 }
 
-export const ready = fetch('/blood-ruby/results/rubyspec.json')
-  .then(r=>{
-    if(!r.ok) throw Error('RubySpec report unavailable')
-    return r.json()
-  })
-  .then(explore).catch(()=>{
+async function load(path) {
+  const response = await fetch('/blood-ruby/'+path)
+  if(!response.ok) throw Error('RubySpec report unavailable')
+  return response.json()
+}
+
+export const ready = Promise.all([load('results/rubyspec.json'),load('spec-base.json').catch(()=>null)])
+  .then(([data,baseline])=>explore(data,baseline)).catch(()=>{
     const panel = document.querySelector('.spec-report')
     panel.textContent = 'The file explorer could not load. Open the RubySpec report below for the full results.'
     panel.hidden = false
