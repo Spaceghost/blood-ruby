@@ -24,6 +24,9 @@ priv fn scan_bytes(mut vm: Vm, args: [Value]) -> Value {
     let .Int(start) = args[1] else { return problem(mut vm, "TypeError", "expected a position") }
     if !is_regexp(vm, args[2]) { return problem(mut vm, "TypeError", "expected a Regexp") }
     if start < 0 || start.to_u64() > bytesize(vm.heap.cells[id]) { return .Nil }
+    if wide_encoding(vm.heap.cells[id].encoding) {
+        return problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding regexp match")
+    }
     let index = vm.heap.cells[cell_id(args[2])].meta
     let octets = vm.heap.cells[id].octets
     let pos = start.to_u64()

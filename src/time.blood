@@ -132,6 +132,7 @@ class Time
     def __fixed(zone)
       return :utc if zone == :utc
       if zone.is_a?(String)
+        raise ArgumentError, "invalid utc_offset" unless zone.encoding.ascii_compatible?
         return :utc if ["Z","UTC","-00","-0000","-00:00","-00:00:00"].include?(zone)
         if zone.size == 1
           i = "ABCDEFGHIKLMNOPQRSTUVWXY".index(zone)

@@ -130,7 +130,7 @@ priv fn named_pattern(text: str, extended: bool, mut names: Vec<str>) -> Option<
                 let close: u8 = if text.byte(at+2) == '<' { '>' } else { '\'' }
                 let end = at+3
                 while end < text.len() && text.byte(end) != close { end += 1 }
-                if end >= text.len() || end == at+3 { return .Some(text.clone()) }
+                if end >= text.len() || end == at+3 || digit(text.byte(at+3)) || text.byte(at+3) == '-' { return .None }
                 let label = text[at+3..end].clone()
                 names.push(label.clone())
                 groups.push(GroupOpen { start: at, stop: end+1, name: label })

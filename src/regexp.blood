@@ -38,7 +38,7 @@ priv fn regexp_new(mut vm: Vm, args: [Value]) -> Value {
         let calls: Vec<Subcall> = []
         let names: Vec<str> = []
         let .Some(normal) = named_pattern(text, options & 2 != 0, mut names) else {
-            return problem(mut vm, "RegexpError", "numbered backref/call is not allowed. (use name)")
+            return problem(mut vm, "RegexpError", "invalid capture group name or numbered reference with named groups")
         }
         let .Some(body) = lower_subcalls(normal, mut calls) else {
             return problem(mut vm, "RegexpError", "unsupported or too large subexpression call")
@@ -136,6 +136,9 @@ priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predic
     if !predicate { vm.last_match = .Nil }
     if !is_regexp(vm, pattern) || string == .Nil { return if predicate { .False } else { .Nil } }
     if !(string is .String(_) | .Symbol(_)) { return problem(mut vm, "TypeError", "expected a String") }
+    if string is .String(s) && wide_encoding(vm.heap.cells[s].encoding) {
+        return problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding regexp match")
+    }
     let original = method_text(vm, string)
     let input = match_input(mut vm, string, original)
     if vm.signal.kind != .Normal { return .Nil }
@@ -211,6 +214,9 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let text = input.text
     let search = if input.original.is_empty() { input.text } else { input.unicode }
     let literal = args[0] is .String(_)
+    if !literal && wide_encoding(vm.heap.cells[id].encoding) {
+        return problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding regexp match")
+    }
     let needle = ""
     if args[0] is .String(s) {
         let value = vm.heap.cells[s].text.clone()

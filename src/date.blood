@@ -419,8 +419,8 @@ class DateTime < Date
       h += 24 if h < 0
       m += 60 if m < 0
       s += 60 if s < 0
-      raise Error, "invalid date" if h < 0 || h > 24 || m < 0 || m >= 60 || s < 0 || s >= 60
-      raise Error, "invalid date" if h == 24 && (m != 0 || s != 0)
+      raise Date::Error, "invalid date" if h < 0 || h > 24 || m < 0 || m >= 60 || s < 0 || s >= 60
+      raise Date::Error, "invalid date" if h == 24 && (m != 0 || s != 0)
       (h * 3600 + m * 60 + s) * Rational(1, 86400)
     end
 

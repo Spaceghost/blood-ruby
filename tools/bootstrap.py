@@ -52,6 +52,8 @@ def main():
     parser.add_argument("--source", type=Path, default=CACHE / "ruby-4.1.0")
     parser.add_argument("--runtime", action="append", choices=RUNTIMES)
     parser.add_argument("--suite", action="append")
+    parser.add_argument("--require-pass", action="append", choices=RUNTIMES, default=[],
+                        help="Exit nonzero if this runtime misses any selected case. Repeat for multiple runtimes.")
     parser.add_argument("--timeout", type=float, default=3.0)
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -59,6 +61,8 @@ def main():
     if not (args.source / "bootstraptest").is_dir():
         parser.error("a CRuby source tree with bootstraptest/ is required")
     names = args.runtime or list(RUNTIMES)
+    if not set(args.require_pass) <= set(names):
+        parser.error("--require-pass needs a selected runtime")
     executables = {name: binary(name) for name in names}
     programs = list(cases(args.source))
     missing = set(args.suite or []) - {p[0] for p in programs}
@@ -116,6 +120,10 @@ def main():
     if args.output:
         args.output.parent.mkdir(exist_ok=True, parents=True)
         args.output.write_text(json.dumps(results, indent=2) + "\n")
+    expected = sum(row["cases"] for row in results["suites"].values())
+    missed = [key for key in args.require_pass if not expected or totals[key]["pass"] != expected]
+    if missed:
+        raise SystemExit(f"Bootstrap checks failed on {', '.join(missed)}. Use --verbose for individual differences.")
 
 
 if __name__ == "__main__":

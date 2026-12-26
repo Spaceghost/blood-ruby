@@ -77,6 +77,12 @@ priv fn super_method(vm: Vm, recv: Value, owner: u64, name: u64) -> Option<Metho
         }
         if k == owner { past = true }
     }
+    // A module_function is a copy on the module's singleton class, but
+    // keeps its original module as owner. Its super can reach Object's
+    // instance methods even though the owner is outside this chain.
+    if !past && vm.classes[owner].is_module && recv is .Class(k) && vm.classes[k].is_module {
+        return instance_definition(vm, 0, name)
+    }
     .None
 }
 

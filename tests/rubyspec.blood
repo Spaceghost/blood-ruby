@@ -750,3 +750,94 @@ test "grep, symbol order and binary split preserve values" {
         p "vaся\0z".b.split("\0").map { |v| [v.bytes,v.encoding.name] }
         "##, "[1, 4, 9]\n[:bcd, :ghi]\n[1, 20]\n[[\"N42\", \"42\"], [\"S15\", \"15\"]]\n[[[118, 97, 209, 129, 209, 143], \"ASCII-8BIT\"], [[122], \"ASCII-8BIT\"]]\n")?
 }
+
+test "module_function super reaches the Object instance method" {
+    check_ruby(r##"
+        class Object
+          def self.route; :class; end
+          def route; :instance; end
+        end
+        module Exported
+          def route
+            [defined?(super), super]
+          end
+          module_function :route
+        end
+        p Exported.route
+        "##, "[\"super\", :instance]\n")?
+}
+
+test "module_function forwards arguments and blocks through super" {
+    check_ruby(r##"
+        class Object
+          def wrapped(n); yield n; end
+        end
+        module Wrap
+          module_function
+          def wrapped(n, &block); super(n + 3, &block); end
+        end
+        p Wrap.wrapped(2) { |i| i * i }
+        "##, "25\n")?
+}
+
+test "date, time and regexp errors retain their Ruby exception classes" {
+    check_ruby(r##"
+        require "date"
+        begin
+          DateTime.new(2026,1,1,24,1)
+        rescue => e
+          p e.class
+        end
+        begin
+          Time.at(0).getlocal("-01:00".encode("UTF-16LE"))
+        rescue => e
+          p e.class
+        end
+        begin
+          /42/.match("42".encode("UTF-32LE"))
+        rescue => e
+          p e.class
+        end
+        %w[1group -group group-name].each do |label|
+          begin
+            p Regexp.new("(?<#{label}>x)").names
+          rescue => e
+            p e.class
+          end
+        end
+        "##, "Date::Error\nArgumentError\nEncoding::CompatibilityError\nRegexpError\nRegexpError\n[\"group-name\"]\n")?
+}
+
+test "StringIO rejects repeated encoding and conflicting mode options" {
+    check_ruby(r##"
+        require "stringio"
+        ["r:ISO-8859-1","rt", "rb"].each do |mode|
+          begin
+            if mode == "rt"
+              StringIO.new("x", mode, binmode: true)
+            elsif mode == "rb"
+              StringIO.new("x", mode, binmode: true)
+            else
+              StringIO.new("x", mode, encoding: "ISO-8859-1")
+            end
+          rescue => e
+            p e.class
+          end
+        end
+        "##, "ArgumentError\nArgumentError\nArgumentError\n")?
+}
+
+test "scanner literal search offsets, hexadecimal prefixes and stale captures" {
+    check_ruby(r##"
+        require "strscan"
+        s = StringScanner.new("ruby 0x")
+        p [s.scan_until("0"), s.pre_match, s.matched, s.post_match]
+        s.pos = 5
+        p [s.scan_integer(base: 16), s.matched, s.pos]
+        begin
+          s[:old]
+        rescue => e
+          p e.class
+        end
+        "##, "[\"ruby 0\", \"ruby \", \"0\", \"x\"]\n[0, \"0\", 6]\nIndexError\n")?
+}
