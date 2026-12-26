@@ -1,0 +1,120 @@
+namespace blood_ruby
+
+priv const GEM_HELP: str = """
+    Usage: blood-ruby gem COMMAND [arguments]
+      install NAME|FILE.gem ...    install pure Ruby packages and dependencies
+        -v, --version RULE         version or requirements, e.g. '~> 1.2, >= 1.2.3'
+        -i, --install-dir DIR      set the destination for this install
+        -l, --local                only use local archives and installed gems
+        -s, --source URL           use an HTTPS compact index (default rubygems.org)
+        --pre                      allow prerelease versions
+        --ignore-dependencies      only install the requested packages
+      env [home|path]              show package and executable directories
+      list [NAME]                  list installed packages
+      which FEATURE                locate a Ruby library
+      exec PROGRAM [ARGS...]       run a gem executable (also blood-ruby -S)
+    """
+
+priv fn gem_options(home: str, args: Vec<str>) -> InstallOptions fails { GemError } {
+    let options = InstallOptions { home: home.clone() }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "-l" || arg == "--local" { options.local = true }
+        else if arg == "--pre" { options.pre = true }
+        else if arg == "--ignore-dependencies" { options.ignore_deps = true }
+        else if arg == "--no-document" || arg == "-N" { continue }
+        else if arg == "-v" || arg == "--version" || arg == "-i" || arg == "--install-dir" ||
+                arg == "-s" || arg == "--source" {
+            if i >= args.len() { fail gem_error("missing argument after $arg") }
+            let value = args[i].clone()
+            i += 1
+            if arg == "-i" || arg == "--install-dir" { options.home = value }
+            else if arg == "-s" || arg == "--source" {
+                options.source = if value.ends_with("/") { value[..value.len()-1].clone() } else { value }
+            } else {
+                let rules = value.split(",")
+                for rule in rules {
+                    if gem_bound(rule) == rule.len() { fail gem_error("invalid version requirement $rule") }
+                    options.rules.push(rule.trim().clone())
+                }
+            }
+        } else if arg.starts_with("-") { fail gem_error("unknown install option: $arg") }
+        else { options.names.push(arg) }
+    }
+    options
+}
+
+priv fn gem_output(move text: str) -> Output {
+    Output { out: text, err: "", status: 0 }
+}
+
+priv fn gem_cli(args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, GemError } {
+    let home = if paths.gems.is_empty() { "" } else { paths.gems[0].clone() }
+    if args.is_empty() || args[0] == "--help" || args[0] == "help" || args[0] == "-h" {
+        return gem_output("$GEM_HELP\n")
+    }
+    let sub = args[0]
+    let arg = if args.len() > 1 { args[1].clone() } else { "" }
+    if sub == "env" || sub == "environment" {
+        if arg == "home" || arg == "gemdir" { return gem_output("$home\n") }
+        let list = ""
+        for root in paths.gems {
+            if !list.is_empty() { list.push(":") }
+            list.push(root)
+        }
+        if arg == "path" || arg == "gempath" { return gem_output("$list\n") }
+        return gem_output("GEM_HOME=$home\nGEM_PATH=$list\nBIN=$home/bin\n")
+    }
+    if sub == "list" {
+        let text = ""
+        for root in paths.gems {
+            let dirs = gem_directories(root)
+            for dir in dirs {
+                let (name, v) = split_gem_dir(dir)
+                if v.is_empty() || (!arg.is_empty() && !name.contains(arg)) { continue }
+                text.push("$name ($v)\n")
+            }
+        }
+        return gem_output(text)
+    }
+    if sub == "which" {
+        if arg.is_empty() { fail gem_error("specify a library") }
+        let entry = if arg.ends_with(".rb") { arg.clone() } else { "$arg.rb" }
+        for dir in paths.dirs {
+            if candidate(std.path.join(dir, entry)) is .Some(file) { return gem_output("$file\n") }
+        }
+        if gem_feature(paths.gems, entry) is .Some(file) { return gem_output("$file\n") }
+        fail gem_error("cannot find library $arg")
+    }
+    if sub == "install" {
+        let options = gem_options(home, args.slice(1, args.len()))?
+        return gem_output(gem_install(options)?)
+    }
+    if sub == "exec" {
+        let .Some(file) = gem_executable(paths.gems, arg) else { fail gem_error("cannot find gem executable '$arg'") }
+        let argv: Vec<str> = ["--", file]
+        for i in 2..args.len() { argv.push(args[i].clone()) }
+        return drive(argv, paths)
+    }
+    fail gem_error("unknown gem command '$sub'. See blood-ruby gem help")
+}
+
+priv fn native_drive(args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let at: u64 = if !args.is_empty() && args[0] == "-S" { 1 } else { 0 }
+    if at < args.len() && args[at] == "gem" {
+        return gem_cli(args.slice(at+1, args.len()), paths) catch {
+            GemError { msg } => cli_error(msg),
+            std.sys.IoError { kind, path } => cli_error("$path: ${kind.message()}"),
+        }
+    }
+    drive(args, paths)
+}
+
+test "gem install options allow version constraints and explicit offline operation" {
+    let opts = gem_options("home", ["--local", "paint", "-v", "~>1.2, >= 1.2.4", "-i", "custom", "--no-document"])?
+    assert opts.local && opts.home == "custom"
+    assert opts.names == ["paint"] && opts.rules == ["~>1.2", ">= 1.2.4"]
+    assert (try gem_options("", ["paint", "-v"])).is_err()
+}

@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Exercise a real .gem from both runtimes and check dependency resolution
+# against local packages. The installer runs with no host ruby on PATH.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exe=${BLOOD_RUBY:-"$PWD/bin/blood-ruby"}
+cache=${BLOOD_RUBY_CACHE:-"$HOME/.cache/blood-ruby/runtimes"}
+if [[ -x "$cache/ruby/bin/ruby" ]]; then export PATH="$cache/ruby/bin:$PATH"; fi
+tmp=$(mktemp -d)
+trap 'rm -r "$tmp"' EXIT
+export GEM_HOME="$tmp/home" GEM_PATH="$tmp/home"
+version=$(sed -n 's/^  VERSION = "\(.*\)"$/\1/p' gem/lib/bloodshot/version.rb)
+./tools/build-gem.sh
+pkg="$PWD/pkg/bloodshot-$version.gem"
+(
+    cd "$tmp"
+    ruby -rfileutils -rrubygems/package <<'RUBY'
+def package(name, version, dir: "lib", file: name, native: false, &block)
+  path = "#{dir}/#{file}.rb"
+  FileUtils.mkdir_p(File.dirname(path))
+  File.write(path, "module Offline; VERSION = '#{version}'; end\n")
+  Gem::Package.build Gem::Specification.new { |s|
+    s.name = name
+    s.version = version
+    s.required_ruby_version = ">= 3.0"
+    s.summary = "Local blood-ruby integration test"
+    s.authors = ["Test"]
+    s.homepage = "https://example.org/"
+    s.license = "MIT"
+    s.require_paths = [dir]
+    s.files = [path]
+    if native
+      File.write("extconf.rb", 'File.write("extconf-ran", "bad")')
+      s.extensions = ["extconf.rb"]
+      s.files << "extconf.rb"
+    end
+    block&.call(s, path)
+  }
+end
+%w[1.2.1 1.2.11 1.3.0].each { |v| package("support-library", v, dir: "src", file: "api/alias") }
+package("with-dep", "1.0") do |s, path|
+  File.write(path, "require 'api/alias'\nputs Offline::VERSION\n")
+  s.add_runtime_dependency "support-library", "~> 1.2.0", ">= 1.2.1"
+  s.add_development_dependency "absent", "~> 9.1"
+end
+package("compiled", "1.0", native: true)
+package("missing-dep", "1.0") { |s| s.add_runtime_dependency "absent", "~> 1.0" }
+RUBY
+) > "$tmp/build.log"
+offline() { PATH="$tmp" "$exe" "$@"; }
+reject() {
+    if offline gem install --local "$1" >"$tmp/errors" 2>&1; then
+        echo "unexpectedly installed $1" >&2
+        exit 1
+    fi
+    grep -Fq "$2" "$tmp/errors" || { cat "$tmp/errors" >&2; exit 1; }
+}
+offline gem install --local "$pkg"
+offline -S gem install --local "$pkg" | grep -q "Already installed"
+offline gem list bloodshot | grep -Fx "bloodshot ($version)"
+offline gem which bloodshot | grep -Fq "/bloodshot-$version/lib/bloodshot.rb"
+offline -S bloodshot-rb --demo > "$tmp/native"
+offline gem exec bloodshot-rb --demo > "$tmp/exec"
+ruby gem/examples/contact.rb > "$tmp/reference"
+cmp "$tmp/reference" "$tmp/native"
+cmp "$tmp/reference" "$tmp/exec"
+offline gem install --local "$tmp/with-dep-1.0.gem"
+[[ $(offline -rwith-dep -e '') == 1.2.11 ]]
+[[ $(ruby -rwith-dep -e '') == 1.2.11 ]]
+reject "$tmp/compiled-1.0.gem" 'native extension'
+reject "$tmp/missing-dep-1.0.gem" 'no matching local gem'
+[[ ! -d "$GEM_HOME/gems/missing-dep-1.0" && ! -d "$GEM_HOME/gems/compiled-1.0" ]]
+head -c 133 "$pkg" > "$tmp/bad.gem"
+reject "$tmp/bad.gem" 'tar'
+mkdir -p "$tmp/collision/bin"
+echo keep > "$tmp/collision/bin/bloodshot-rb"
+GEM_HOME="$tmp/collision" reject "$pkg" 'refusing to overwrite'
+[[ $(cat "$tmp/collision/bin/bloodshot-rb") == keep ]]
+if [[ ${1:-} == --online ]]; then
+    export GEM_HOME="$tmp/online" GEM_PATH="$tmp/online"
+    "$exe" gem install bloodshot -v "$version"
+    "$exe" -S bloodshot-rb --demo > "$tmp/remote"
+    cmp "$tmp/reference" "$tmp/remote"
+fi
+echo "RubyGems archive, dependency, executable, interoperability and rejection checks passed."

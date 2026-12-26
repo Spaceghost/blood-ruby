@@ -24,7 +24,9 @@ make check test
 `make wasm` also needs `wasm-ld`. It builds a WASI command that reads
 source on stdin. The browser runs it in a disposable Web Worker with a
 three-second timeout. The only host calls are read, write and exit.
-The Linux preview binary targets x86-64-v3 with glibc 2.34 or newer.
+For a Linux x86-64-v3 build targeting glibc 2.31 or newer, run
+`BLOOD_CC="$PWD/tools/portable-cc" make build` with Clang and Zig on PATH.
+This uses Blood's LLVM compiler and links against Zig's older glibc sysroot.
 
 ## Libraries
 
@@ -34,10 +36,35 @@ bin/blood-ruby -I lib -r json -e 'p JSON.parse(File.read("results/single.json"))
 
 The native CLI searches directories from `-I` and `RUBYLIB`. Use
 `require_relative` for a sibling file, `require` to load a feature once
-and `load` to run a file again. Set `GEM_HOME` or `GEM_PATH` to search
-installed pure Ruby gems whose names match their entry files, using the
-usual `gems/NAME-VERSION/lib` layout. This simple loader skips gemspecs
-and dependency resolution.
+and `load` to run a file again. The native package manager installs pure Ruby
+gems without a host Ruby. Try a separate gem home first.
+
+```sh
+export GEM_HOME="$PWD/.gems"
+export PATH="$PWD/bin:$GEM_HOME/bin:$PATH"
+blood-ruby gem install bloodshot
+blood-ruby -S bloodshot-rb --version
+blood-ruby -rbloodshot -e 'puts Bloodshot::VERSION'
+blood-ruby gem list
+blood-ruby gem which bloodshot
+blood-ruby gem exec bloodshot-rb --demo > contact.blood.txt
+```
+
+With no `GEM_HOME`, packages go under `$XDG_DATA_HOME/blood-ruby/gems` or
+`~/.local/share/blood-ruby/gems`. `gem env` prints the actual paths.
+`GEM_PATH` adds search roots, including existing CRuby homes. The installer
+writes a minimal gemspec for CRuby. It reads archive metadata as data,
+checks available SHA-256 hashes, rejects links and unsafe paths, and stages
+each package before publishing it. Install only code you trust.
+
+Use `gem install --local ./name-1.0.gem` to resolve runtime dependencies from
+sibling archives. Online installs use curl for HTTPS and the RubyGems compact
+index. `-v '~> 1.2'`, `--pre`, `--source`, `--install-dir`, and
+`--ignore-dependencies` are available. The resolver picks the latest compatible
+release at each step and reports conflicts. It lacks Bundler's backtracking,
+lockfile activation and native extension build system. Installation alone
+doesn't guarantee a library runs. Run `tools/test-packages.sh --online` to
+test offline installs and the live Bloodshot release with both interpreters.
 
 `File.read` and `File.write` operate on UTF-8 text. `require "json"` provides
 single-argument `JSON.parse` and `JSON.generate` backed by Blood's JSON

@@ -23,7 +23,8 @@ priv fn append_paths(mut dirs: Vec<str>, text: str) {
 priv fn environment_paths() -> SearchPaths needs { std.sys.Env } {
     let paths = SearchPaths {}
     if std.sys.Env.var("RUBYLIB") is .Some(dirs) { append_paths(mut paths.dirs, dirs) }
-    if std.sys.Env.var("GEM_HOME") is .Some(dirs) { append_paths(mut paths.gems, dirs) }
+    let home = gem_home()
+    if !home.is_empty() { paths.gems.push(home) }
     if std.sys.Env.var("GEM_PATH") is .Some(dirs) { append_paths(mut paths.gems, dirs) }
     paths
 }
@@ -60,49 +61,6 @@ priv fn source_directory(vm: Vm) -> str needs { std.sys.Fs } {
 priv fn candidate(path: str) -> Option<str> needs { std.sys.Fs } {
     if !(std.sys.Fs.exists(path) ?? false) { return .None }
     .Some(std.path.resolve(path) ?? std.path.normalize(path))
-}
-
-// Look inside explicitly supplied RubyGems homes. This handles pure-Ruby
-// packages with the normal lib/ layout, without executing gemspecs.
-priv fn gem_feature(homes: Vec<str>, name: str) -> Option<str> needs { std.sys.Fs } {
-    let stop = name.find("/") ?? name.len()
-    let gem = name[..stop]
-    if gem.is_empty() || gem == "." || gem == ".." { return .None }
-    let stem = if gem.ends_with(".rb") { gem[..gem.len()-3].clone() } else { gem.clone() }
-    let prefix = "$stem-"
-    for root in homes {
-        let dir = std.path.join(root, "gems")
-        let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { continue } }
-        let chosen = ""
-        let version = ""
-        for entry in entries {
-            if !entry.name.starts_with(prefix) { continue }
-            let v = entry.name[prefix.len()..]
-            if v.is_empty() || !digit(v.byte(0)) { continue }
-            if !chosen.is_empty() && !newer_version(v, version) { continue }
-            let path = std.path.join(std.path.join(dir, entry.name), "lib")
-            if candidate(std.path.join(path, name)) is .Some(file) {
-                chosen = file
-                version = v.clone()
-            }
-        }
-        if !chosen.is_empty() { return .Some(chosen) }
-    }
-    .None
-}
-
-priv fn newer_version(a: str, b: str) -> bool {
-    let left = a.split(".")
-    let right = b.split(".")
-    for i in 0..std.num.min(left.len(), right.len()) {
-        if left[i] == right[i] { continue }
-        let l: Option<u64> = try std.num.parse_u64(left[i])
-        let r: Option<u64> = try std.num.parse_u64(right[i])
-        if l is .Some(x) && r is .Some(y) {
-            if x != y { return x > y }
-        } else { return left[i] > right[i] }
-    }
-    left.len() > right.len()
 }
 
 priv fn find_feature(vm: Vm, feature: str, relative: bool, reload: bool) -> Option<str> needs { std.sys.Fs } {

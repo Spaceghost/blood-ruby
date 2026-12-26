@@ -1,0 +1,193 @@
+namespace blood_ruby
+
+priv fn gem_version_installed(home: str, name: str, rules: Vec<str>, pre: bool) -> Option<str> needs { std.sys.Fs } {
+    let dirs = gem_directories(home)
+    let best = ""
+    let prefix = "$name-"
+    for entry in dirs {
+        if !entry.starts_with(prefix) { continue }
+        let v = entry[prefix.len()..]
+        if v.is_empty() || !digit(v.byte(0)) || !gem_meets(v, rules, pre) { continue }
+        if best.is_empty() || newer_version(v, best) { best = v.clone() }
+    }
+    if best.is_empty() { .None } else { .Some(best) }
+}
+
+priv fn gem_script_path(spec: GemInfo, cmd: str) -> str {
+    if spec.bindir == "." { cmd.clone() } else { "${spec.bindir}/$cmd" }
+}
+
+priv fn gem_preflight(home: str, pkg: GemPackage) needs { std.sys.Fs } fails { GemError, std.sys.IoError } {
+    let spec = pkg.info
+    let label = "${spec.name}-${spec.version}"
+    if !spec.extensions.is_empty() {
+        fail gem_error("$label requires a native extension (${spec.extensions[0]}). This installer accepts pure Ruby packages.")
+    }
+    for file in pkg.files {
+        if file.path == GEM_MANIFEST || file.path.starts_with("$GEM_MANIFEST/") {
+            fail gem_error("reserved file name $GEM_MANIFEST")
+        }
+    }
+    for cmd in spec.commands {
+        let path = gem_script_path(spec, cmd)
+        let found = for file in pkg.files {
+            if file.path == path { break true }
+        } else { false }
+        if !found { fail gem_error("missing gem executable $path") }
+        let stub = std.path.join(std.path.join(home, "bin"), cmd)
+        if (try std.sys.Fs.lstat(stub)).is_ok() {
+            let old = std.sys.Fs.read_regular_bounded_nofollow(stub, 65536)?
+            let text = old.to_str() ?? ""
+            if !text.starts_with("#!/usr/bin/env blood-ruby\n# blood-ruby gem: ${spec.name}\n") {
+                fail gem_error("refusing to overwrite $stub")
+            }
+        }
+    }
+}
+
+// These values are restricted to gem tokens, checked relative paths and
+// parsed requirement operators. No Ruby code from the input is interpolated.
+priv fn gem_literals(items: Vec<str>) -> str {
+    let text = "["
+    for i in 0..items.len() {
+        if i > 0 { text.push(", ") }
+        text.push("'${items[i]}'")
+    }
+    text.push("]")
+    text
+}
+
+priv fn gem_specification(info: GemInfo) -> str {
+    let spec = "# Installed by blood-ruby\nGem::Specification.new do |s|\n"
+    spec.push("  s.name = '${info.name}'\n  s.version = '${info.version}'\n")
+    spec.push("  s.require_paths = ${gem_literals(info.paths)}\n  s.bindir = '${info.bindir}'\n")
+    spec.push("  s.executables = ${gem_literals(info.commands)}\n")
+    for dep in info.deps {
+        spec.push("  s.add_runtime_dependency '${dep.name}', ${gem_literals(dep.rules)}\n")
+    }
+    spec.push("end\n")
+    spec
+}
+
+priv fn gem_launcher(home: str, info: GemInfo, cmd: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let label = "${info.name}-${info.version}"
+    let text = "#!/usr/bin/env blood-ruby\n# blood-ruby gem: ${info.name}\n"
+    for path in info.paths {
+        text.push("$$LOAD_PATH.unshift File.expand_path('../gems/$label/$path', __dir__)\n")
+    }
+    text.push("load File.expand_path('../gems/$label/${gem_script_path(info, cmd)}', __dir__)\n")
+    let file = std.sys.AtomicFile.create(std.path.join(std.path.join(home, "bin"), cmd), 493)?
+    file.write_all(text) catch {
+        std.sys.IoError { kind, path } => {
+            file.abort()
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    file.commit()?
+}
+
+priv fn gem_publish(home: str, pkg: GemPackage) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, GemError } {
+    let label = "${pkg.info.name}-${pkg.info.version}"
+    let lib = std.path.join(home, "gems")
+    let dst = std.path.join(lib, label)
+    let specs = std.path.join(home, "specifications")
+    let spec = std.path.join(specs, "$label.gemspec")
+    let exists = std.sys.Fs.exists(dst)?
+    if exists {
+        let .Some(previous) = installed_gem(dst) else { return false }
+        if std.json.encode(previous) != std.json.encode(pkg.info) {
+            fail gem_error("$label is already installed with different metadata")
+        }
+    }
+    gem_preflight(home, pkg)?
+    if std.sys.Fs.exists(spec)? {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(spec, 8388608)?
+        if !(data.to_str() ?? "").starts_with("# Installed by blood-ruby\n") { fail gem_error("refusing to overwrite $spec") }
+    }
+    std.sys.Fs.make_dir_all(lib)?
+    std.sys.Fs.make_dir_all(specs)?
+    if !pkg.info.commands.is_empty() { std.sys.Fs.make_dir_all(std.path.join(home, "bin"))? }
+    if !exists {
+        let stage = gem_temp(lib)?
+        defer discard_temp(stage)
+        for entry in pkg.files {
+            let file = std.path.join(stage, entry.path)
+            if (try std.path.parent(file)) is .Ok(dir) { std.sys.Fs.make_dir_all(dir)? }
+            std.sys.Fs.write(file, entry.data)?
+        }
+        std.sys.write_text(std.path.join(stage, GEM_MANIFEST), std.json.encode(pkg.info))?
+        std.sys.Fs.rename(stage, dst)?
+    }
+    std.sys.Fs.write_atomic(spec, gem_specification(pkg.info))?
+    for cmd in pkg.info.commands { gem_launcher(home, pkg.info, cmd)? }
+    !exists
+}
+
+// Check the complete dependency graph before publishing. The selected map
+// includes in-progress nodes, so dependency cycles cannot cause recursion.
+priv struct InstallPlan {
+    selected: Map<str, str> = Map.new()
+    packages: Vec<GemPackage> = []
+    size: u64 = 0
+}
+
+priv fn plan_gem(mut plan: InstallPlan, o: InstallOptions, request: str, rules: Vec<str>, dir: str, depth: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GemError, std.sys.IoError } {
+    if depth > 64 || plan.selected.len() >= 256 { fail gem_error("gem dependency graph too large") }
+    let local_file = depth == 0 && request.ends_with(".gem")
+    if !local_file {
+        if !gem_token(request) { fail gem_error("invalid gem name: $request") }
+        if plan.selected.lookup(request) is .Some(v) {
+            if !gem_meets(v, rules, o.pre) { fail gem_error("conflicting requirements for $request ($v)") }
+            return
+        }
+        if depth > 0 && gem_version_installed(o.home, request, rules, o.pre) is .Some(installed) {
+            plan.selected.insert(request.clone(), installed)
+            return
+        }
+    }
+    let pkg = if local_file { gem_local(request)? } else if o.local {
+        let .Some(path) = local_gem_path(dir, request, rules, o.pre) else {
+            fail gem_error("no matching local gem for $request in $dir")
+        }
+        gem_local(path)?
+    } else { gem_remote(o, request, rules)? }
+    let name = pkg.info.name.clone()
+    let v = pkg.info.version.clone()
+    if (!local_file && request != name) || !gem_meets(v, rules, o.pre || local_file) {
+        fail gem_error("$name-$v does not satisfy $request")
+    }
+    if plan.selected.lookup(name) is .Some(old) {
+        if old != v { fail gem_error("multiple versions requested for $name") }
+        return
+    }
+    for file in pkg.files { plan.size += file.data.len() }
+    if plan.size > MAX_GEM_CONTENT { fail gem_error("unpacked dependency tree too large") }
+    gem_preflight(o.home, pkg)?
+    plan.selected.insert(name, v)
+    if !o.ignore_deps {
+        for dep in pkg.info.deps {
+            plan_gem(mut plan, o, dep.name, dep.rules, dir, depth + 1)?
+        }
+    }
+    plan.packages.push(pkg)
+}
+
+priv fn gem_install(o: InstallOptions) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, GemError } {
+    if o.home.is_empty() { fail gem_error("set GEM_HOME or specify --install-dir") }
+    if o.names.is_empty() { fail gem_error("specify a gem name or .gem file") }
+    if !o.local && !o.source.starts_with("https://") { fail gem_error("the gem source must use HTTPS") }
+    std.sys.Fs.make_dir_all(o.home)?
+    let plan = InstallPlan {}
+    for item in o.names {
+        let dir = std.path.parent(item) ?? "."
+        if dir.is_empty() { dir = "." }
+        plan_gem(mut plan, o, item, o.rules, dir, 0)?
+    }
+    let output = ""
+    for pkg in plan.packages {
+        let label = "${pkg.info.name}-${pkg.info.version}"
+        if gem_publish(o.home, pkg)? { output.push("Successfully installed $label\n") }
+        else { output.push("Already installed $label\n") }
+    }
+    output
+}

@@ -1,0 +1,129 @@
+namespace blood_ruby
+
+priv const DEFAULT_GEM_SOURCE: str = "https://rubygems.org"
+priv const RUBY_TARGET: str = "3.4.0"
+
+priv struct GemChoice {
+    version: str = ""
+    checksum: str = ""
+}
+
+priv struct InstallOptions {
+    home: str
+    source: str = DEFAULT_GEM_SOURCE
+    local: bool = false
+    pre: bool = false
+    ignore_deps: bool = false
+    rules: Vec<str> = []
+    names: Vec<str> = []
+}
+
+priv fn gem_index_choice(index: str, rules: Vec<str>, pre: bool) -> GemChoice fails { GemError } {
+    let lines = index.split("\n")
+    let chosen = GemChoice {}
+    for line in lines {
+        let space = line.find(" ") ?? 0
+        if space == 0 { continue }
+        let v = line[..space]
+        // The compact index appends the native platform with a hyphen.
+        if !gem_token(v) || !digit(v.byte(0)) || v.contains("-") || !gem_meets(v, rules, pre) { continue }
+        if !chosen.version.is_empty() && !newer_version(v, chosen.version) { continue }
+        let sep = line.find("|") ?? line.len()
+        if sep == line.len() { continue }
+        let fields = line[sep+1..].clone().split(",")
+        let checksum = ""
+        let compatible = true
+        for field in fields {
+            if field.starts_with("checksum:") { checksum = field[9..].trim().clone() }
+            if field.starts_with("ruby:") {
+                let required = field[5..].clone().split("&")
+                if !gem_meets(RUBY_TARGET, required, false) { compatible = false }
+            }
+        }
+        if compatible { chosen = GemChoice { version: v.clone(), checksum } }
+    }
+    if chosen.version.is_empty() { fail gem_error("no compatible pure Ruby release matches the requested version") }
+    if chosen.checksum.is_empty() { fail gem_error("missing package checksum in compact index") }
+    chosen
+}
+
+priv fn gem_temp(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("blood-ruby-gem")
+    let path = std.path.join(base, ".blood-ruby-gem-$pid-$nonce")
+    std.sys.Fs.create_dir_mode(path, 448)?
+    path
+}
+
+priv fn discard_temp(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    // A successful rename has already removed the staging directory.
+    std.sys.Fs.remove_tree(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound { std.sys.Stdio.eprintln("blood-ruby: cannot remove $path: ${kind.message()}") }
+        }
+    }
+}
+
+// curl handles TLS and redirects. Only a verified package is handed to the
+// archive decoder. Arguments never go through a shell or a local curl config.
+priv fn gem_download(base: str, url: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, GemError } {
+    let dir = gem_temp(base)?
+    defer discard_temp(dir)
+    let file = std.path.join(dir, "download")
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                "--connect-timeout", "10", "--max-time", "90", "--max-filesize", "$MAX_GEM_DOWNLOAD",
+                "--output", file.clone(), "--", url.clone()]
+    cmd.stderr = .Inherit
+    let result = std.sys.Process.run_status(cmd)?
+    if !(result.status is .Code { code: 0 }) { fail gem_error("download failed: $url") }
+    std.sys.Fs.read_regular_bounded_nofollow(file, MAX_GEM_DOWNLOAD)?.into_vec()
+}
+
+priv fn gem_remote(o: InstallOptions, name: str, rules: Vec<str>) -> GemPackage needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, GemError } {
+    let data = gem_download(o.home, "${o.source}/info/$name")?
+    let index = data.into_str() catch { std.Malformed { .. } => fail gem_error("invalid compact index for $name") }
+    let choice = gem_index_choice(index, rules, o.pre) catch { GemError { msg } => fail gem_error("$name: $msg") }
+    let label = "$name-${choice.version}"
+    let bytes = gem_download(o.home, "${o.source}/gems/$label.gem")?
+    let hash = std.crypto.sha256(bytes)
+    if std.enc.hex_32(hash) != choice.checksum && std.enc.base64_str(hash, .Standard) != choice.checksum {
+        fail gem_error("checksum mismatch for $label")
+    }
+    let pkg = open_gem(bytes)?
+    if pkg.info.name != name || pkg.info.version != choice.version { fail gem_error("package identity mismatch for $label") }
+    pkg
+}
+
+priv fn gem_local(file: str) -> GemPackage needs { std.sys.Fs } fails { std.sys.IoError, GemError } {
+    let bytes = std.sys.Fs.read_regular_bounded(file, MAX_GEM_DOWNLOAD)?
+    open_gem(bytes)?
+}
+
+priv fn local_gem_path(dir: str, name: str, rules: Vec<str>, pre: bool) -> Option<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { return .None } }
+    let prefix = "$name-"
+    let best = ""
+    for e in entries {
+        if !e.name.starts_with(prefix) || !e.name.ends_with(".gem") || e.name.len() <= prefix.len()+4 { continue }
+        let v = e.name[prefix.len()..e.name.len()-4]
+        if !gem_token(v) || !digit(v.byte(0)) || !gem_meets(v, rules, pre) { continue }
+        if best.is_empty() || newer_version(v, best) { best = v.clone() }
+    }
+    if best.is_empty() { return .None }
+    .Some(std.path.join(dir, "$prefix$best.gem"))
+}
+
+test "gem index filters incompatible Ruby, prereleases and native platforms" {
+    let index = """
+        ---
+        0.9.3 |checksum:old
+        1.0.1 dep:~> 1.0|checksum:ok,ruby:>= 3.0&< 4
+        1.0.2 |checksum:wrong,ruby:>= 4.0
+        1.1.0.pre |checksum:pre
+        1.2.0-x86_64-linux |checksum:wrong
+        """
+    assert gem_index_choice(index, [], false)?.checksum == "ok"
+    assert gem_index_choice(index, ["~> 0.9"], false)?.version == "0.9.3"
+    assert gem_index_choice(index, [], true)?.checksum == "pre"
+    assert (try gem_index_choice("1.0 |ruby:>= 3", [], false)).is_err()
+}

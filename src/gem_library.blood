@@ -1,0 +1,124 @@
+namespace blood_ruby
+
+// A manifest lives inside the new gem's directory so the metadata and files
+// become visible in the same rename. Never eval a gemspec while looking up a file.
+priv const GEM_MANIFEST: str = ".blood-ruby.json"
+
+priv fn gem_home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("GEM_HOME") is .Some(home) && !home.is_empty() { return home }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(data) && data.starts_with("/") {
+        return std.path.join(data, "blood-ruby/gems")
+    }
+    if std.sys.Env.var("HOME") is .Some(root) && !root.is_empty() {
+        return std.path.join(root, ".local/share/blood-ruby/gems")
+    }
+    ""
+}
+
+priv fn installed_gem(path: str) -> Option<GemInfo> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(path, GEM_MANIFEST), 8388608) catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    let info = std.json.decode_bytes<GemInfo>(data) catch { std.json.Bad { .. } => { return .None } }
+    if !gem_token(info.name) || !gem_token(info.version) || !metadata_path(info.bindir) { return .None }
+    for dir in info.paths {
+        if !metadata_path(dir) { return .None }
+    }
+    .Some(info)
+}
+
+priv fn gem_directories(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(std.path.join(home, "gems")) catch { std.sys.IoError { .. } => { return [] } }
+    let dirs: Vec<str> = []
+    for item in entries {
+        if gem_token(item.name) && item.name.contains("-") { dirs.push(item.name.clone()) }
+    }
+    dirs.sort()
+    dirs
+}
+
+priv fn split_gem_dir(dir: str) -> (str, str) {
+    for i in 0..dir.len() {
+        if dir.byte(i) == '-' && i+1 < dir.len() && digit(dir.byte(i+1)) { return (dir[..i].clone(), dir[i+1..].clone()) }
+    }
+    (dir.clone(), "")
+}
+
+priv fn gem_command_in(home: str, executable: str) -> Option<str> needs { std.sys.Fs } {
+    if !gem_token(executable) { return .None }
+    let dirs = gem_directories(home)
+    let found = ""
+    let best = ""
+    for dir in dirs {
+        let root = std.path.join(std.path.join(home, "gems"), dir)
+        let (_, v) = split_gem_dir(dir)
+        if v.is_empty() || (!found.is_empty() && !newer_version(v, best)) { continue }
+        // Also support the two usual layouts in homes installed by CRuby.
+        let bindirs: Vec<str> = if installed_gem(root) is .Some(info) {
+            if !info.commands.contains(executable) { continue }
+            [info.bindir.clone()]
+        } else { ["exe", "bin"] }
+        for path in bindirs {
+            if candidate(std.path.join(std.path.join(root, path), executable)) is .Some(file) {
+                found = file
+                best = v.clone()
+                break
+            }
+        }
+    }
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+priv fn gem_executable(homes: Vec<str>, executable: str) -> Option<str> needs { std.sys.Fs } {
+    for home in homes {
+        if gem_command_in(home, executable) is .Some(file) { return .Some(file) }
+    }
+    .None
+}
+
+// Gems can expose multiple entry points unrelated to the package name, e.g.
+// tty-color provides tty/color.rb. Search the matching stem first, then aliases.
+priv fn gem_feature(homes: Vec<str>, name: str) -> Option<str> needs { std.sys.Fs } {
+    if !gem_path(name) { return .None }
+    let end = name.find("/") ?? name.len()
+    let head = name[..end]
+    let stem = if head.ends_with(".rb") { head[..head.len()-3].clone() } else { head.clone() }
+    for home in homes {
+        let dirs = gem_directories(home)
+        for pass in 0..2 {
+            let chosen = ""
+            let version = ""
+            for dir in dirs {
+                let (gem, v) = split_gem_dir(dir)
+                if v.is_empty() || ((gem == stem) != (pass == 0)) { continue }
+                if !chosen.is_empty() && !newer_version(v, version) { continue }
+                let root = std.path.join(std.path.join(home, "gems"), dir)
+                let paths: Vec<str> = if installed_gem(root) is .Some(info) { info.paths.clone() } else { ["lib"] }
+                for path in paths {
+                    if candidate(std.path.join(std.path.join(root, path), name)) is .Some(file) {
+                        chosen = file
+                        version = v.clone()
+                        break
+                    }
+                }
+            }
+            if !chosen.is_empty() { return .Some(chosen) }
+        }
+    }
+    .None
+}
+
+test "gem feature names can differ from their package and declare custom require paths" {
+    provide { std.sys.MemFs } {
+        let dir = "h/gems/tty-paint-0.1"
+        std.sys.Fs.make_dir_all("$dir/src/tty")?
+        std.sys.Fs.make_dir_all("$dir/commands")?
+        let spec = GemInfo { name: "tty-paint", version: "0.1", paths: ["src"], bindir: "commands", commands: ["show"] }
+        std.sys.write_text("$dir/$GEM_MANIFEST", std.json.encode(spec))?
+        std.sys.write_text("$dir/src/tty/paint.rb", "puts 42")?
+        std.sys.write_text("$dir/commands/show", "require 'tty/paint'")?
+        assert gem_feature(["h"], "tty/paint.rb").is_some()
+        assert gem_feature(["h"], "../commands/show").is_none()
+        assert gem_executable(["h"], "show").is_some()
+    }
+}

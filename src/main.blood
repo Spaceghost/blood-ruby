@@ -6,6 +6,8 @@ priv const USAGE: str = """
       -e CODE       evaluate Ruby code (repeatable)
       -I DIR        prepend DIR to the library search path
       -r LIBRARY    require a library before running the program
+      -S PROGRAM    run an installed gem executable
+      gem COMMAND   install and manage gems (see gem help)
       -c            check syntax without running
       --dump        disassemble the Ruby bytecode
       -v, --version print version
@@ -61,6 +63,16 @@ priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.S
         if arg == "--" { i += 1; break }
         if arg == "-v" || arg == "--version" { return Output { out: "$VERSION\n", err: "", status: 0 } }
         if arg == "-h" || arg == "--help" { return Output { out: "$USAGE\n", err: "", status: 0 } }
+        if arg == "-S" && !inline_code {
+            if i + 1 == args.len() { return cli_error("missing program after -S") }
+            let name = args[i+1]
+            let .Some(program) = gem_executable(defaults.gems, name) else {
+                return cli_error("cannot find gem executable '$name'")
+            }
+            file = program
+            i += 2
+            break
+        }
         if arg == "-c" { check = true }
         else if arg == "--dump" { dump = true }
         else if arg.starts_with("-I") || arg.starts_with("-r") {
@@ -93,7 +105,7 @@ priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.S
         i += 1
     }
     if !inline_code {
-        if i < args.len() { file = args[i].clone(); i += 1 }
+        if file == "-" && i < args.len() { file = args[i].clone(); i += 1 }
         source = try {
             if file == "-" {
                 let data = std.bytes.Bytes.new()
@@ -113,11 +125,11 @@ priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.S
     run_source(source, file, argv, check, dump, paths)
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     if std.os.target() is .Wasm {
         return playground()
     } else {
-        let result = drive(std.os.args(), environment_paths())
+        let result = native_drive(std.os.args(), environment_paths())
         return write_result(result)
     }
 }

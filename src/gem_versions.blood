@@ -1,0 +1,109 @@
+namespace blood_ruby
+
+// RubyGems allows arbitrarily long numeric segments and compares a letter
+// segment below a number. A missing segment compares like zero.
+priv fn gem_segments(version: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < version.len() {
+        let c = version.byte(i)
+        if !ident(c) {
+            if c == '-' { parts.push("pre") }
+            i += 1
+            continue
+        }
+        let at = i
+        i += 1
+        while i < version.len() && ident(version.byte(i)) && digit(version.byte(i)) == digit(c) { i += 1 }
+        if digit(c) {
+            while at + 1 < i && version.byte(at) == '0' { at += 1 }
+        }
+        parts.push(version[at..i].clone())
+    }
+    parts
+}
+
+priv fn gem_number(x: str) -> bool { !x.is_empty() && digit(x.byte(0)) }
+
+priv fn gem_compare(a: str, b: str) -> i32 {
+    if a == b { return 0 }
+    let left = gem_segments(a)
+    let right = gem_segments(b)
+    for i in 0..std.num.max(left.len(), right.len()) {
+        let x = if i < left.len() { left[i].clone() } else { "0" }
+        let y = if i < right.len() { right[i].clone() } else { "0" }
+        if x == y { continue }
+        if gem_number(x) != gem_number(y) { return if gem_number(x) { 1 } else { -1 } }
+        if gem_number(x) && x.len() != y.len() { return if x.len() > y.len() { 1 } else { -1 } }
+        return if x > y { 1 } else { -1 }
+    }
+    0
+}
+
+priv fn newer_version(a: str, b: str) -> bool { gem_compare(a, b) > 0 }
+
+priv fn prerelease(version: str) -> bool {
+    for i in 0..version.len() {
+        let ch = version.byte(i)
+        if !digit(ch) && ch != '.' { return true }
+    }
+    false
+}
+
+priv fn gem_bound(rule: str) -> u64 {
+    for i in 0..rule.len() {
+        if digit(rule.byte(i)) { return i }
+    }
+    rule.len()
+}
+
+priv fn gem_satisfies(version: str, rule: str) -> bool {
+    let at = gem_bound(rule)
+    if at == rule.len() { return false }
+    let op = rule[..at].trim()
+    let bound = rule[at..].trim()
+    if !gem_token(bound) { return false }
+    let cmp = gem_compare(version, bound)
+    match op {
+        "=" | "==" | "" => cmp == 0,
+        "!=" => cmp != 0,
+        ">=" => cmp >= 0,
+        "<=" => cmp <= 0,
+        ">" => cmp > 0,
+        "<" => cmp < 0,
+        "~>" => {
+            if cmp < 0 { return false }
+            let x = gem_segments(version)
+            let y = gem_segments(bound)
+            let count: u64 = 0
+            while count < y.len() && gem_number(y[count]) { count += 1 }
+            let prefix: u64 = if count < 2 { 1 } else { count-1 }
+            for i in 0..prefix {
+                let part = if i < x.len() { x[i].clone() } else { "0" }
+                if i >= y.len() || part != y[i] { return false }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn gem_meets(version: str, rules: Vec<str>, allow_pre: bool) -> bool {
+    let allow = allow_pre
+    for r in rules {
+        if !gem_satisfies(version, r) { return false }
+        if prerelease(r[gem_bound(r)..].trim()) { allow = true }
+    }
+    allow || !prerelease(version)
+}
+
+test "gem versions sort numerically, honor pessimistic constraints and skip prereleases" {
+    assert gem_compare("1.02", "1.2.0") == 0
+    assert newer_version("1.10.1", "1.2.0")
+    assert newer_version("2.0", "2.0.0.pre.1")
+    assert gem_meets("2.9.2", ["~> 2.1", ">=2.3"], false)
+    assert !gem_meets("2.9.2", ["~> 2.1.0"], false)
+    assert !gem_meets("1.0.0.rc1", [], false)
+    assert gem_meets("1.0.0.rc1", [">= 1.0.0.pre"], false)
+    assert gem_meets("1.0.0.rc1", [], true)
+}

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Blood compiles its own LLVM IR with Clang. Only the final link needs Zig's
+# older glibc sysroot, so release binaries run on e.g. Debian 12 and Ubuntu 22.
+set -euo pipefail
+if [[ ${1:-} == @* ]]; then
+    args=()
+    for flag; do
+        case "$flag" in
+            # DT_RELR requires glibc >= 2.36. Zig's driver handles libraries.
+            -Wl,-z,pack-relative-relocs|-Wl,--push-state|-Wl,--pop-state|-Wl,--as-needed) ;;
+            *) args+=("$flag") ;;
+        esac
+    done
+    exec "${ZIG:-zig}" cc -target x86_64-linux-gnu.2.31 "${args[@]}"
+fi
+exec "${CLANG:-clang}" "$@"

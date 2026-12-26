@@ -1,0 +1,275 @@
+namespace blood_ruby
+
+// RubyGems packages contain an outer tar, a YAML specification, and a
+// second, gzipped tar. No YAML tag is evaluated and no gemspec is loaded.
+priv const MAX_GEM_DOWNLOAD: u64 = 64 * 1024 * 1024
+priv const MAX_GEM_CONTENT: u64 = 256 * 1024 * 1024
+
+@derive(Show)
+priv struct GemError { msg: str }
+
+priv fn gem_error(move msg: str) -> GemError { GemError { msg } }
+
+@derive(std.Json)
+priv struct GemDependency {
+    name: str
+    rules: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct GemInfo {
+    name: str
+    version: str
+    paths: Vec<str> = []
+    bindir: str = "bin"
+    commands: Vec<str> = []
+    extensions: Vec<str> = []
+    deps: Vec<GemDependency> = []
+}
+
+priv struct GemFile {
+    path: str
+    data: Vec<u8>
+}
+
+priv struct GemPackage {
+    info: GemInfo
+    files: Vec<GemFile>
+}
+
+priv fn gem_token(name: str) -> bool {
+    if name.is_empty() || name.len() > 160 || !ident(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 128 || !(ident(c) || c == '.' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn gem_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains("\0") { return false }
+    let parts = path.split("/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn metadata_path(path: str) -> bool {
+    if path == "." { return true }
+    if !gem_path(path) { return false }
+    let parts = path.split("/")
+    for part in parts {
+        if !gem_token(part) { return false }
+    }
+    true
+}
+
+priv fn read_tar(input: [u8]) -> Vec<GemFile> fails { GemError } {
+    let reader = tar.Reader.with_options(tar.Options {
+        max_entry_bytes: MAX_GEM_DOWNLOAD, max_tracked_paths: 50000, ..tar.Options.extract()
+    })
+    reader.push(input)
+    reader.finish()
+    let files: Vec<GemFile> = []
+    let path = ""
+    let data: Vec<u8> = []
+    loop {
+        let step = reader.next() catch {
+            e => fail gem_error("invalid tar at offset ${reader.offset()}: $e")
+        }
+        match step {
+            .Entry(h) => {
+                if h.kind == .Directory { path = ""; continue }
+                if h.kind != .Regular || !gem_path(h.path) {
+                    fail gem_error("unsupported or unsafe gem entry: ${h.path}")
+                }
+                path = h.path.clone()
+            },
+            .Data { at, len } => {
+                if !path.is_empty() { data.push_bytes(reader.buffer()[at..at+len]) }
+            },
+            .EntryEnd => {
+                if !path.is_empty() {
+                    files.push(GemFile { path, data })
+                    path = ""
+                    data = []
+                }
+            },
+            .NeedMore => fail gem_error("truncated gem archive"),
+            .End => break,
+        }
+    }
+    files
+}
+
+priv fn gem_inflate(input: [u8], limit: u64) -> Vec<u8> fails { GemError } {
+    std.compress.gzip.decompress(input, limit) catch {
+        e => fail gem_error("invalid gzip data in package: $e")
+    }
+}
+
+priv fn metadata_yaml(input: [u8]) -> yaml.Doc fails { GemError } {
+    let text = std.bytes.to_str(input) catch { std.Malformed { .. } => fail gem_error("non-UTF-8 gem metadata") }
+    // Psych tags mappings with Ruby classes. Read those as ordinary YAML
+    // maps, including old emitters' unindented lists. Only strip a terminal
+    // type annotation, never deserialize a tagged object.
+    let yaml_text = ""
+    let lines = text.split("\n")
+    for line in lines {
+        if (try line.find("!ruby/object:Gem::")) is .Ok(i) &&
+           (line.ends_with("::Specification") || line.ends_with("::Requirement") ||
+            line.ends_with("::Version") || line.ends_with("::Dependency")) {
+            yaml_text.push(line[..i].trim_end())
+        } else { yaml_text.push(line) }
+        yaml_text.push("\n")
+    }
+    yaml.parse_with(yaml_text, yaml.Options {
+        max_depth: 48, max_nodes: 160000, max_alias_expansions: 256,
+        max_decoded_bytes: 8388608, max_input_bytes: 8388608,
+        allow_duplicate_keys: false, ..yaml.Options.default()
+    }) catch {
+        e => fail gem_error("bad gem metadata at line ${e.line}: ${e.msg}")
+    }
+}
+
+priv fn yaml_field(doc: yaml.Doc, object: yaml.NodeId, key: str) -> Option<str> {
+    let .Some(id) = doc.get(object, key) else { return .None }
+    doc.as_str(id)
+}
+
+priv fn gem_list(doc: yaml.Doc, parent: yaml.NodeId, key: str) -> Vec<str> fails { GemError } {
+    let entries: Vec<str> = []
+    let .Some(list) = doc.get(parent, key) else { return entries }
+    if doc.kind(list) != .Seq { fail gem_error("expected list in $key") }
+    for i in 0..doc.child_count(list) {
+        let .Some(id) = doc.at(list, i) else { fail gem_error("missing $key item") }
+        let .Some(text) = doc.as_str(id) else { fail gem_error("bad $key entry") }
+        if !metadata_path(text) { fail gem_error("unsafe $key entry") }
+        entries.push(text)
+    }
+    entries
+}
+
+priv fn gem_rules(doc: yaml.Doc, field: yaml.NodeId) -> Vec<str> fails { GemError } {
+    let out: Vec<str> = []
+    let .Some(list) = doc.get(field, "requirements") else { fail gem_error("missing requirements") }
+    for i in 0..doc.child_count(list) {
+        let .Some(pair) = doc.at(list, i) else { fail gem_error("missing version bound") }
+        let .Some(op) = doc.at(pair, 0) else { fail gem_error("missing version comparison") }
+        let .Some(sign) = doc.as_str(op) else { fail gem_error("invalid comparison") }
+        let .Some(obj) = doc.at(pair, 1) else { fail gem_error("missing dependency version") }
+        let .Some(v) = yaml_field(doc, obj, "version") else { fail gem_error("invalid dependency version") }
+        if !gem_token(v) || !(sign == ">=" || sign == "~>" || sign == "<" || sign == ">" ||
+                               sign == "<=" || sign == "=" || sign == "!=") {
+            fail gem_error("unsupported dependency rule")
+        }
+        out.push("$sign $v")
+    }
+    out
+}
+
+priv fn gem_metadata(input: [u8]) -> GemInfo fails { GemError } {
+    let doc = metadata_yaml(input)?
+    let .Some(root) = doc.root_id() else { fail gem_error("missing gem metadata") }
+    let name = yaml_field(doc, root, "name") ?? ""
+    let .Some(obj) = doc.get(root, "version") else { fail gem_error("missing version") }
+    let version = yaml_field(doc, obj, "version") ?? ""
+    if !gem_token(name) || !gem_token(version) || !digit(version.byte(0)) { fail gem_error("invalid gem name or version") }
+    let platform = yaml_field(doc, root, "platform") ?? "ruby"
+    if platform != "ruby" { fail gem_error("unsupported gem platform: $platform") }
+    let bindir = yaml_field(doc, root, "bindir") ?? "bin"
+    if bindir.is_empty() { bindir = "bin" }
+    if !metadata_path(bindir) { fail gem_error("invalid bindir") }
+    let paths = gem_list(doc, root, "require_paths")?
+    if paths.is_empty() { paths.push("lib") }
+    let commands = gem_list(doc, root, "executables")?
+    for command in commands {
+        if !gem_token(command) { fail gem_error("invalid executable name") }
+    }
+    let extensions = gem_list(doc, root, "extensions")?
+    let deps: Vec<GemDependency> = []
+    if doc.get(root, "dependencies") is .Some(list) {
+        for i in 0..doc.child_count(list) {
+            let .Some(entry) = doc.at(list, i) else { fail gem_error("bad dependency list") }
+            let kind = yaml_field(doc, entry, "type") ?? ":runtime"
+            if kind == ":development" || kind == "development" { continue }
+            let dep = yaml_field(doc, entry, "name") ?? ""
+            if !gem_token(dep) { fail gem_error("bad dependency name") }
+            let .Some(req) = doc.get(entry, "requirement") else { fail gem_error("missing requirement for $dep") }
+            let rules = gem_rules(doc, req)?
+            deps.push(GemDependency { name: dep, rules })
+        }
+    }
+    GemInfo { name, version, paths, bindir, commands, extensions, deps }
+}
+
+priv fn gem_sha(input: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(input))
+}
+
+priv fn open_gem(input: [u8]) -> GemPackage fails { GemError } {
+    let parts = read_tar(input)?
+    let meta = NO_SLOT
+    let payload = NO_SLOT
+    let sums = NO_SLOT
+    for i in 0..parts.len() {
+        if parts[i].path == "metadata.gz" { meta = i }
+        if parts[i].path == "data.tar.gz" { payload = i }
+        if parts[i].path == "checksums.yaml.gz" { sums = i }
+    }
+    if meta == NO_SLOT || payload == NO_SLOT { fail gem_error("missing metadata or data.tar.gz") }
+    if sums != NO_SLOT {
+        let checksums = metadata_yaml(gem_inflate(parts[sums].data, 65536)?)?
+        let .Some(root) = checksums.root_id() else { fail gem_error("empty gem checksums") }
+        let .Some(hashes) = checksums.get(root, "SHA256") else { fail gem_error("no SHA256 checksums") }
+        for id in [meta, payload] {
+            let part = parts[id]
+            if yaml_field(checksums, hashes, part.path) != .Some(gem_sha(part.data)) {
+                fail gem_error("gem checksum mismatch for ${part.path}")
+            }
+        }
+    }
+    let info = gem_metadata(gem_inflate(parts[meta].data, 8388608)?)?
+    let files = read_tar(gem_inflate(parts[payload].data, MAX_GEM_CONTENT)?)?
+    GemPackage { info, files }
+}
+
+test "gem archive rejects invalid paths and truncated data" {
+    assert !gem_path("../outside")
+    assert !gem_path("lib/../../escaped")
+    assert !gem_path("/tmp/escape")
+    assert !gem_path("lib\\foo")
+    assert gem_path("lib/a/nested.rb")
+    assert !metadata_path("bin/command'\nputs")
+    let broken = try open_gem(b"truncated")
+    assert broken.is_err()
+}
+
+test "gem archive reads literal metadata, skips development dependencies" {
+    let spec = gem_metadata("""
+        --- !ruby/object:Gem::Specification
+        name: paintbox
+        version: !ruby/object:Gem::Version
+          version: 2.0.3
+        bindir: exe
+        executables:
+        - poster
+        require_paths: [lib, extra]
+        dependencies:
+        - !ruby/object:Gem::Dependency
+          name: canvas
+          type: :runtime
+          requirement: !ruby/object:Gem::Requirement
+            requirements:
+            - - "~>"
+              - !ruby/object:Gem::Version
+                version: '0.5'
+        - !ruby/object:Gem::Dependency
+          name: rake
+          type: :development
+        """)?
+    assert spec.name == "paintbox" && spec.version == "2.0.3"
+    assert spec.paths == ["lib", "extra"] && spec.commands == ["poster"]
+    assert spec.deps.len() == 1 && spec.deps[0].rules == ["~> 0.5"]
+}
