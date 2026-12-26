@@ -2,8 +2,8 @@
 set -euo pipefail
 [[ "$PWD" == /redmine && "$RAILS_ENV" == test && "$BUNDLE_FROZEN" == true ]]
 ruby_on_core() { taskset -c "$BR_CPU" bundle exec ruby "$@"; }
-adapter=(-I/out/adapter/gems/blood-ruby-inflector-0.3.0/lib:/out/adapter/gems/blood-ruby-activesupport-0.3.0/lib)
-artifacts=(/artifacts/blood-ruby-{inflector,activesupport}-0.3.0.gem)
+adapter=(-I/out/adapter/gems/blood-ruby-inflector-0.4.0/lib:/out/adapter/gems/blood-ruby-activesupport-0.4.0/lib)
+artifacts=(/artifacts/blood-ruby-{inflector,activesupport}-0.4.0.gem)
 install_adapter() {
   BLOOD_RUBY_INFLECTOR_LIB=/artifacts gem install --local --force --ignore-dependencies \
     --install-dir /out/adapter --no-document "${artifacts[@]}"
@@ -35,6 +35,12 @@ case "$1" in
   probe|quick)
     flags=()
     if [[ $1 == quick ]]; then flags=(--quick); fi
+    export BR=${BR:-/blood-ruby/blood-ruby}
+    export VM_GEMS
+    VM_GEMS=$(mktemp -d /out/vm-gems-XXXXXXXX)
+    trap 'rm -rf "$VM_GEMS"' EXIT
+    "$BR" gem install --local --ignore-dependencies --install-dir "$VM_GEMS" "${artifacts[@]}"
+    sha256sum "${artifacts[@]}" >"/out/$1.sha256"
     taskset -c "$BR_CPU" ruby --disable-gems /work/rails/probe.rb "${flags[@]}"
     echo "$BR_CPU" >"/out/$1.cpu"
     ;;

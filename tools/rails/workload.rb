@@ -44,6 +44,12 @@ when "grouping"
   def workload
     [ISSUES.in_groups_of(4), ISSUES.in_groups_of(5, false)]
   end
+when "inflector"
+  require "active_support/inflector"
+  def workload
+    ["IssueCustomField".underscore, "TimeEntry".tableize,
+     "issue_categories".classify, "assigned_to_id".titleize]
+  end
 when "concern"
   require "active_support/concern"
   module Labeled

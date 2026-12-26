@@ -49,7 +49,11 @@ def direct_summary(probe):
     for name, result in probe["direct"].items():
         verify(result["output"] and result["iterations"] > 0, f"No output from {name}")
         row = rows[name] = {}
-        for mode in ("ruby", "blood-ruby"):
+        modes = {"ruby", "blood-ruby"}
+        if name in ("text", "inflector"):
+            modes.add("blood-ruby+adapter")
+        verify(result["processes"].keys() == modes, f"Missing runner for {name}")
+        for mode in sorted(modes):
             samples = result["processes"][mode]
             verify(len(samples["loops_ns"]) == 2 * len(samples["process_ns"]) >= 6, "Incomplete direct run")
             row[mode] = {
@@ -106,7 +110,8 @@ def collect(directory, cpu):
     for key in ("probe", "measure"):
         verify(int((directory / f"{key}.cpu").read_text()) == cpu, f"CPU mismatch in {key}")
     builds = (directory / "tests.sha256").read_text()
-    verify((directory / "measure.sha256").read_text() == builds, "Different gem builds under test and timing")
+    for stage in ("measure", "probe"):
+        verify((directory / f"{stage}.sha256").read_text() == builds, f"Different gem builds under test and {stage}")
     gems = {}
     for line in builds.splitlines():
         checksum, path = line.split()
@@ -118,6 +123,11 @@ def collect(directory, cpu):
     suite = {mode: tests(directory / f"{mode}.log") for mode in MODES}
     verify(suite["stock"] == suite["adapter"], "Stock and adapter tests or skips differ")
     probe = read(directory / "probe.json")
+    verify(probe["installed"]["methods"] == 20 and probe["installed"]["observations"] == 65 and
+           len(probe["installed"]["sha256"]) == 64, "Incomplete installed adapter comparison")
+    verify(probe["inflections"]["modes"] == list(MODES) and
+           probe["inflections"]["comparisons"] == probe["inflections"]["inputs"] * 13 > 0,
+           "Incomplete direct inflector comparisons")
     single = read(RESULTS / "single.json")
     verify(probe["binary_sha256"] == digest(ROOT / "bin/blood-ruby") ==
            single["executables_sha256"]["blood-ruby"], "Rerun the direct probe and four-way benchmarks on the same binary")
@@ -132,7 +142,8 @@ def collect(directory, cpu):
         "runtime_commit": revision, "sha256": probe["binary_sha256"], "cpu": cpu, "cpu_model": single["cpu_model"],
         "gems": gems, "lock_sha256": digest(ROOT / "tools/rails/Redmine.lock"),
         "versions": {k: runs["stock"][0][k] for k in ("ruby", "redmine", "rails", "sqlite", "fixtures")},
-        "parser": probe["parser"], "load": probe["load"], "tests": suite, "comparisons": comparison,
+        "parser": probe["parser"], "load": probe["load"], "installed": probe["installed"], "inflections": probe["inflections"],
+        "tests": suite, "comparisons": comparison,
         "summary": {"direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
         "samples": {"direct": probe["direct"], "replay": replay, "requests": runs},
     }
@@ -150,6 +161,11 @@ def markdown(data):
         f"| {k} | {r['ruby']['process_ms']:.3f} | {r['blood-ruby']['process_ms']:.3f} | "
         f"{r['ruby']['call_us']:.3f} | {r['blood-ruby']['call_us']:.3f} |"
         for k, r in summary["direct"].items())
+    accelerated = "\n".join(
+        f"| {k} | {r['blood-ruby']['process_ms']:.3f} | {r['blood-ruby+adapter']['process_ms']:.3f} | "
+        f"{r['blood-ruby']['call_us']:.3f} | {r['blood-ruby+adapter']['call_us']:.3f} | "
+        f"{r['blood-ruby']['call_us'] / r['blood-ruby+adapter']['call_us']:.2f}× |"
+        for k, r in summary["direct"].items() if "blood-ruby+adapter" in r)
     replay = "\n".join(
         f"| `{k}` | {r['calls']} | {r['stock']['ns']:.0f} | {r['adapter']['ns']:.0f} | {r['speedup']:.2f}× | "
         f"{r['stock']['allocations']:.2f} → {r['adapter']['allocations']:.2f} |"
@@ -174,6 +190,17 @@ Tests use the app's own fixtures and run offline without a web server or externa
 
 {boot}
 
+Blood Ruby matched CRuby on **{data['inflections']['comparisons']:,} results in each mode**.
+The [comparison script](../tools/rails/inflections.rb) calls 13 Rails inflector operations on
+{data['inflections']['inputs']} model paths, fixture table names and class-name forms.
+Both VMs ran unmodified Rails first. Blood Ruby repeated the checks with the two installed
+gems enabled. The inflector timing below combines four naming calls per iteration.
+
+A [separate install test](../tools/rails/vm-adapter.rb) matched all **{data['installed']['observations']} observations**
+on stock CRuby. It checks exact output bytes and result classes before enabling all
+{data['installed']['methods']} methods, with the adapter enabled, and again after disabling it.
+The test also checks custom inflections, CGI form encoding and an ERB template.
+
 A syntax check compiles the file without loading its dependencies. Each denominator counts
 files accepted by CRuby `-c`. The Redmine generator template containing ERB tags fails
 that check and is excluded.
@@ -194,6 +221,17 @@ Fresh times include startup, source parsing, loading, one result, output and exi
 We discard the first pair and report the median of nine subsequent pairs in alternating order.
 Warm times are medians of 18 samples from two processes, divided by loop count.
 Each process warms up with ten calls. Only the loop runs inside the monotonic timer.
+
+### Installed gems on Blood Ruby
+
+This experiment installs the same source packages in a fresh Blood Ruby gem directory.
+The interpreter supplies the compiled Blood methods and loads the Ruby wrappers.
+Fresh times include loading the gems. The final column compares warm calls within the
+Blood Ruby VM.
+
+| Workload | Stock fresh ms | Adapter fresh ms | Stock warm µs | Adapter warm µs | Warm speedup |
+|---|---:|---:|---:|---:|---:|
+{accelerated}
 
 ## CRuby with an opt-in Blood component
 

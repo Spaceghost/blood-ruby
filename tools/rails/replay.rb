@@ -31,6 +31,10 @@ def replay(name, calls)
   case name
   when "underscore"
     calls.each { |word| ActiveSupport::Inflector.underscore(word) }
+  when "pluralize"
+    calls.each { |word| ActiveSupport::Inflector.pluralize(word) }
+  when "singularize"
+    calls.each { |word| ActiveSupport::Inflector.singularize(word) }
   when "camelize"
     calls.each { |word, upper| ActiveSupport::Inflector.camelize(word, upper) }
   when "humanize"

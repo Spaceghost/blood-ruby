@@ -48,6 +48,8 @@ if ! cmp -s "$app/Gemfile.lock" tools/rails/Redmine.lock || ! database | cmp -s 
 fi
 if [[ $mode == all || $mode == test || $mode == measure ]]; then
   tools/build-components.sh --archive
+elif [[ $mode == probe || $mode == quick ]]; then
+  tools/build-components.sh
 fi
 if [[ $mode == all || $mode == probe || $mode == quick ]]; then
   if [[ ! -x bin/blood-ruby ]]; then BLOOD_CC="$PWD/tools/portable-cc" make build; fi

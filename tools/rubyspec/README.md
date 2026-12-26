@@ -1,0 +1,99 @@
+# Test Blood Ruby against RubySpec
+
+[Read the latest comparison](../../results/rubyspec.md) · [Inspect the file counts](../../results/rubyspec.json)
+
+This harness runs the upstream [RubySpec suite](https://github.com/ruby/spec/tree/1f4ffec63aff64c3c1bf494a55e8b79b4d4063ea)
+through [MSpec](https://github.com/ruby/mspec/tree/521207f313abfaffd56dca274475c56012f90221).
+Both engines load the same unmodified files. The reference is CRuby 3.4.13 on
+Linux because Blood Ruby currently targets Ruby 3.4. The separate [speed
+comparison](../../results/README.md) uses a newer CRuby.
+
+## Start small
+
+Use Linux x86-64, rootless Podman, curl and Python 3.12 or later. A host
+Ruby installation is optional. From the repository root, build the native
+interpreter and run the five-file smoke suite.
+
+```sh
+BLOOD_CC="$PWD/tools/portable-cc" make build
+tools/rubyspec/run --quick --strict
+```
+
+The first run downloads the pinned Ruby image and two source archives.
+The [launcher](run) verifies their identities and extracts fresh read-only
+sources every time. Set `BR_SPEC_HOME` to change the default cache at
+`~/.cache/blood-ruby/rubyspec`. Set `CONTAINER_ENGINE=docker` to select Docker.
+
+```sh
+# Reuse the local archives and image.
+tools/rubyspec/run --offline language core/string
+tools/rubyspec/run --offline --blood-only core/array/pack
+tools/rubyspec/run --offline --binary bin/dev core/string/insert_spec.rb
+
+# Run all 3,798 files and retain the individual examples.
+tools/rubyspec/run --offline --out /tmp/blood-ruby-spec
+python3 tools/rubyspec/test_report.py
+```
+
+With no paths, the launcher selects all `*_spec.rb` files under `language`,
+`core`, `library` and `command_line`. This inventory excludes `optional`
+and `security`. A partial run prints individual diagnostics for up to
+twelve files. For a larger run, inspect `examples.jsonl` in the output
+directory. The default is `$BR_SPEC_HOME/last`. Each line contains the engine,
+relative spec path and result. For example, show the first failing examples
+with jq.
+
+```sh
+jq -r 'select(.[0]=="blood-ruby") | .[1] as $path | .[2].examples[]? |
+  select(.[1]=="error" or .[1]=="fail") | [$path, .[0], .[3]] | @tsv' \
+  /tmp/blood-ruby-spec/examples.jsonl | head
+```
+
+## How to read the results
+
+- The [MSpec reporter](runner.rb) records expectations, failures, exceptions
+  and skips. A pass requires MSpec's pass event, a positive expectation count,
+  and successful teardown and mock verification.
+- Before either engine can contribute results, it must produce the expected
+  outcomes and expectation counts for all 20 [control examples](control.rb).
+  The controls include deliberate failures, an exception after a passing
+  example, a missing mock call and version guards. They never count as specs.
+- Each file runs in a fresh child process with a fresh working directory and
+  temporary home. The [supervisor](worker.rb) checks the exit status and event
+  stream. Errors outside an example, incomplete reports, timeouts and signals
+  count as incomplete files. Successfully recorded examples in a partial file
+  remain visible. A complete file can have failures or no applicable examples.
+- A **shared pass** requires a complete file on both engines, a passing example
+  with the same description and occurrence within that file, and equal numbers
+  of expectations. The count is conservative. Some names vary between runs.
+  MSpec guards, native dependencies and platform differences affect coverage.
+- The runner normally exits successfully after collecting all file outcomes,
+  even if specs fail. Use `--strict` to fail on any example failure, error,
+  incomplete file or an engine with no passes. The strict smoke suite also
+  requires 60 passes and 128 expectations per runtime and 60 shared passes
+  when comparing both. This catches accidental loss of coverage.
+- `summary.json` contains totals, selected core directories and per-file
+  arrays in the order given by `file_columns`. The `skip` column counts
+  skipped and unimplemented examples. The separate `skips` field counts
+  skip events reported by MSpec.
+
+The read-only container runs as UID 65534 without network access, with a
+temporary writable filesystem and a process limit. Each child has CPU,
+address space, file size and elapsed-time limits. The defaults are three
+jobs on a multi-core host and 12 seconds per file. Adjust `--jobs` and
+`--timeout` for a slower machine. Some CRuby examples also fail in this
+environment. The harness retains those results.
+
+## Publish a full snapshot
+
+```sh
+tools/rubyspec/run --offline --report
+```
+
+This requires `bin/blood-ruby`, both engines and the full inventory. It writes
+`results/rubyspec.md` and `results/rubyspec.json` after verifying the engine
+and harness stayed unchanged. The JSON records source commits, SHA-256
+digests, the container image, versions and run settings. Keep the verbose
+per-example logs local. To update the pins, change the revisions and
+independently verified checksums in `run` together and review any changes to
+the inventory and smoke expectations.

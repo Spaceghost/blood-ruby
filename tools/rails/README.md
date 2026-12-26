@@ -58,7 +58,7 @@ tools/rails/test-activesupport.sh
 ```
 
 Each row below ran twice on CRuby 4.1.0 with seed 42, first on stock
-ActiveSupport and then with all 13 methods enabled. Both configurations
+ActiveSupport and then with all 20 methods enabled. Both configurations
 passed with no skips.
 
 | ActiveSupport | Tests per run | Assertions per run |
@@ -75,7 +75,14 @@ passed with no skips.
   Ruby driver launches separate processes. It rejects timing results when
   the answers differ, a child crashes or a sample is missing. The direct
   workloads use the same include directories with automatic RubyGems
-  activation disabled on CRuby. Full boot uses the installed bundle.
+  activation disabled on CRuby. [The inflection comparison](inflections.rb)
+  exercises 13 Rails operations on 256 names drawn from Redmine, first on
+  stock Blood Ruby and then with the installed component gems. Each run
+  must return all 3,328 results in reference order. The [installed adapter
+  test](vm-adapter.rb) runs with just the two local source gems and six
+  archives from the locked bundle. It checks 65 observations before, during
+  and after enabling all 20 methods. The script compares stock CRuby with
+  Blood Ruby byte for byte. Full boot uses the installed bundle.
 - **Partial adoption.** The stock and component runs use CRuby and Redmine's
   actual issue, project, pagination, account and controller tests, seed 42.
   The opt-in run adds two local source gems, linked against the same Blood
@@ -84,7 +91,8 @@ passed with no skips.
   assertions, failures, errors and skipped test names.
 - **Method and request timings.** [requests.rb](requests.rb) calls Rails through
   Rack, drains and closes the response, and checks six pages. A separate
-  untimed pass captures calls to `underscore`, `camelize`, `humanize`, `String#blank?`
+  untimed pass captures calls to `underscore`, `camelize`, `humanize`,
+  `pluralize`, `singularize`, `String#blank?`
   and `ERB::Util.xml_name_escape` during boot and first requests. We record
   plain String inputs to the inflector and preserve subclasses for blank
   checks, symbols for XML names, encodings, and frozen state. The trace

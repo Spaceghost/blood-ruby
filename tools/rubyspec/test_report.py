@@ -1,0 +1,75 @@
+"""Regression tests for the compatibility accounting. No network or Ruby required."""
+
+from pathlib import Path
+import runpy
+from tempfile import TemporaryDirectory
+import unittest
+
+from report import counts, matched, summarize, total
+
+files_under = runpy.run_path(str(Path(__file__).with_name("run")))["files_under"]
+
+
+def result(*examples, status="complete", mspec="1.8.0"):
+    return {"version": "3.4.0", "runtime": "0.4.0", "mspec": mspec, "status": status,
+            "examples": [[name, outcome, n, ""] for name, outcome, n in examples]}
+
+
+class AccountingTest(unittest.TestCase):
+    def test_same_name_needs_same_occurrence_and_positive_expectation_count(self):
+        left = result(("one", "pass", 2), ("two", "pass", 1), ("repeat", "pass", 1),
+                      ("repeat", "fail", 1), ("empty", "skip", 0))
+        right = result(("two", "pass", 1), ("one", "pass", 3), ("repeat", "error", 0),
+                       ("repeat", "pass", 1), ("empty", "skip", 0))
+        self.assertEqual(matched(left, right), 1)
+        self.assertEqual(matched(left, left), 3)
+        self.assertEqual(matched(left, result(("one", "pass", 0))), 0)
+
+    def test_file_error_preserves_observations_without_a_shared_pass(self):
+        rows = {"language/check_spec.rb": result(("test", "pass", 1))}
+        partial = {"language/check_spec.rb": result(("test", "pass", 1), status="load_error")}
+        report = summarize({}, {"ruby": rows, "blood-ruby": partial})
+        observed = report["summary"]["blood-ruby"]
+        self.assertEqual(observed["pass"], 1)
+        self.assertEqual(observed["load_error"], 1)
+        self.assertEqual(observed["incomplete"], 1)
+        self.assertEqual(report["summary"]["shared"], 0)
+
+    def test_guards_process_failures_and_skips_are_distinct(self):
+        files = [result(), result(("one", "skip", 0)), result(("two", "error", 0), ("three", "fail", 1))]
+        files.extend({"status": kind} for kind in ("signal", "timeout", "runner"))
+        row = total(counts(r) for r in files)
+        self.assertEqual([row[k] for k in ("files", "complete", "empty", "incomplete")], [6, 3, 1, 3])
+        self.assertEqual([row[k] for k in ("pass", "executed", "skip", "expectations")], [0, 2, 1, 1])
+
+    def test_bad_input_is_rejected(self):
+        with self.assertRaises(ValueError):
+            counts(result(("unfinished", "incomplete", 2)))
+        with self.assertRaises(ValueError):
+            counts({"status": "abandoned"})
+        for streams in ({}, {"ruby": {}}, {"ruby": {"a": result()}, "blood-ruby": {"b": result()}},
+                        {"ruby": {"a": result()}, "blood-ruby": {"a": result(mspec="2")}},
+                        {"ruby": {"a": result(), "b": result(mspec="2")}}):
+            with self.subTest(streams=streams), self.assertRaises(ValueError):
+                summarize({}, streams)
+
+    def test_one_engine_has_no_shared_totals(self):
+        report = summarize({}, {"blood-ruby": {"core/hash/a_spec.rb": result(("x", "pass", 1))}})
+        self.assertEqual(report["groups"]["core/hash"]["blood-ruby"]["pass"], 1)
+        self.assertNotIn("shared", report["summary"])
+
+    def test_only_real_spec_files_in_supported_trees(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            folder = root / "core/string"
+            folder.mkdir(parents=True)
+            (folder / "check_spec.rb").touch()
+            (folder / "helper.rb").touch()
+            self.assertEqual(files_under(root, "core"), ["core/string/check_spec.rb"])
+            for bad in ("core/../core", "core/string/helper.rb", "optional", "/etc"):
+                with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                    files_under(root, bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,9 +10,15 @@ BIN = ENV.fetch("BR", "/blood-ruby/blood-ruby")
 HOME_DIR = "/opt/gems/ruby/#{RbConfig::CONFIG.fetch("ruby_version")}"
 AS = "#{HOME_DIR}/gems/activesupport-7.2.4/lib"
 RAILS = "#{HOME_DIR}/gems/railties-7.2.4/lib"
+# CRuby runs with RubyGems disabled. Give both interpreters the same
+# dependencies explicitly. The independent load probe checks gem activation.
+INFLECTION_LIBS = Dir["#{HOME_DIR}/gems/{i18n-*,concurrent-ruby-*,tzinfo-*}/lib",
+                      "#{HOME_DIR}/gems/concurrent-ruby-*/lib/concurrent-ruby"].sort.freeze
 RUBY = [RbConfig.ruby, "--disable-gems"].freeze
 BLOOD = [BIN].freeze
 GEMS = { "GEM_HOME" => HOME_DIR, "GEM_PATH" => HOME_DIR }.freeze
+VM_GEMS = { "GEM_HOME" => ENV.fetch("VM_GEMS"), "GEM_PATH" => HOME_DIR }.freeze
+ADAPTER = [BIN, "-rblood-ruby-activesupport"].freeze
 ROUNDS = Integer(ENV.fetch("DIRECT_ROUNDS", "9"))
 WORKLOAD = File.join(__dir__, "workload.rb")
 
@@ -45,17 +51,20 @@ end
 # Avoid process startup in the hot loop. For one-shot runs include process
 # creation, loading the original libraries, one result and process exit.
 def direct(name, loops)
+  paths = ["-Ilib", "-I#{AS}"]
+  paths.concat(INFLECTION_LIBS.map { |lib| "-I#{lib}" }) if name == "inflector"
   results = { iterations: loops, processes: {}, output: nil }
   runners = { "ruby" => RUBY, "blood-ruby" => BLOOD }
+  runners["blood-ruby+adapter"] = ADAPTER if %w[inflector text].include?(name)
   runners.each_key { |key| results[:processes][key] = { process_ns: [], loops_ns: [] } }
   expected = nil
   (ROUNDS + 1).times do |i|
     keys = runners.keys
     keys.reverse! if i.odd?
     keys.each do |key|
-      argv = [*runners.fetch(key), "-Ilib", "-I#{AS}", WORKLOAD, name]
+      argv = [*runners.fetch(key), *paths, WORKLOAD, name]
       start = elapsed
-      out, err, status = Open3.capture3(*argv, "0", "0")
+      out, err, status = Open3.capture3(VM_GEMS, *argv, "0", "0")
       ns = elapsed - start
       raise "#{key} failed #{name}: #{err}" unless status.success? && !out.empty?
       expected ||= out
@@ -67,7 +76,7 @@ def direct(name, loops)
   # CPU with the same implementation. Each process performs its own warmup.
   [runners.keys, runners.keys.reverse].each do |keys|
     keys.each do |key|
-      out, err, status = Open3.capture3(*runners.fetch(key), "-Ilib", "-I#{AS}", WORKLOAD, name, ROUNDS.to_s, loops.to_s)
+      out, err, status = Open3.capture3(VM_GEMS, *runners.fetch(key), *paths, WORKLOAD, name, ROUNDS.to_s, loops.to_s)
       lines = out.lines
       raise "#{key} failed #{name}: #{err}" unless status.success? && lines.shift == expected
       samples = lines.map { |line| Integer(line, 10) }
@@ -79,13 +88,52 @@ def direct(name, loops)
   results
 end
 
+def inflections
+  names = Dir["app/models/**/*.rb"].map { |s| s.delete_prefix("app/models/").delete_suffix(".rb") }
+  names += Dir["test/fixtures/*.yml"].map { |s| File.basename(s, ".yml") }
+  names = names.uniq.sort
+  names += names.map { |s| s.split("/").map { |part| part.split("_").map(&:capitalize).join }.join("::") }
+  raise "no inflector inputs" if names.empty?
+  manifest = "/out/names.txt"
+  File.write(manifest, names.join("\n") + "\n")
+  paths = [AS, *INFLECTION_LIBS].map { |path| "-I#{path}" }
+  outputs = [RUBY, BLOOD, ADAPTER].map do |runner|
+    mode = runner == ADAPTER ? "adapter" : "stock"
+    out, err, status = Open3.capture3(VM_GEMS, "timeout", "60", *runner, *paths,
+                                      File.join(__dir__, "inflections.rb"), manifest, mode)
+    raise "#{runner.first} #{mode} inflections failed: #{err}" unless status.success? && !out.empty?
+    out
+  end
+  raise "inflector output differs" unless outputs.uniq.length == 1
+  count = outputs.first.lines.length
+  raise "incomplete naming results" unless count == names.size * 13
+  { inputs: names.size, comparisons: count, modes: %w[stock adapter], inputs_sha256: Digest::SHA256.file(manifest).hexdigest,
+    output_sha256: Digest::SHA256.hexdigest(outputs.first) }
+end
+
+def installed_adapter
+  env = VM_GEMS.merge("GEM_PATH" => ENV.fetch("VM_GEMS"))
+  archives = %w[cgi-0.5.2 erb-6.1.0 concurrent-ruby-1.3.8 tzinfo-2.0.6 i18n-1.14.8 activesupport-7.2.4]
+  gems = archives.map { |name| "#{HOME_DIR}/cache/#{name}.gem" }
+  _, err, ok = Open3.capture3(env, "timeout", "60", BIN, "gem", "install", "--local", "--ignore-dependencies", *gems)
+  raise "probe gem install failed (#{ok}): #{err}" unless ok.success?
+
+  script = File.join(__dir__, "vm-adapter.rb")
+  reference, err, ok = Open3.capture3("timeout", "60", "bundle", "exec", "ruby", script, "stock")
+  raise "stock ActiveSupport failed: #{err}" unless ok.success? && reference.lines.size == 65
+  actual, err, ok = Open3.capture3(env, "timeout", "60", BIN, script, "adapter")
+  raise "Blood Ruby adapter failed: #{err}" unless ok.success?
+  raise "installed ActiveSupport observations differ" unless reference == actual
+  { methods: 20, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
+end
+
 def boot(name, require_path, code)
   ruby, err, status = Open3.capture3("bundle", "exec", "ruby", "-r#{require_path}", "-e", code)
   raise "reference #{name} failed: #{err}" unless status.success? && !ruby.strip.empty?
   out, err, status = Open3.capture3(GEMS, "timeout", "30", BIN, "-r#{require_path}", "-e", code)
   raise "#{name} crashed or timed out" if status.signaled? || status.exitstatus > 2
   { reference: ruby.strip, match: status.success? && ruby == out, exit: status.exitstatus,
-    output: out.strip.slice(0, 300), error: err.lines.first.to_s.strip.delete_prefix("#{HOME_DIR}/gems/").slice(0, 300) }
+    output: out.strip.slice(0, 300), error: status.success? ? "" : err.lines.last.to_s.strip.delete_prefix("#{HOME_DIR}/gems/").slice(0, 300) }
 end
 
 abort "run in Redmine test mode" unless ENV["RAILS_ENV"] == "test" && File.file?("config/environment.rb")
@@ -105,7 +153,11 @@ unless ARGV.include?("--quick")
   result[:load][:inflector] = boot("inflector", "active_support/inflector", 'puts ActiveSupport::Inflector.underscore("HTTPServer")')
   result[:load].each { |key, item| puts "#{key} load: #{item[:match] ? 'pass' : item[:error]}" }
 end
-{ "permissions" => 1000, "diff" => 200, "text" => 500, "grouping" => 1000, "concern" => 2500 }.each do |name, loops|
+result[:installed] = installed_adapter
+puts "#{result[:installed][:observations]} stock and installed adapter observations match"
+result[:inflections] = inflections
+puts "#{result[:inflections][:comparisons]} direct inflector results match with and without adapter"
+{ "permissions" => 1000, "diff" => 200, "text" => 500, "grouping" => 1000, "concern" => 2500, "inflector" => 80 }.each do |name, loops|
   data = direct(name, loops)
   result[:direct][name] = data
   puts "#{name} verified across #{ROUNDS} fresh and #{ROUNDS * 2} warm samples per runtime"

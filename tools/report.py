@@ -74,6 +74,12 @@ For real application workloads, see [Redmine](redmine.md) and
 
 ## Compatibility
 
+The [RubySpec comparison](rubyspec.md) runs language, core, library and
+command-line specs through upstream MSpec. It includes incomplete files,
+example errors and matching passes on both engines.
+
+The table below covers the smaller CRuby bootstrap selection on four engines.
+
 {compatibility(checks)}
 
 Each cell counts exact stdout and exit-status matches. [Individual failures](bootstrap.json)

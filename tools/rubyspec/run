@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Run upstream ruby/spec with upstream MSpec in an isolated Linux container."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+from report import GROUPS, summarize, print_results, publish
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+CACHE = Path(os.getenv("BR_SPEC_HOME", Path.home() / ".cache/blood-ruby/rubyspec")).resolve()
+IMAGE = "docker.io/library/ruby@sha256:7ee644f4110175f6cf5da2e0ec1c3187926d000cda906a841d6abf4e70e944a6"
+SOURCES = {
+    "spec": ("1f4ffec63aff64c3c1bf494a55e8b79b4d4063ea", "77f23c6111f7fe0876aab1c92251a3171614a64e9d11d621c8a1ae3a5eeef551"),
+    "mspec": ("521207f313abfaffd56dca274475c56012f90221", "71c4b12fdaf37b06834fb568dccb11f355942d48e0cd97c4f6120759f5bf64f9"),
+}
+QUICK = ["language/and_spec.rb", "language/or_spec.rb",
+         "core/string/strip_spec.rb", "core/string/lstrip_spec.rb", "core/string/rstrip_spec.rb"]
+ENGINES = ("ruby", "blood-ruby")
+HARNESS = ("run", "worker.rb", "runner.rb", "control.rb", "report.py")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def archive(name, offline):
+    revision, expected = SOURCES[name]
+    path = CACHE / f"{name}-{revision}.tgz"
+    if not path.exists():
+        if offline:
+            raise SystemExit(f"Missing {path}. Run without --offline once.")
+        url = f"https://codeload.github.com/ruby/{name}/tar.gz/{revision}"
+        with tempfile.NamedTemporaryFile(dir=CACHE, delete=False) as dest:
+            temp = Path(dest.name)
+        try:
+            subprocess.run(["curl", "-q", "--fail", "--location", "--retry", "3", "--proto", "=https",
+                            "--silent", "--show-error", "--output", temp, url], check=True)
+            if digest(temp) != expected:
+                raise SystemExit(f"Unexpected {name} archive digest")
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+    if digest(path) != expected:
+        raise SystemExit(f"Wrong checksum for {path}")
+    return path
+
+
+def files_under(directory, scope):
+    path = directory / scope
+    if not path.is_relative_to(directory) or ".." in path.parts:
+        raise SystemExit(f"Invalid RubySpec path {scope}")
+    files = [path] if path.is_file() else sorted(path.rglob("*_spec.rb"))
+    names = [f.relative_to(directory).as_posix() for f in files if f.is_file() and f.name.endswith("_spec.rb")]
+    if not names or any(f.split("/")[0] not in GROUPS or "\n" in f for f in names):
+        raise SystemExit(f"No matching RubySpec files under {scope}")
+    return names
+
+
+def check_image(engine, offline):
+    if shutil.which(engine) is None:
+        raise SystemExit(f"Cannot find {engine}. Install Podman or set CONTAINER_ENGINE=docker.")
+    info = subprocess.run([engine, "image", "inspect", IMAGE], capture_output=True)
+    if info.returncode:
+        if offline:
+            raise SystemExit(f"Missing {IMAGE}. Run without --offline once.")
+        subprocess.run([engine, "pull", IMAGE], check=True)
+
+
+def collect(opts, trees, paths, engines, binary, harness, raw):
+    command = [
+        opts.container, "run", "-i", "--rm", "--pull=never", "--network=none",
+        "--read-only", "--user", "65534:65534", "--cap-drop=all",
+        "--security-opt=label=disable", "--security-opt=no-new-privileges",
+        "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,size=512m,mode=1777",
+        "-e", f"SPEC_JOBS={opts.jobs}", "-e", f"SPEC_TIMEOUT={opts.timeout}",
+        "-v", f"{harness}:/harness:ro", "-v", f"{binary}:/blood-ruby:ro",
+        "-v", f"{trees['spec']}:/spec:ro", "-v", f"{trees['mspec']}:/mspec:ro",
+        IMAGE, "ruby", "/harness/worker.rb", *engines,
+    ]
+    count = len(paths) * len(engines)
+    results = {name: {} for name in engines}
+    selection = set(paths)
+    with raw.open("w") as log, subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                  text=True, encoding="utf-8") as proc:
+        proc.stdin.writelines(f"{path}\n" for path in paths)
+        proc.stdin.close()
+        for i, line in enumerate(proc.stdout, 1):
+            engine, path, data = json.loads(line)
+            if engine not in results or path not in selection or path in results[engine]:
+                raise SystemExit(f"Unexpected RubySpec result {engine} {path}")
+            results[engine][path] = data
+            log.write(line)
+            if i % 250 == 0:
+                log.flush()
+                print(f"{i:,}/{count:,} processes finished", flush=True)
+        code = proc.wait()
+    if code or not all(sorted(runs) == paths for runs in results.values()):
+        raise SystemExit(f"RubySpec run incomplete (container exit {code}). See {raw}")
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", nargs="*", help="Files and/or directories under ruby/spec")
+    parser.add_argument("--binary", type=Path, default=ROOT / "bin/blood-ruby")
+    parser.add_argument("--container", default=os.getenv("CONTAINER_ENGINE", "podman"))
+    parser.add_argument("--offline", action="store_true", help="Do not fetch missing archives or images")
+    parser.add_argument("--quick", action="store_true", help="Run the short language and String smoke check")
+    parser.add_argument("--jobs", type=int, default=min(3, os.cpu_count() or 1))
+    parser.add_argument("--timeout", type=int, default=12, help="Seconds allowed per file")
+    parser.add_argument("--blood-only", action="store_true", help="Skip CRuby during local iteration")
+    parser.add_argument("--strict", action="store_true", help="Fail on any failure, error or incomplete file")
+    parser.add_argument("--report", action="store_true", help="Update checked-in results after a full comparison")
+    parser.add_argument("--out", type=Path, default=CACHE / "last", help="Directory for per-example results")
+    opts = parser.parse_args()
+    if not (1 <= opts.jobs <= 8 and 1 <= opts.timeout <= 300):
+        parser.error("Use 1–8 jobs and a timeout of 1–300 seconds")
+    if opts.quick and opts.paths:
+        parser.error("Use --quick or explicit paths")
+    binary = opts.binary.resolve()
+    if not binary.is_file():
+        parser.error(f"Build {binary} first or specify --binary")
+    if opts.report and (opts.quick or opts.paths or opts.blood_only or binary != (ROOT / "bin/blood-ruby").resolve()):
+        parser.error("--report requires a full comparison using bin/blood-ruby")
+    CACHE.mkdir(parents=True, exist_ok=True)
+    opts.out.mkdir(parents=True, exist_ok=True)
+    check_image(opts.container, opts.offline)
+    engines = ("blood-ruby",) if opts.blood_only else ENGINES
+    with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+        work = Path(temp)
+        trees = {}
+        # A new extraction per invocation prevents edits to a previous tree
+        # from changing the denominator. Mount only these trees read-only.
+        for name, (rev, _) in SOURCES.items():
+            with tarfile.open(archive(name, opts.offline)) as tar:
+                tar.extractall(work, filter="data")
+            trees[name] = work / f"{name}-{rev}"
+        scopes = QUICK if opts.quick else (opts.paths or GROUPS)
+        paths = sorted({p for scope in scopes for p in files_under(trees["spec"], scope)})
+        harness = work / "harness"
+        harness.mkdir(mode=0o755)
+        for filename in HARNESS:
+            target = harness / filename
+            shutil.copyfile(HERE / filename, target)
+            target.chmod(0o444)
+        binary_copy = work / "blood-ruby"
+        shutil.copyfile(binary, binary_copy)
+        binary_copy.chmod(0o555)
+        meta = {
+            "binary_sha256": digest(binary_copy), "image": IMAGE, "jobs": opts.jobs, "timeout": opts.timeout,
+            "sources": {k: {"commit": v[0], "sha256": v[1]} for k, v in SOURCES.items()},
+            "harness": {f: digest(harness / f) for f in HARNESS},
+            "files_sha256": hashlib.sha256("\n".join(paths).encode()).hexdigest(),
+        }
+        print(f"Running {len(paths):,} files on {', '.join(engines)}", flush=True)
+        raw = opts.out / "examples.jsonl"
+        results = collect(opts, trees, paths, engines, binary_copy, harness, raw)
+    data = summarize(meta, results)
+    (opts.out / "summary.json").write_text(json.dumps(data, indent=2) + "\n")
+    print_results(data, results)
+    print(f"Per-example results in {raw}")
+    if opts.report:
+        if digest(binary) != meta["binary_sha256"]:
+            raise SystemExit("Binary changed during the run")
+        if any(digest(HERE / f) != meta["harness"][f] for f in HARNESS):
+            raise SystemExit("Harness changed during the run")
+        publish(data, ROOT / "results")
+    if opts.strict:
+        for engine in engines:
+            row = data["summary"][engine]
+            if not row["pass"] or row["fail"] or row["error"] or row["incomplete"]:
+                return 1
+            if opts.quick and (row["pass"], row["expectations"]) != (60, 128):
+                print("Unexpected smoke suite coverage", file=sys.stderr)
+                return 1
+        if opts.quick and not opts.blood_only and data["summary"]["shared"] != 60:
+            print("Smoke suite example descriptions or counts differ", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

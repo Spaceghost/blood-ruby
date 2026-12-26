@@ -21,7 +21,7 @@ when "trace"
   require "active_support/core_ext/erb/util"
 
   module Calls
-    LOG = { "underscore" => [], "camelize" => [], "humanize" => [], "blank?" => [], "xml_name_escape" => [] }
+    LOG = %w[underscore camelize humanize pluralize singularize blank? xml_name_escape].to_h { |name| [name, []] }
 
     # Preserve bytes, encoding, subclass and mutability. Keep the raw trace
     # local to this isolated run. Only digests and counts enter the report.
@@ -32,6 +32,16 @@ when "trace"
 
     def underscore(value)
       LOG["underscore"] << Calls.capture(value) if value.instance_of?(String)
+      super
+    end
+
+    def pluralize(value, locale = :en)
+      LOG["pluralize"] << Calls.capture(value) if locale == :en && value.instance_of?(String)
+      super
+    end
+
+    def singularize(value, locale = :en)
+      LOG["singularize"] << Calls.capture(value) if locale == :en && value.instance_of?(String)
       super
     end
 
