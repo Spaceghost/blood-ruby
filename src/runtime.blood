@@ -42,7 +42,6 @@ priv struct Signal {
     file: u64 = 0
 }
 
-@derive(Copy)
 priv struct Handler {
     frame: u64
     start_pc: u64
@@ -55,7 +54,6 @@ priv struct Handler {
     previous: Value = .Nil
 }
 
-@derive(Copy)
 priv struct Frame {
     fun: u64
     receiver: Value

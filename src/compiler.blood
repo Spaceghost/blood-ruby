@@ -25,6 +25,19 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     let file = prog.file.clone()
     b.fun.file = intern(mut prog, file)
     b.fun.name = intern(mut prog, n.text)
+    // Preserve lexical nesting across methods and blocks. A qualified class
+    // declaration adds one scope, even when its name contains several parts.
+    b.fun.nesting = outer.fun.nesting.clone()
+    if b.fun.is_class && n.text != "<<" {
+        let path = n.text.clone()
+        if path.starts_with("::") { path = path[2..].clone() }
+        else if !b.fun.nesting.is_empty() {
+            let outer_name = prog.names[b.fun.nesting[b.fun.nesting.len()-1]]
+            path = "${outer_name}::$path"
+        }
+        let scope = intern(mut prog, path)
+        b.fun.nesting.push(scope)
+    }
     if n.k == .For {
         b.locals.push("")
         b.fun.required = 1

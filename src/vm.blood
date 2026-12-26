@@ -43,7 +43,19 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
             if name == "PI" { return .Float(std.f64.PI) }
             if name == "E" { return .Float(std.f64.E) }
         }
-        let cls = owner
+        let key = qualified(vm, owner, name)
+        if vm.constants.lookup(key) is .Some(v) { return v }
+        if ins.z == 0 {
+            let scopes = vm.code.functions[frame.fun].nesting
+            let i = scopes.len()
+            while i > 0 {
+                i -= 1
+                let path = vm.code.names[scopes[i]]
+                if path == vm.classes[owner].name { continue }
+                if vm.constants.lookup("${path}::$name") is .Some(v) { return v }
+            }
+        }
+        let cls = vm.classes[owner].parent
         while cls != 0 {
             let key = qualified(vm, cls, name)
             if vm.constants.lookup(key) is .Some(v) { return v }

@@ -185,3 +185,31 @@ test "File uses the caller's filesystem and reports missing inputs" {
         end
     "##, "\"data.json\"\n\"measure\"\nfalse\n5\ncafé\nmissing\n")?
 }
+test "nested classes retain lexical constants ahead of superclass lookup" {
+    check_ruby("""
+        TOKEN = "top"
+        class Parent
+          TOKEN = "parent"
+        end
+        module Studio
+          TOKEN = "studio"
+          class Shot < Parent
+            def label
+              [TOKEN, ::TOKEN, self.class::TOKEN]
+            end
+          end
+          class Film
+            def shot
+              [1].map { Shot.new.label }
+            end
+          end
+        end
+        class Studio::Film
+          def outside
+            TOKEN
+          end
+        end
+        f = Studio::Film.new
+        puts f.shot, f.outside
+    """, "studio\ntop\nparent\ntop\n")?
+}

@@ -80,7 +80,10 @@ priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { std.sys.Fs 
     while !parents.is_empty() {
         let parent = parents.pop() ?? 0
         let locals = vm.code.functions[parent].locals.clone()
-        if parents.is_empty() { outer.locals = locals }
+        if parents.is_empty() {
+            outer.locals = locals
+            outer.fun.nesting = vm.code.functions[parent].nesting.clone()
+        }
         else { outer.parents.push(locals) }
     }
     let fun = compile_eval(mut vm.code, vm.heap.cells[text].text, outer) catch {
