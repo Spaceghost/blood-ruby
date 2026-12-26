@@ -80,7 +80,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
             if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
             return block
         },
-        "Binding" | "Method" | "Enumerator" | "MatchData" | "Integer" | "Float" | "Rational" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
+        "Binding" | "Method" | "Enumerator" | "MatchData" | "Integer" | "Float" | "Rational" | "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
             return no_method(mut vm, .Class(k), "new")
         },
         _ => (),
@@ -151,8 +151,6 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         if name == "members" { return struct_method(mut vm, .Class(k), k, name, args, block) }
         if name == "keyword_init?" { return vm.classes[k].keyword_init }
     }
-    if vm.classes[k].name == "Process" { return process_method(mut vm, k, name, args) }
-    if k == vm.encoding_class { return encoding_class_method(mut vm, name, args) }
     if name == "new" { return construct(mut vm, k, args, block) }
     if name is "class_variables" | "class_variable_defined?" | "class_variable_get" | "class_variable_set" | "remove_class_variable" {
         return class_variable(mut vm, k, name, args)
@@ -186,6 +184,8 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if name == "ancestors" || name == "included_modules" || name == "include?" {
         return module_ancestors(mut vm, k, name, args)
     }
+    if vm.classes[k].name == "Process" { return process_method(mut vm, k, name, args) }
+    if k == vm.encoding_class { return encoding_class_method(mut vm, name, args) }
     if vm.classes[k].name == "File" { return file_method(mut vm, k, name, args) }
     if vm.classes[k].name == "BloodRuby::Inflector" { return inflector_method(mut vm, k, name, args) }
     if vm.classes[k].name == "JSON" { return json_method(mut vm, k, name, args) }

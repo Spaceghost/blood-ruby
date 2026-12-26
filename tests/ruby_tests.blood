@@ -435,3 +435,12 @@ test "return with a trailing bare keyword hash" {
         p [name, flags[:size], flags[:precision]]
         "##, "[:decimal, :normal, 3]\n")?
 }
+
+test "built-in modules and classes retain Module reflection" {
+    check_ruby(r##"
+        names = []
+        ObjectSpace.each_object(Module) { |mod| names << mod.name }
+        p [names.include?("Encoding"), names.include?("Process"), Encoding.const_get(:UTF_8).name]
+        p Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond).class
+        "##, "[true, true, \"UTF-8\"]\nInteger\n")?
+}
