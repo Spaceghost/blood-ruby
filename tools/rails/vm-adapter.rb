@@ -80,7 +80,7 @@ if ARGV[0] == "adapter"
   adapter = BloodRuby::ActiveSupport
   raise "missing adapter" unless adapter.enabled?(:pluralize) && adapter.enabled?(:squish)
   adapter.install!(*adapter::METHODS)
-  raise "incomplete installation" unless adapter::METHODS.size == (adapter::METHODS.include?(:unwrapped_html_escape) ? 24 : 23) && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml]).size == 23 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
   raise "missing Unicode override" unless ActiveSupport::Multibyte::Unicode.method(:tidy_bytes).owner == adapter::FastUnicode
   raise "missing string override" unless "".method(:squish).owner == adapter::FastStrings
   raise "missing naming override" unless ActiveSupport::Inflector.method(:pluralize).owner == adapter::FastMethods

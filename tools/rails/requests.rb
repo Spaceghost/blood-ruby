@@ -109,6 +109,10 @@ when "trace"
   ERB::Util.singleton_class.prepend(Calls::Names)
 when "adapter"
   require_relative "activate"
+when "text", "yaml"
+  require "blood_ruby/active_support"
+  adapter = BloodRuby::ActiveSupport
+  adapter.install!(*(mode == "text" ? adapter::DEFAULTS - [:yaml] : [:yaml]))
 when "stock"
   # No additional requires or monkey patches.
 else
@@ -159,7 +163,37 @@ Integer(ENV.fetch("ROUNDS", 7)).times do
     samples[path][:allocations] << count
   end
 end
+# Inspect one more round outside every timer. The digest compares the actual
+# YAML emitted by Active Record without storing data from the fixtures.
+module StreamTrace
+  OUTPUT = []
+  LOOKUPS = []
+
+  def yaml(io = nil, options = {})
+    result = super
+    raise "unexpected YAML sink" if io || !result.instance_of?(String)
+    OUTPUT << [result.encoding.name, result.frozen?, Digest::SHA256.hexdigest(result)]
+    result
+  end
+
+  private
+    def require(path)
+      LOOKUPS << path if path == "stringio"
+      super
+    end
+end
+enabled = if defined?(BloodRuby::ActiveSupport)
+  BloodRuby::ActiveSupport::METHODS.select { |name| BloodRuby::ActiveSupport.enabled?(name) }
+else
+  []
+end
+Psych::Nodes::Stream.prepend(StreamTrace)
+paths.each { |path| raise "extra request changed" unless signatures[path] == fetch_page(path).last }
 data = {
+  slot: Integer(ENV.fetch("ORDER_SLOT", 0)), seed: Integer(ENV.fetch("ORDER_SEED", 27182)),
+  enabled: enabled, psych: Psych::VERSION,
+  yaml: { dumps: StreamTrace::OUTPUT.size, stringio_requires: StreamTrace::LOOKUPS.size,
+          sha256: Digest::SHA256.hexdigest(JSON.generate(StreamTrace::OUTPUT)) },
   mode: mode, ruby: RUBY_DESCRIPTION, rails: Rails.version,
   redmine: Redmine::VERSION.to_s, sqlite: ActiveRecord::Base.connection.select_value("SELECT sqlite_version()"),
   fixtures: { projects: Project.count, issues: Issue.count, users: User.count },

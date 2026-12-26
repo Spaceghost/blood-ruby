@@ -13,7 +13,12 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS = ROOT / "results"
 MODES = ("stock", "adapter")
-PAIRS = 4
+REQUEST_ORDER = (
+    ("stock", "text", "adapter", "yaml"),
+    ("text", "yaml", "stock", "adapter"),
+    ("yaml", "adapter", "text", "stock"),
+    ("adapter", "stock", "yaml", "text"),
+)
 ROUNDS = 7
 
 
@@ -84,8 +89,25 @@ def request_summary(runs):
     keys = list(first["signatures"])
     verify(len(keys) == 6 and all(s[0] == 200 for s in first["signatures"].values()), "Missing HTTP 200")
     results = {}
+    modes = set(REQUEST_ORDER[0])
+    verify(set(runs) == modes, "Missing request modes")
+    methods = runs["text"][0]["enabled"]
+    verify(len(methods) == len(set(methods)) > 0 and "yaml" not in methods, "Invalid text selection")
+    selections = {"stock": [], "text": methods, "yaml": ["yaml"], "adapter": methods + ["yaml"]}
+    trace = first["yaml"]
+    verify(trace["dumps"] > 0 and len(trace["sha256"]) == 64, "Missing YAML trace")
     for mode, blocks in runs.items():
-        for block in blocks:
+        verify(len(blocks) == len(REQUEST_ORDER), "Missing process")
+        for index, block in enumerate(blocks):
+            verify(block["slot"] == REQUEST_ORDER[index].index(mode) and
+                   block["seed"] == 27182 + index, "Unbalanced request order")
+            verify(block["enabled"] == selections[mode], f"Wrong active methods for {mode}")
+            verify(block["psych"] == "5.2.2", "Wrong Psych version")
+            yaml = block["yaml"]
+            lookups = 0 if mode in ("yaml", "adapter") else trace["dumps"]
+            verify(yaml["dumps"] == trace["dumps"] and yaml["sha256"] == trace["sha256"],
+                   "YAML output changed")
+            verify(yaml["stringio_requires"] == lookups, f"Unexpected StringIO lookups in {mode}")
             verify(block["mode"] == mode, "Wrong request mode")
             for name in ("ruby", "redmine", "rails", "sqlite", "fixtures", "signatures"):
                 verify(first[name] == block[name], f"Request mismatch in {name}")
@@ -96,6 +118,8 @@ def request_summary(runs):
         results[mode] = {
             "boot_ms": median(b["boot_ns"] for b in blocks) / 1e6,
             "six_pages_ms": median(totals) / 1e6,
+            "process_medians_ms": [median(totals[i:i + ROUNDS]) / 1e6 for i in range(0, len(totals), ROUNDS)],
+            "yaml": blocks[0]["yaml"],
             "pages": {
                 path: {
                     "ms": median(t for b in blocks for t in b["samples"][path]["ns"]) / 1e6,
@@ -118,7 +142,8 @@ def collect(directory, cpu):
         name = Path(path).name
         verify(digest(ROOT / "pkg" / "components" / name) == checksum, f"Stale local {name}")
         gems[name] = checksum
-    runs = {mode: [read(directory / f"requests-{mode}-{i}.json") for i in range(PAIRS)] for mode in MODES}
+    runs = {mode: [read(directory / f"requests-{mode}-{i}.json") for i in range(len(REQUEST_ORDER))]
+            for mode in ("stock", "text", "yaml", "adapter")}
     replay = {mode: read(directory / f"replay-{mode}.json") for mode in MODES}
     suite = {mode: tests(directory / f"{mode}.log") for mode in MODES}
     verify(suite["stock"] == suite["adapter"], "Stock and adapter tests or skips differ")
@@ -136,6 +161,9 @@ def collect(directory, cpu):
     verify(probe["binary_sha256"] == digest(ROOT / "bin/blood-ruby") ==
            single["executables_sha256"]["blood-ruby"], "Rerun the direct probe and four-way benchmarks on the same binary")
     verify(probe["ruby"] == runs["stock"][0]["ruby"], "Different CRuby versions")
+    yaml_test = (directory / "yaml-emitter.log").read_text().strip()
+    verify(yaml_test == "813 YAML comparisons passed (Psych 5.2.2, stream optimization on)",
+           "Missing installed YAML comparison")
     comparison = int((directory / "parity.log").read_text().split()[0])
     verify(comparison > 0, "No adapter parity checks")
     revision = subprocess.check_output(
@@ -145,9 +173,9 @@ def collect(directory, cpu):
         "utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "runtime_commit": revision, "sha256": probe["binary_sha256"], "cpu": cpu, "cpu_model": single["cpu_model"],
         "gems": gems, "lock_sha256": digest(ROOT / "tools/rails/Redmine.lock"),
-        "versions": {k: runs["stock"][0][k] for k in ("ruby", "redmine", "rails", "sqlite", "fixtures")},
+        "versions": {k: runs["stock"][0][k] for k in ("ruby", "redmine", "rails", "sqlite", "fixtures", "psych")},
         "parser": probe["parser"], "load": probe["load"], "installed": probe["installed"], "inflections": probe["inflections"],
-        "locales": probe["locales"], "decimal": probe["decimal"], "tests": suite, "comparisons": comparison,
+        "locales": probe["locales"], "decimal": probe["decimal"], "tests": suite, "comparisons": comparison, "yaml_test": yaml_test,
         "summary": {"direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
         "samples": {"direct": probe["direct"], "replay": replay, "requests": runs},
     }
@@ -201,6 +229,11 @@ def markdown(data):
     pages = "\n".join(
         f"| `{path}` | {r['ms']:.2f} | {adapter['pages'][path]['ms']:.2f} |"
         for path, r in stock["pages"].items())
+    names = {"stock": "Stock", "text": "Text and naming only", "yaml": "YAML only", "adapter": "Full adapter"}
+    modes = "\n".join(
+        f"| {names[mode]} | {run['boot_ms']:.2f} | {run['six_pages_ms']:.2f} | "
+        f"{', '.join(f'{n:.2f}' for n in run['process_medians_ms'])} | {run['yaml']['stringio_requires']} |"
+        for mode, run in summary["requests"].items())
     skipped = "\n".join(f"- `{s}`" for s in tests["skipped"])
     notes = "There was no overall page speedup in this run." if adapter["six_pages_ms"] >= stock["six_pages_ms"] else \
         "The adapter's median was lower in this run. Small differences can reflect run-to-run variation."
@@ -286,10 +319,26 @@ The table shows medians of seven samples with at least 20,000 operations per sam
 
 ## End-to-end requests on CRuby
 
-Each process loads the unmodified app and warms all six routes. We alternate stock and
-adapter order across four pairs of processes. Each pair uses the same seven seeded
-shuffles. All responses passed status, page title and HTML tag sequence checks.
-The check allows dynamic form tokens, cookies and timestamps to differ.
+Each of 16 processes boots the unmodified app and warms all six routes. The four
+configurations rotate through every position once and follow every other mode once.
+Within each group of four, the route order uses the same seven seeded shuffles.
+All responses passed status, page title and HTML tag sequence checks. The check
+allows dynamic form tokens, cookies and timestamps to differ.
+
+| Configuration | Boot ms | Six pages ms | Individual process medians ms | StringIO requires |
+|---|---:|---:|---|---:|
+{modes}
+
+The final column comes from an extra untimed round per process. Active Record
+made **{stock['yaml']['dumps']} YAML writes** per round. All streams matched on
+bytes, encoding and frozen state. The text configuration uses the defaults with
+`yaml` disabled. The YAML-only configuration changes just the last stream write
+in Psych {v['psych']}. It skips a redundant `require "stringio"` per dump.
+It uses Psych's original emitter and leaves class permissions, aliases and
+loading alone. Other Psych versions keep their own writer. The cost of the
+extra lookup depends on the host, bundle and filesystem.
+
+[Standalone YAML checks](../tools/test-yaml-emitter.rb) · {data['yaml_test']}.
 
 | Median elapsed ms | Stock | With adapter |
 |---|---:|---:|

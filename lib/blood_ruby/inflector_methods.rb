@@ -6,7 +6,11 @@ module BloodRuby
       def tidy_bytes(string, force = false)
         return super unless String === string && string.instance_of?(String)
         return string if string.empty? || string.ascii_only?
-        return super if !force && string.valid_encoding?
+        if !force && string.valid_encoding?
+          # Preserve Rails' scrub semantics (including singleton overrides)
+          # without repeating its ASCII check or allocating an FFI buffer.
+          return string.scrub { |bad| recode_windows1252_chars(bad) }
+        end
         BloodRuby::Inflector.tidy_bytes(string, force) || super
       end
     end
@@ -15,10 +19,19 @@ module BloodRuby
       DEFAULT = Object.new.freeze
       private_constant :DEFAULT
 
-      def blank?
-        answer = BloodRuby::Inflector.blank?(self)
-        return answer unless answer.nil?
-        super
+      if RUBY_ENGINE == "jruby"
+        # A printable leading byte in an ASCII-only string rules out
+        # whitespace. Keep Rails' empty? dispatch and encoding exceptions.
+        def blank?
+          return super unless instance_of?(String) && ascii_only? && (byte = getbyte(0)) && byte > 32
+          empty? || false
+        end
+      else
+        def blank?
+          answer = BloodRuby::Inflector.blank?(self)
+          return answer unless answer.nil?
+          super
+        end
       end
 
       def squish

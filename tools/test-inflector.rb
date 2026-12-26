@@ -465,7 +465,9 @@ mixed = [
   "blå".encode("UTF-16LE"), "§".b, "a".encode("US-ASCII"), "\xff".b.force_encoding("US-ASCII"),
   ActiveSupport::SafeBuffer.new("hello\x80"), Class.new(String).new("a\x81"),
   "é".dup.tap { |s| s.instance_variable_set(:@revision, 42) },
-  "é".dup.tap { |s| def s.scrub = "custom" }
+  "é".dup.tap { |s| def s.scrub = "custom" },
+  "a\x81".dup.tap { |s| def s.scrub = "custom repair" },
+  "å".dup.tap { |s| def s.scrub = yield("\x80") }
 ]
 256.times do |byte|
   mixed << [byte].pack("C").force_encoding(Encoding::UTF_8)

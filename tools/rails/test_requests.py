@@ -1,0 +1,50 @@
+"""Test the four-way Redmine comparison without running Rails."""
+
+import unittest
+from report import REQUEST_ORDER, ROUNDS, request_summary
+
+
+def fixtures():
+    methods = {"stock": [], "text": ["underscore"], "yaml": ["yaml"], "adapter": ["underscore", "yaml"]}
+    paths = [f"/{i}" for i in range(6)]
+    return {mode: [
+        dict(mode=mode, enabled=enabled, seed=27182 + i, slot=group.index(mode),
+             ruby="ruby", redmine="redmine", rails="rails", sqlite="sqlite", fixtures={}, psych="5.2.2",
+             signatures={key: [200, key, "tag digest"] for key in paths},
+             boot_ns=10_000_000, yaml=dict(sha256="f" * 64, dumps=51, stringio_requires=0 if "yaml" in enabled else 51),
+             samples={key: dict(ns=[(i + 1) * 1_000_000] * ROUNDS, allocations=[100] * ROUNDS) for key in paths})
+        for i, group in enumerate(REQUEST_ORDER)] for mode, enabled in methods.items()}
+
+
+class RequestTests(unittest.TestCase):
+    def setUp(self):
+        self.runs = fixtures()
+
+    def test_balanced_order_and_medians(self):
+        slots = set(self.runs)
+        for slot in zip(*REQUEST_ORDER):
+            self.assertEqual(set(slot), slots)
+        self.assertEqual({pair for row in REQUEST_ORDER for pair in zip(row, row[1:])},
+                         {(x, y) for x in slots for y in slots if x != y})
+        row = request_summary(self.runs)["stock"]
+        self.assertEqual(row["six_pages_ms"], 15)
+        self.assertEqual(row["process_medians_ms"], [6, 12, 18, 24])
+
+    def test_no_crossed_modes_or_missing_observations(self):
+        for key, value in (("slot", -1), ("seed", 1), ("psych", "5.3.1"),
+                           ("enabled", ["yaml"]), ("samples", {}), ("signatures", {})):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                runs = fixtures()
+                runs["adapter"][1][key] = value
+                request_summary(runs)
+
+    def test_yaml_streams_and_lookup_counts_must_match(self):
+        for key, value in (("sha256", "a" * 64), ("dumps", 50), ("stringio_requires", 51)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                runs = fixtures()
+                runs["yaml"][1]["yaml"][key] = value
+                request_summary(runs)
+
+
+if __name__ == "__main__":
+    unittest.main()

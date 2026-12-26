@@ -2,8 +2,8 @@
 set -euo pipefail
 [[ "$PWD" == /redmine && "$RAILS_ENV" == test && "$BUNDLE_FROZEN" == true ]]
 ruby_on_core() { taskset -c "$BR_CPU" bundle exec ruby "$@"; }
-adapter=(-I/out/adapter/gems/blood-ruby-inflector-0.8.0/lib:/out/adapter/gems/blood-ruby-activesupport-0.8.0/lib)
-artifacts=(/artifacts/blood-ruby-{inflector,activesupport}-0.8.0.gem)
+adapter=(-I/out/adapter/gems/blood-ruby-inflector-0.9.0/lib:/out/adapter/gems/blood-ruby-activesupport-0.9.0/lib)
+artifacts=(/artifacts/blood-ruby-{inflector,activesupport}-0.9.0.gem)
 install_adapter() {
   BLOOD_RUBY_INFLECTOR_LIB=/artifacts gem install --local --force --ignore-dependencies \
     --install-dir /out/adapter --no-document "${artifacts[@]}"
@@ -20,6 +20,7 @@ case "$1" in
     ;;
   test)
     install_adapter tests
+    ruby_on_core "${adapter[@]}" /work/test-yaml-emitter.rb | tee /out/yaml-emitter.log
     ruby_on_core "${adapter[@]}" /work/test-inflector.rb /redmine | tee /out/parity.log
     files=(test/unit/{issue,project}_test.rb test/unit/lib/redmine/pagination_test.rb
            test/functional/{account,projects,issues}_controller_test.rb)
@@ -55,9 +56,17 @@ case "$1" in
     done
     for i in 0 1 2 3; do
       export ORDER_SEED=$((27182+i))
-      modes=(stock adapter)
-      if (( i % 2 )); then modes=(adapter stock); fi
-      for mode in "${modes[@]}"; do
+      # A balanced Latin square. Each mode occupies each slot once and
+      # follows every other mode once. All four see the same route order.
+      case "$i" in
+        0) modes=(stock text adapter yaml) ;;
+        1) modes=(text yaml stock adapter) ;;
+        2) modes=(yaml adapter text stock) ;;
+        3) modes=(adapter stock yaml text) ;;
+      esac
+      for slot in "${!modes[@]}"; do
+        export ORDER_SLOT=$slot
+        mode=${modes[$slot]}
         ruby_on_core "${adapter[@]}" /work/rails/requests.rb "$mode" "/out/requests-$mode-$i.json"
       done
     done

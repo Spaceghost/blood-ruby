@@ -26,6 +26,16 @@ module BloodRuby
                  tidy_bytes xml_name_escape json_escape html_escape_once]
     # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
     METHODS << :unwrapped_html_escape if RUBY_ENGINE == "ruby" && !RUBY_VERSION.start_with?("3.1.")
+    # Psych 5.2.2 (shipped with CRuby 3.4) unconditionally searches for
+    # stringio on every YAML dump. Other tested releases avoid this lookup.
+    if RUBY_ENGINE == "ruby" && (RUBY_VERSION.start_with?("3.4.") || defined?(::Psych::VERSION))
+      begin
+        require "psych"
+        METHODS << :yaml if ::Psych::VERSION == "5.2.2"
+      rescue LoadError => error
+        raise unless error.path == "psych"
+      end
+    end
     METHODS.freeze
     # Very short calls can cost more over FFI than Ruby's own matchers.
     # Keep them available for explicit selection and backend comparisons.
@@ -40,13 +50,25 @@ module BloodRuby
                     tidy_bytes xml_name_escape].freeze
                else
                  %i[pluralize singularize underscore camelize humanize titleize parameterize
-                    squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
+                    blank? squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
                     tidy_bytes xml_name_escape].freeze
                end
     module FastMethods; end
     module FastStrings; end
     module FastXML; end
     module FastUnicode; end
+    module FastStream; end
+
+    # Only change the final stream write, after Psych has built the tree.
+    # Class permissions, aliases, tags and custom encoders stay with Psych.
+    module StreamWriter
+      def yaml(io = nil, options = {})
+        return super unless instance_of?(::Psych::Nodes::Stream) && defined?(::StringIO)
+        destination = io || ::StringIO.new(+"")
+        ::Psych::Visitors::Emitter.new(destination, options).accept(self)
+        io || destination.string
+      end
+    end
 
     # The order, regexp source and options, and exact replacement bytes
     # of the default English rules agree across Rails 7.2, 8.0 and 8.1.
@@ -194,11 +216,18 @@ module BloodRuby
         select_methods(defined?(::ERB::Util) && ::ERB::Util.singleton_class, FastXML, Inflector::XMLMethods, methods)
         unicode = methods.include?(:tidy_bytes) && ::ActiveSupport::Multibyte::Unicode.singleton_class
         select_methods(unicode, FastUnicode, Inflector::UnicodeMethods, methods)
+        stream = methods.include?(:yaml) && ::Psych::Nodes::Stream
+        if stream && standard_writer?(stream)
+          require "stringio"
+        elsif stream
+          methods = methods - [:yaml]
+        end
+        select_methods(stream, FastStream, StreamWriter, methods)
         @methods = methods.uniq.freeze
       end
 
       def disable!
-        [FastMethods, FastStrings, FastXML, FastUnicode].each do |mod|
+        [FastMethods, FastStrings, FastXML, FastUnicode, FastStream].each do |mod|
           mod.instance_methods(false).each { |name| mod.remove_method(name) }
         end
         @methods = [].freeze
@@ -228,6 +257,16 @@ module BloodRuby
       end
 
       private
+
+      def standard_writer?(stream)
+        return false unless stream.method_defined?(:yaml) && stream.method_defined?(:to_yaml)
+        writer = stream.instance_method(:yaml)
+        writer = writer.super_method if writer.owner == FastStream
+        writer && writer.owner == ::Psych::Nodes::Node &&
+          writer.source_location&.first&.end_with?("/psych/nodes/node.rb") &&
+          writer == stream.instance_method(:to_yaml) &&
+          writer.parameters == [[:opt, :io], [:opt, :options]]
+      end
 
       # Some ERB implementations copy unchanged strings. Only skip the
       # original call when Rails itself returns the same plain ASCII object.

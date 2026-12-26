@@ -129,6 +129,23 @@ The default command still requires a clean run.
   with no HTTP transport. A change to one method may have little effect on
   a controller doing SQL, view rendering and authorization.
 
+The page experiment starts four fresh processes for each selection. It
+compares stock, naming and text only, YAML output only and the full adapter.
+Each group uses one seed for the route shuffles. A balanced Latin square
+gives every selection a turn in each position and after each other selection.
+There are seven timed rounds per process. Each round includes all six pages.
+
+In the pinned CRuby 3.4.13 image, Psych 5.2.2 searches for `stringio` for
+each YAML write. The `yaml` selection moves that lookup to installation and
+uses Psych's emitter for the final stream. Every process checks a separate
+untimed round after its measurements. The report verifies the stream count,
+byte, encoding and frozen-state digest, the lookup count, and the active
+method list. Other Psych versions keep their own code, so this effect can
+vary widely with the bundle. [YAML comparisons](../test-yaml-emitter.rb)
+also check options, aliases, class restrictions, exceptions, threads and
+custom writers. Run `python3 tools/rails/test_requests.py` to test the
+accounting without installing Rails.
+
 See [the current results](../../results/redmine.md) and
 [the raw observations](../../results/redmine.json). Passing a syntax check
 does not establish execution compatibility. A test that runs on CRuby with
