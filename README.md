@@ -1,6 +1,6 @@
 # blood-ruby
 
-[![blood-ruby, a Ruby interpreter written in Blood](site/public/twitter.jpg)](https://spacegho.st/blood-ruby)
+[![blood-ruby, a Ruby interpreter written in Blood](site/public/blood-ruby.png)](https://spacegho.st/blood-ruby)
 
 An experimental Ruby interpreter written in [Blood](https://blood-lang.org/).
 [Try it in the browser](https://spacegho.st/blood-ruby#play) or use the native CLI.

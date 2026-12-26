@@ -30,9 +30,10 @@ checks errors and timeout handling, and exercises the charts and responsive
 layout. Set `POSTER=public/ruby.webp` to regenerate the static fallback from
 the WebGL shader. Font licenses are in `public/fonts`.
 
-With `CHROME` set, `npm run identity --prefix site` renders the social posters,
-multi-resolution favicon and home screen icons directly from the shader, SVG
-marks and typefaces. After release, `node site/test-links.mjs` verifies both
+With `CHROME` set, `npm run identity --prefix site` renders alternate digital posters,
+the multi-resolution favicon and home screen icons from the shader, SVG
+marks and typefaces. The public X and Open Graph cards use the print artwork
+in `public/blood-ruby-x.png` and `public/blood-ruby.png`. After release, `node site/test-links.mjs` verifies both
 paths with X and Open Graph user agents and checks each asset byte for byte.
 
 ## Release

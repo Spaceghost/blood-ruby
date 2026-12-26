@@ -6,8 +6,8 @@ import { readFile } from 'node:fs/promises'
 const canonical = 'https://spacegho.st/blood-ruby'
 const alias = 'https://spacegho.st/blood.rb'
 const cases = [
-  ['Twitterbot/1.0','twitter:image','twitter.jpg'],
-  ['facebookexternalhit/1.1','og:image','opengraph.jpg']
+  ['Twitterbot/1.0','twitter:image','blood-ruby-x.png'],
+  ['facebookexternalhit/1.1','og:image','blood-ruby.png']
 ]
 for (const [agent,field,image] of cases) {
   const headers = {'User-Agent':agent}
@@ -27,7 +27,7 @@ for (const [agent,field,image] of cases) {
   }
   const photo = await fetch(canonical+'/'+image,{headers})
   assert.equal(photo.status,200)
-  assert.equal(photo.headers.get('content-type'),'image/jpeg')
+  assert.equal(photo.headers.get('content-type'),'image/png')
   const file = Buffer.from(await photo.arrayBuffer())
   assert.ok(file.length < 5_000_000)
   assert.deepEqual(file,await readFile(new URL('./public/'+image,import.meta.url)))

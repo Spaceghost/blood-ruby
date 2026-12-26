@@ -12,7 +12,11 @@ cp bin/blood-ruby.wasm "$dir/"
 cp -a notices "$dir/"
 opts=(--sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner)
 tar "${opts[@]}" -cf - notices -C bin blood-ruby | gzip -n > "$dir/files/blood-ruby-linux-x64.tar.gz"
-sources=(Makefile README.md site/public/twitter.jpg package.blood package.lock notices src/*.blood tests/*.blood
+# Keep source tarballs lightweight while preserving the README cover.
+src_metadata=$(mktemp -d)
+trap 'rm -r "$src_metadata"' EXIT
+sed 's|(site/public/blood-ruby.png)|(https://spacegho.st/blood-ruby/blood-ruby.png)|' README.md > "$src_metadata/README.md"
+sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
          bench/*.rb bench/expected.json results/*.json results/README.md tools/*.sh tools/*.py tools/*.rb)
-tar "${opts[@]}" --transform='s,^,blood-ruby/,' -cf - "${sources[@]}" | gzip -n > "$dir/files/blood-ruby-src.tar.gz"
+tar "${opts[@]}" --transform='s,^,blood-ruby/,' -cf - "${sources[@]}" -C "$src_metadata" README.md | gzip -n > "$dir/files/blood-ruby-src.tar.gz"
 (cd "$dir/files" && sha256sum -- *.tar.gz > SHA256SUMS)
