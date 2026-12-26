@@ -82,7 +82,9 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
                 if inspect { return "#<Encoding:$name>" }
                 return name.clone()
             }
-            if vm.heap.cells[i].klass == vm.regexp_class {
+            let data = data_layout(vm, vm.heap.cells[i].klass)
+            if data != NO_SLOT { return data_display(vm, i, data, mut path) }
+            if vm.heap.cells[i].regexp {
                 let flags = regexp_flags(vm.heap.cells[i].home)
                 let source = vm.heap.cells[i].text
                 if inspect { return "/$source/$flags" }

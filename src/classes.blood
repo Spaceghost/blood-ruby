@@ -133,6 +133,8 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
     let init = symbol_id(mut vm, "initialize")
     if lookup_method(vm, k, init, false) is .Some(m) {
         let _ = invoke_method(mut vm, m, obj, args, block)
+    } else if inherits(vm, k, vm.regexp_class) {
+        return initialize_regexp(mut vm, obj, args)
     } else if obj is .String(_) | .Hash(_) | .Array(_) {
         return collection_init(mut vm, obj, args, block)
     } else if args.len() > 0 {

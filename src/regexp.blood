@@ -1,7 +1,7 @@
 namespace blood_ruby
 
 priv fn is_regexp(vm: Vm, v: Value) -> bool {
-    v is .Object(i) && vm.heap.cells[i].klass == vm.regexp_class
+    v is .Object(i) && vm.heap.cells[i].regexp
 }
 
 priv fn regexp_flags(options: u64) -> str {
@@ -494,4 +494,14 @@ priv fn matcher_options(text: str) -> str {
     }
     out.push(text[start..])
     out
+}
+priv fn initialize_regexp(mut vm: Vm, obj: Value, args: [Value]) -> Value {
+    let id = cell_id(obj)
+    if vm.heap.cells[id].regexp { return problem(mut vm, "TypeError", "already initialized regexp") }
+    let .Object(pattern) = regexp_new(mut vm, args) else { return .Nil }
+    vm.heap.cells[id].text = vm.heap.cells[pattern].text.clone()
+    vm.heap.cells[id].meta = vm.heap.cells[pattern].meta
+    vm.heap.cells[id].home = vm.heap.cells[pattern].home
+    vm.heap.cells[id].regexp = true
+    obj
 }

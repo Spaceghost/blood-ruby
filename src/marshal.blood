@@ -1,0 +1,90 @@
+namespace blood_ruby
+
+// Ruby's Marshal 4.8 format has independent object and symbol link tables.
+// The IO form consumes exactly one record, so concatenated records work.
+priv fn init_marshal(mut vm: Vm) {
+    let k = create_class(mut vm, "Marshal", 0, true)
+    let owner = singleton_owner(mut vm, .Class(k))
+    native_methods(mut vm, owner, "dump load", .Public)
+    let load = symbol_id(mut vm, "load")
+    let restore = symbol_id(mut vm, "restore")
+    if vm.classes[owner].methods.lookup(load) is .Some(method) {
+        vm.classes[owner].methods.insert(restore, method)
+    }
+    vm.constants.insert("Marshal::MAJOR_VERSION", .Int(4))
+    vm.constants.insert("Marshal::MINOR_VERSION", .Int(8))
+}
+
+priv fn marshal_send(mut vm: Vm, value: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return .Nil }
+    let key = symbol_id(mut vm, name)
+    send(mut vm, value, key, args, .Nil)
+}
+
+priv fn marshal_binmode(mut vm: Vm, io: Value) needs { RubyRuntime } {
+    if responds(vm, io, "binmode") { let _ = marshal_send(mut vm, io, "binmode", []) }
+}
+
+priv fn marshal_dump(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() || args.len() > 3 { return wrong_count(mut vm, args.len(), 1) }
+    let limit: i64 = -1
+    let io = Value.Nil
+    if args.len() > 1 {
+        if args.len() == 2 && args[1] is .Int(n) { limit = n }
+        else {
+            io = args[1]
+            if !responds(vm, io, "write") { return problem(mut vm, "TypeError", "instance of IO needed") }
+            if args.len() == 3 {
+                let n = implicit_int(mut vm, args[2])
+                if vm.signal.kind != .Normal { return .Nil }
+                let .Int(i) = n else { return too_large(mut vm) }
+                limit = i
+            }
+            marshal_binmode(mut vm, io)
+        }
+    }
+    let w = MarshalWriter { limit }
+    dump_value(mut vm, mut w, args[0], 0)
+    if vm.signal.kind != .Normal { return .Nil }
+    let result = encoded_value(mut vm.heap, w.data, .Binary)
+    if io == .Nil { return result }
+    vm.roots.push(result)
+    let _ = marshal_send(mut vm, io, "write", [result])
+    io
+}
+
+priv fn marshal_load(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    let argc = args.len()
+    let freeze = false
+    if argc > 1 && args[argc-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        argc -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let opt = vm.heap.cells[h].items[2*i]
+            if !(opt is .Symbol(key) && vm.code.names[key] == "freeze") {
+                let label = show_value(vm, opt, true)
+                return problem(mut vm, "ArgumentError", "unknown keyword: $label")
+            }
+            freeze = truth(vm.heap.cells[h].items[2*i+1])
+        }
+    }
+    if argc == 0 || argc > 2 { return wrong_count(mut vm, argc, 1) }
+    let callback = if argc == 2 { args[1] } else { Value.Nil }
+    let r = MarshalReader { freeze, callback }
+    let input = args[0]
+    if !(input is .String(_)) && responds(vm, input, "to_str") {
+        input = implicit_string(mut vm, input)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    if input is .String(id) { r.data = string_bytes(vm.heap.cells[id]) }
+    else if responds(vm, input, "read") && responds(vm, input, "getbyte") {
+        r.io = input
+        marshal_binmode(mut vm, input)
+    } else { return problem(mut vm, "TypeError", "instance of IO needed") }
+    let major = load_byte(mut vm, mut r)
+    let minor = load_byte(mut vm, mut r)
+    if vm.signal.kind != .Normal { return .Nil }
+    if major != 4 || minor > 8 {
+        return problem(mut vm, "TypeError", "incompatible marshal file format (can't be read)\n\tformat version 4.8 required; $major.$minor given")
+    }
+    load_value(mut vm, mut r, 0)
+}

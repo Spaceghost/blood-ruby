@@ -112,6 +112,8 @@ priv struct Vm {
     unbound_class: u64 = 0
     binding_class: u64 = 0
     struct_class: u64 = 0
+    data_class: u64 = NO_SLOT
+    weak_map_class: u64 = NO_SLOT
     masked: Map<u64, bool> = Map.new()
     custom_index: bool = false
     set_loaded: bool = false
@@ -274,7 +276,10 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     init_encodings(mut vm, std_error)
     init_fibers(mut vm, std_error)
     init_random(mut vm)
+    init_data(mut vm)
+    init_marshal(mut vm)
     let _ = create_class(mut vm, "ObjectSpace", 0, true)
+    init_weak_map(mut vm)
     if !(std.os.target() is .Wasm) {
         let process = create_class(mut vm, "Process", 0, true)
         let methods = singleton_owner(mut vm, .Class(process))

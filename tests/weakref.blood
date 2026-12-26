@@ -1,0 +1,69 @@
+namespace blood_ruby
+
+test "weak keys and values expire before their heap indices can be reused" {
+    check_ruby(r##"
+        require "weakref"
+        def build_map(map)
+          key = Object.new
+          value = Object.new
+          map[key] = :a
+          map[:value] = value
+          [WeakRef.new(key), WeakRef.new(value)]
+        end
+        m = ObjectSpace::WeakMap.new
+        refs = build_map(m)
+        anchor = Object.new
+        m[anchor] = true
+        m[:saved] = anchor
+        m[:nothing] = nil
+        GC.start
+        5000.times { Object.new }
+        GC.start
+        p [m.size, m[anchor], m[:saved].equal?(anchor), m.include?(:nothing), m.include?(:value)]
+        refs.each do |ref|
+          begin
+            ref.__getobj__
+            puts "stale"
+          rescue WeakRef::RefError => e
+            p e.class
+          end
+        end
+        p refs.any?(&:weakref_alive?)
+        [true,false,nil,42,:hello].each do |v|
+          r = WeakRef.new(v)
+          GC.start
+          p [!!r.weakref_alive?,r.__getobj__.equal?(v)]
+        end
+        "##, "[3, true, true, true, false]\nWeakRef::RefError\nWeakRef::RefError\nfalse\n[true, true]\n[true, true]\n[true, true]\n[true, true]\n[true, true]\n")?
+}
+
+test "WeakMap uses identity, retains nil values and permits collection during iteration" {
+    check_ruby(r##"
+        m = ObjectSpace::WeakMap.new
+        a = "same".dup
+        b = "same".dup
+        m[a] = 4
+        m[b] = 5
+        m[:key] = nil
+        p [m.length,m[a],m[b],m["same"],m.key?(:key)]
+        p m.each { |k,v| GC.start }.equal?(m)
+        p m.delete(a),m.delete(a){:missing},m[b],m.length
+        "##, "[3, 4, 5, nil, true]\ntrue\n4\n:missing\n5\n2\n")?
+}
+
+test "Singleton keeps per-class instances and restores their identity through Marshal" {
+    check_ruby(r##"
+        require "singleton"
+        class Hub
+          include Singleton
+        end
+        class ChildHub < Hub; end
+        h = Hub.instance
+        p [Hub.instance.equal?(h), ChildHub.instance.class, ChildHub.instance.equal?(h)]
+        p Marshal.load(Marshal.dump(h)).equal?(h)
+        copy = Hub.clone
+        p copy.instance.class.equal?(copy), copy.instance.equal?(h)
+        p [Hub.respond_to?(:allocate), Hub.respond_to?(:new), Hub.respond_to?(:new,true)]
+        p [h._dump(2), require("singleton")]
+        "##, "[true, ChildHub, false]\ntrue\ntrue\nfalse\n[false, false, true]\n[\"\", false]\n")?
+}

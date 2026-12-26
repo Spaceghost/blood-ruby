@@ -1,0 +1,171 @@
+namespace blood_ruby
+
+// Check length fields against the input before allocating. A stream may
+// contain more records, so never read ahead into the next one.
+priv struct MarshalReader {
+    data: Vec<u8> = []
+    pos: u64 = 0
+    io: Value = .Nil
+    callback: Value = .Nil
+    freeze: bool = false
+    symbols: Vec<Value> = []
+    objects: Vec<Value> = []
+    pending: Vec<bool> = []
+    strings: Map<str, Value> = Map.new()
+}
+
+priv fn load_truncated(mut vm: Vm, r: MarshalReader) -> Value {
+    if vm.signal.kind != .Normal { return .Nil }
+    if r.io != .Nil { return problem(mut vm, "EOFError", "end of file reached") }
+    problem(mut vm, "ArgumentError", "marshal data too short")
+}
+
+priv fn load_byte(mut vm: Vm, mut r: MarshalReader) -> u8 needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return 0 }
+    if r.io != .Nil {
+        let byte = marshal_send(mut vm, r.io, "getbyte", [])
+        if byte is .Int(i) && i >= 0 && i <= 255 { return i.to_u8() }
+    } else if r.pos < r.data.len() {
+        let byte = r.data[r.pos]
+        r.pos += 1
+        return byte
+    }
+    let _ = load_truncated(mut vm, r)
+    0
+}
+
+priv fn load_bytes(mut vm: Vm, mut r: MarshalReader, size: u64) -> Vec<u8> needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return [] }
+    if r.io == .Nil {
+        if size > r.data.len() - r.pos { let _ = load_truncated(mut vm, r); return [] }
+        let start = r.pos
+        r.pos += size
+        return r.data.slice(start, r.pos)
+    }
+    let data: Vec<u8> = []
+    while data.len() < size {
+        let n = std.num.min(65536, size-data.len())
+        let part = marshal_send(mut vm, r.io, "read", [.Int(n.to_i64())])
+        let .String(id) = part else { let _ = load_truncated(mut vm, r); return [] }
+        let got = bytesize(vm.heap.cells[id])
+        if got == 0 || got > n { let _ = load_truncated(mut vm, r); return [] }
+        append_bytes(mut data, vm.heap.cells[id].text, vm.heap.cells[id].octets)
+    }
+    data
+}
+
+priv fn load_long(mut vm: Vm, mut r: MarshalReader) -> i64 needs { RubyRuntime } {
+    let byte = load_byte(mut vm, mut r).to_u64()
+    if byte == 0 { return 0 }
+    if byte >= 5 && byte < 128 { return byte.to_i64()-5 }
+    if byte >= 128 && byte < 252 { return byte.to_i64()-251 }
+    let count = if byte < 128 { byte } else { 256-byte }
+    let value: u64 = 0
+    for i in 0..count {
+        let next = load_byte(mut vm, mut r)
+        value |= next.to_u64() << (8*i)
+    }
+    if byte < 128 { value.to_i64() } else { value.to_i64() - (1i64 << (8*count).to_i64()) }
+}
+
+priv fn load_size(mut vm: Vm, mut r: MarshalReader, kind: str) -> u64 needs { RubyRuntime } {
+    let size = load_long(mut vm, mut r)
+    if vm.signal.kind != .Normal { return 0 }
+    if size < 0 || size > 268435456 {
+        let _ = problem(mut vm, "ArgumentError", "negative $kind size (or size too big)")
+        return 0
+    }
+    if r.io == .Nil && size.to_u64() > r.data.len()-r.pos {
+        let _ = load_truncated(mut vm, r)
+        return 0
+    }
+    size.to_u64()
+}
+
+priv fn load_blob(mut vm: Vm, mut r: MarshalReader) -> Vec<u8> needs { RubyRuntime } {
+    let size = load_size(mut vm, mut r, "string")
+    load_bytes(mut vm, mut r, size)
+}
+
+priv fn load_text(mut vm: Vm, mut r: MarshalReader) -> str needs { RubyRuntime } {
+    let bytes = load_blob(mut vm, mut r)
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return text }
+    octet_text(bytes)
+}
+
+priv fn load_integer(mut vm: Vm, mut r: MarshalReader) -> Value needs { RubyRuntime } {
+    let sign = load_byte(mut vm, mut r)
+    let words = load_size(mut vm, mut r, "bignum")
+    if vm.signal.kind != .Normal { return .Nil }
+    if words > std.bigint.MAX_LIMBS * 4 { return too_large(mut vm) }
+    let bytes = load_bytes(mut vm, mut r, words * 2)
+    if vm.signal.kind != .Normal { return .Nil }
+    if words == 0 { return .Int(0) }
+    let digits = "0123456789abcdef"
+    let hex: Vec<u8> = Vec.with_capacity(words*4)
+    for i in 0..bytes.len() {
+        let b = bytes[bytes.len()-i-1].to_u64()
+        hex.push(digits.byte(b >> 4))
+        hex.push(digits.byte(b & 15))
+    }
+    let text = std.text.from_utf8(hex) ?? ""
+    let number = std.bigint.BigInt.parse_radix(text, 16) catch {
+        std.Malformed { .. } => { return problem(mut vm, "ArgumentError", "invalid bignum") }
+    }
+    if sign == '-' { number = number.neg() }
+    large_value(mut vm.heap, number)
+}
+
+priv fn load_float(text: str) -> f64 {
+    if text == "nan" { return std.f64.NAN }
+    if text == "inf" { return std.f64.INFINITY }
+    if text == "-inf" { return -std.f64.INFINITY }
+    if text == "-0" { return -0.0 }
+    ruby_float(text)
+}
+
+priv fn load_symbol(mut vm: Vm, mut r: MarshalReader, tag: u8, vars: bool, depth: u64) -> Value needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return .Nil }
+    if tag == ';' {
+        let index = load_long(mut vm, mut r)
+        if vm.signal.kind != .Normal { return .Nil }
+        if index < 0 || index.to_u64() >= r.symbols.len() { return problem(mut vm, "ArgumentError", "bad symbol") }
+        return r.symbols[index.to_u64()]
+    }
+    if tag != ':' { return problem(mut vm, "ArgumentError", "dump format error for symbol") }
+    let name = load_text(mut vm, mut r)
+    if vm.signal.kind != .Normal { return .Nil }
+    let value = Value.Symbol(symbol_id(mut vm, name))
+    r.symbols.push(value)
+    if vars { load_fields(mut vm, mut r, value, depth+1) }
+    value
+}
+
+priv fn load_name(mut vm: Vm, mut r: MarshalReader, depth: u64) -> str needs { RubyRuntime } {
+    if depth >= 512 { let _ = problem(mut vm, "ArgumentError", "exceed depth limit"); return "" }
+    let tag = load_byte(mut vm, mut r)
+    let vars = tag == 'I'
+    if vars { tag = load_byte(mut vm, mut r) }
+    let sym = load_symbol(mut vm, mut r, tag, vars, depth)
+    method_text(vm, sym)
+}
+
+priv fn load_class(mut vm: Vm, name: str, tag: u8) -> u64 needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return 0 }
+    if name.starts_with("#") {
+        let _ = problem(mut vm, "ArgumentError", "can't retrieve anonymous class $name")
+        return 0
+    }
+    let value = vm.constants.lookup(name) ?? Value.Nil
+    if vm.features.autoloads.contains(name) { value = resolve_autoload(mut vm, name, value) }
+    if vm.signal.kind != .Normal { return 0 }
+    let .Class(k) = value else {
+        let _ = problem(mut vm, "ArgumentError", "undefined class/module $name")
+        return 0
+    }
+    if tag != 'M' && vm.classes[k].is_module != (tag == 'm') {
+        let kind = if tag == 'm' { "module" } else { "class" }
+        let _ = problem(mut vm, "ArgumentError", "$name does not refer to $kind")
+    }
+    k
+}

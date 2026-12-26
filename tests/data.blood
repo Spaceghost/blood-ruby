@@ -1,0 +1,32 @@
+namespace blood_ruby
+
+test "Data members use immutable storage across constructors, inheritance and deserialization" {
+    check_ruby(r##"
+        Point = Data.define(:x,:y) do
+          def norm = x*x+y*y
+        end
+        class Label < Point
+          def initialize(x:,y: 0)
+            super(x: x, y: y)
+          end
+        end
+        p Point[3,4], Point[x: 3, y: 4].norm
+        a = Point.new(2,4)
+        p a.instance_variables, a.frozen?, a.dup.frozen?
+        p a.with(x: 7), a.to_h, a.deconstruct, a.deconstruct_keys([:y])
+        p a == Point.new(2.0,4), a.eql?(Point.new(2.0,4))
+        p Label.new(x: 7), Label.members, a.with.equal?(a)
+        p a.hash == Point[2,4].hash
+        p Marshal.load(Marshal.dump(a)) == a
+        "##, "#<data Point x=3, y=4>\n25\n[]\ntrue\ntrue\n#<data Point x=7, y=4>\n{x: 2, y: 4}\n[2, 4]\n{y: 4}\ntrue\nfalse\n#<data Label x=7, y=0>\n[:x, :y]\ntrue\ntrue\ntrue\n")?
+}
+
+test "index calls pass keywords while Array literals retain positional hashes" {
+    check_ruby(r##"
+        obj = Object.new
+        def obj.[](*args, **opts)
+          [args,opts]
+        end
+        p obj[a: 1], obj[{a: 1}], obj[1,b: 2], obj[[a: 4]]
+        "##, "[[], {a: 1}]\n[[{a: 1}], {}]\n[[1], {b: 2}]\n[[[{a: 4}]], {}]\n")?
+}

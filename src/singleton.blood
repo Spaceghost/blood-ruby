@@ -1,0 +1,52 @@
+namespace blood_ruby
+
+priv fn require_singleton(mut vm: Vm) -> Value needs { RubyRuntime } {
+    ensure_threads(mut vm)
+    if vm.signal.kind != .Normal { return .Nil }
+    require_embedded(mut vm, "singleton.rb", r##"
+module Singleton
+  module ClassMethods
+    def instance
+      return @__singleton_instance__ if @__singleton_instance__
+      @__singleton_guard__ ||= ::Mutex.new
+      @__singleton_guard__.synchronize do
+        @__singleton_instance__ ||= new
+      end
+    end
+
+    def _load(data)
+      instance
+    end
+
+    def clone(*args, **kwargs)
+      copy = super
+      copy.instance_variable_set(:@__singleton_instance__, nil)
+      copy.instance_variable_set(:@__singleton_guard__, ::Mutex.new)
+      copy
+    end
+  end
+
+  def self.append_features(target)
+    raise TypeError, "Singleton can only be included in a class" unless target.is_a?(Class)
+    super
+  end
+
+  def self.included(target)
+    target.extend(ClassMethods)
+    target.private_class_method(:new, :allocate)
+  end
+
+  def _dump(depth = -1)
+    ""
+  end
+
+  def clone(*args, **kwargs)
+    raise TypeError, "can't clone instance of singleton #{self.class}"
+  end
+
+  def dup
+    raise TypeError, "can't dup instance of singleton #{self.class}"
+  end
+end
+"##)
+}

@@ -25,7 +25,7 @@ priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
         clone.forward_keywords = false
     }
     if !keep_frozen {
-        clone.frozen = false
+        clone.frozen = v is .Object(_) && data_layout(vm, clone.klass) != NO_SLOT
         clone.singleton = NO_SLOT
     }
     let i = alloc(mut vm.heap, clone)

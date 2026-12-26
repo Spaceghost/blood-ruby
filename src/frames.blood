@@ -247,6 +247,17 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
         let name = vm.code.names[m.id].clone()
         return comparable_method(mut vm, recv, name, args)
     }
+    if m.kind == .Native && (m.owner == vm.weak_map_class || data_method_owner(vm, m.owner)) {
+        let top = vm.roots.len()
+        vm.roots.push(recv)
+        vm.roots.push(block)
+        for arg in args { vm.roots.push(arg) }
+        let name = vm.code.names[m.id].clone()
+        let out = if m.owner == vm.weak_map_class { weak_map_method(mut vm, recv, name, args, block) }
+                  else { data_method(mut vm, recv, m.owner, name, args, block) }
+        vm.roots.truncate(top)
+        return out
+    }
     if m.kind == .Native { return call_builtin(mut vm, recv, m.id, args, block) }
     if m.kind == .Reader {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
@@ -341,11 +352,20 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
             if hook == "included" || hook == "extended" || hook == "prepended" || hook == "inherited" { return .Nil }
         }
         if vm.code.names[name] == "initialize" {
+            if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.regexp_class) {
+                return initialize_regexp(mut vm, recv, args)
+            }
             if recv is .String(_) | .Array(_) | .Hash(_) { return collection_init(mut vm, recv, args, block) }
             if args.is_empty() { return .Nil }
         } else if recv is .Array(_) | .String(_) | .Hash(_) {
             let native = vm.code.names[name].clone()
             return builtin(mut vm, recv, native, args, block)
+        }
+        if vm.code.symbols.lookup("method_missing") is .Some(missing) && missing != name &&
+           find_method(vm, recv, missing) is .Some(method) {
+            let forwarded: Vec<Value> = [.Symbol(name)]
+            for arg in args { forwarded.push(arg) }
+            return invoke_method(mut vm, method, recv, forwarded, block)
         }
         return no_method(mut vm, recv, "super")
     }
@@ -361,12 +381,6 @@ test "class bodies carry control transfers through ensure to enclosing loops" {
         i = 0
         result = while true
           i += 1
-        if vm.code.symbols.lookup("method_missing") is .Some(missing) && missing != name &&
-           find_method(vm, recv, missing) is .Some(method) {
-            let forwarded: Vec<Value> = [.Symbol(name)]
-            for arg in args { forwarded.push(arg) }
-            return invoke_method(mut vm, method, recv, forwarded, block)
-        }
           $$i = i
           class Outer
             class Inner
@@ -387,6 +401,13 @@ test "class bodies carry control transfers through ensure to enclosing loops" {
 }
 priv fn bind_keywords(mut vm: Vm, fun: Function, base: u64, keywords: Value) -> bool {
     let rest = fun.keyword_rest
+    if rest != NO_SLOT && fun.locals[rest] == "nil" {
+        if keywords is .Hash(id) && !vm.heap.cells[id].items.is_empty() {
+            let _ = problem(mut vm, "ArgumentError", "no keywords accepted")
+            return false
+        }
+        return true
+    }
     let extra = if rest != NO_SLOT { alloc(mut vm.heap, Cell {}) } else { NO_SLOT }
     if rest != NO_SLOT { vm.regs[base + rest] = .Hash(extra) }
     let missing: Vec<str> = []
@@ -401,13 +422,6 @@ priv fn bind_keywords(mut vm: Vm, fun: Function, base: u64, keywords: Value) -> 
     if !missing.is_empty() { return invalid_keywords(mut vm, "missing", missing) }
     if keywords is .Hash(id) {
         let unknown: Vec<str> = []
-    if rest != NO_SLOT && fun.locals[rest] == "nil" {
-        if keywords is .Hash(id) && !vm.heap.cells[id].items.is_empty() {
-            let _ = problem(mut vm, "ArgumentError", "no keywords accepted")
-            return false
-        }
-        return true
-    }
         let i: u64 = 0
         while i < vm.heap.cells[id].items.len() {
             let key = vm.heap.cells[id].items[i]

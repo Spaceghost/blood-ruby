@@ -1,0 +1,88 @@
+namespace blood_ruby
+
+test "Marshal 4.8 binary records, numbers, encodings and cyclic references" {
+    check_ruby(r##"
+        data = ["a",:x,:x,123,-124,true,false,nil]
+        wire = Marshal.dump(data)
+        p [Marshal::MAJOR_VERSION, Marshal::MINOR_VERSION, wire.encoding.name, wire.unpack1("H*")]
+        p Marshal.restore(wire)
+        p Marshal.dump([2**63,-2**63, 1.25,0.00001,100.0,-0.0]).unpack1("H*")
+        p Marshal.load("\x04\b[\bi\xff\x7f:\x06x;\x00".b)
+        s = "雪".encode("UTF-16BE")
+        a = [s,s,:"雪",Rational(-2,3)]
+        a << a
+        b = Marshal.load(Marshal.dump(a))
+        p [b[0].encoding.name,b[0].bytes,b[0].equal?(b[1]), b[2], b[3], b.equal?(b[-1])]
+        "##, "[4, 8, \"ASCII-8BIT\", \"04085b0d49220661063a0645543a06783b0669017b69ff84544630\"]\n[\"a\", :x, :x, 123, -124, true, false, nil]\n\"04085b0b6c2b0900000000000000806c2d0900000000000000806609312e3235660931652d35660831653266072d30\"\n[-129, :x, :x]\n[\"UTF-16BE\", [150, 234], true, :雪, (-2/3), true]\n")?
+}
+
+test "Marshal rejects truncated input, bad links, oversized lengths and unsupported objects" {
+    check_ruby(r##"
+        ["", "\x04", "\x04\b", "\x04\b[\t0", "\x04\b@\x06", "\x04\b;\x00", "\x04\b\"\x04\xff\xff\xff\x7f", "\x05\x00"].each do |s|
+          begin
+            Marshal.load(s)
+          rescue => e
+            p e.class
+          end
+        end
+        [lambda {Marshal.dump([1],1)}, lambda {Marshal.dump(proc {})}, lambda {Marshal.dump(Hash.new { 2 })}].each do |f|
+          begin
+            f.call
+          rescue => e
+            p e.class
+          end
+        end
+        "##, "ArgumentError\nArgumentError\nArgumentError\nArgumentError\nArgumentError\nArgumentError\nArgumentError\nTypeError\nArgumentError\nTypeError\nTypeError\n")?
+}
+
+test "Marshal visitor order, freezing and string interning" {
+    check_ruby(r##"
+        s = 'ok'
+        p Marshal.load(Marshal.dump([s,s,:x,:x]), proc{|v| p [:seen,v]; v.is_a?(String) ? v+"!" : v})
+        a = ["aa","aa",{"x"=>["xxx"]}]
+        v = Marshal.restore(Marshal.dump(a),freeze: true)
+        p [v.frozen?, v[0].frozen?, v[0].equal?(v[1]),v[2]["x"].frozen?]
+        p Marshal.method(:restore) == Marshal.method(:load)
+        "##, "[:seen, true]\n[:seen, \"ok\"]\n[:seen, \"ok\"]\n[:seen, :x]\n[:seen, [\"ok!\", \"ok!\", :x, :x]]\n[\"ok!\", \"ok!\", :x, :x]\n[true, true, true, true]\ntrue\n")?
+}
+
+test "Marshal consumes exactly one object from an IO" {
+    check_ruby(r##"
+        require 'stringio'
+        a = []
+        a << a
+        io = StringIO.new("".b)
+        p Marshal.dump(a,io).equal?(io)
+        Marshal.dump([1,:hello],io)
+        io.rewind
+        v = Marshal.load(io)
+        p v.equal?(v[0])
+        p Marshal.load(io)
+        begin
+          Marshal.load(io)
+        rescue => ex
+          p ex.class
+        end
+        "##, "true\ntrue\n[1, :hello]\nEOFError\n")?
+}
+
+test "Marshal hooks retain cycles and repeated references across garbage collection" {
+    check_ruby(r##"
+        class Cache
+          attr_reader :a
+          def initialize; @a="ok"; end
+          def marshal_dump; [@a,self]; end
+          def marshal_load(data); GC.start; @a=data[0]; @identity = data[1].equal?(self); end
+        end
+        class Token
+          def _dump(depth); "k#{depth}"; end
+          def self._load(str); GC.start; [str, str.encoding.name]; end
+        end
+        c = Cache.new
+        t = Token.new
+        d = Marshal.dump([c,c,t,t])
+        puts d.unpack1("H*")
+        x = Marshal.load(d)
+        p x[0].a, x[0].instance_variable_get(:@identity), x[0].equal?(x[1]),x[2],x[2].equal?(x[3])
+        "##, "04085b09553a0a43616368655b074922076f6b063a0645544006400649753a0a546f6b656e086b2d31063b06544009\n\"ok\"\ntrue\ntrue\n[\"k-1\", \"UTF-8\"]\ntrue\n")?
+}

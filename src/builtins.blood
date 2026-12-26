@@ -38,6 +38,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
        !(name is "__send__" | "__id__" | "==" | "!=" | "equal?" | "!" | "instance_eval" | "instance_exec" | "initialize") {
         return no_method(mut vm, recv, name)
     }
+    if (name == "dump" || name == "load" || name == "restore") && recv is .Class(k) && vm.classes[k].name == "Marshal" {
+        if name == "dump" { return marshal_dump(mut vm, args) }
+        return marshal_load(mut vm, args)
+    }
     if recv is .Class(k) && (name == "__clock" || name == "__wait") && vm.classes[k].name == "Thread" {
         return thread_clock(mut vm, name, first)
     }

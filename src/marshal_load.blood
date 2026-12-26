@@ -1,0 +1,298 @@
+namespace blood_ruby
+
+// Keep every object on the VM's root stack for the life of Marshal.load.
+// User hooks, hash methods and the optional visitor can all trigger GC.
+priv fn load_keep(mut vm: Vm, mut r: MarshalReader, index: u64, value: Value) -> Value {
+    vm.roots.push(value)
+    r.objects[index] = value
+    value
+}
+
+priv fn load_visit(mut vm: Vm, r: MarshalReader, value: Value) -> Value needs { RubyRuntime } {
+    if r.callback == .Nil || vm.signal.kind != .Normal { return value }
+    let result = marshal_send(mut vm, r.callback, "call", [value])
+    vm.roots.push(result)
+    result
+}
+
+priv fn load_freeze(mut vm: Vm, mut r: MarshalReader, value: Value) -> Value {
+    let id = cell_id(value)
+    if !r.freeze || id == NO_SLOT { return value }
+    vm.heap.cells[id].frozen = true
+    if value is .String(_) && class_of(vm, value) == 8 && vm.heap.cells[id].fields.is_empty() &&
+       vm.heap.cells[id].singleton == NO_SLOT {
+        let key = "${encoding_name(vm.heap.cells[id].encoding)}:${vm.heap.cells[id].text}"
+        if r.strings.lookup(key) is .Some(other) { return other }
+        r.strings.insert(key, value)
+    }
+    value
+}
+
+priv fn load_fields(mut vm: Vm, mut r: MarshalReader, obj: Value, depth: u64) needs { RubyRuntime } {
+    let count = load_size(mut vm, mut r, "instance variable")
+    let id = cell_id(obj)
+    for _ in 0..count {
+        let name = load_name(mut vm, mut r, depth)
+        let value = load_value(mut vm, mut r, depth)
+        if vm.signal.kind != .Normal { return }
+        if (name == "E" || name == "encoding") && obj is .String(_) {
+            let enc = Charset.Binary
+            if name == "E" { enc = if truth(value) { .Utf8 } else { .Ascii } }
+            else if charset(vm, value) is .Some(encoding) { enc = encoding }
+            else {
+                let label = method_text(vm, value)
+                let _ = problem(mut vm, "ArgumentError", "unknown encoding $label")
+                return
+            }
+            let bytes = string_bytes(vm.heap.cells[id])
+            replace_bytes(mut vm.heap.cells[id], bytes, enc)
+        } else if obj is .Range(_) && name == "begin" { vm.heap.cells[id].items[0] = value }
+        else if obj is .Range(_) && name == "end" { vm.heap.cells[id].items[1] = value }
+        else if obj is .Range(_) && name == "excl" { vm.heap.cells[id].flag = truth(value) }
+        else if name == "mesg" && obj is .Object(_) && inherits(vm, class_of(vm, obj), vm.exception_class) {
+            if value is .String(s) {
+                let msg = vm.heap.cells[s].text.clone()
+                vm.heap.cells[id].text = msg
+            }
+        } else if name.starts_with("@") && id != NO_SLOT {
+            let key = symbol_id(mut vm, name)
+            let _ = set_field(mut vm, obj, key, value)
+        }
+        if vm.signal.kind != .Normal { return }
+    }
+}
+
+priv fn load_extend(mut vm: Vm, obj: Value, extensions: [u64]) {
+    for i in 0..extensions.len() {
+        let _ = attach_module(mut vm, extensions[extensions.len()-i-1], "extend_object", obj)
+        if vm.signal.kind != .Normal { return }
+    }
+}
+
+priv fn load_struct(mut vm: Vm, mut r: MarshalReader, index: u64, k: u64, depth: u64) -> Value needs { RubyRuntime } {
+    let size = load_size(mut vm, mut r, "struct")
+    if vm.signal.kind != .Normal { return .Nil }
+    let layout = data_layout(vm, k)
+    let base = if layout != NO_SLOT { layout } else { k }
+    if layout == NO_SLOT {
+        while base != 0 && vm.classes[base].parent != vm.struct_class { base = vm.classes[base].parent }
+    }
+    if base == 0 || size != vm.classes[base].members.len() {
+        return problem(mut vm, "TypeError", "struct ${vm.classes[k].name} not compatible (struct size differs)")
+    }
+    let obj = raw_instance(mut vm, k)
+    let _ = load_keep(mut vm, mut r, index, obj)
+    for i in 0..size {
+        let key = load_name(mut vm, mut r, depth)
+        if vm.signal.kind != .Normal { return .Nil }
+        let member = vm.classes[base].members[i]
+        if vm.code.names[member.name] != key {
+            let label = vm.classes[k].name
+            let expected = vm.code.names[member.name]
+            return problem(mut vm, "TypeError", "struct $label not compatible (:$key for :$expected)")
+        }
+        let value = load_value(mut vm, mut r, depth)
+        if vm.signal.kind != .Normal { return .Nil }
+        if layout != NO_SLOT { vm.heap.cells[cell_id(obj)].items.push(value) }
+        else { let _ = set_field(mut vm, obj, member.field, value) }
+    }
+    if layout != NO_SLOT { vm.heap.cells[cell_id(obj)].frozen = true }
+    obj
+}
+
+priv fn load_userdata(mut vm: Vm, mut r: MarshalReader, k: u64, vars: bool, depth: u64) -> Value needs { RubyRuntime } {
+    let bytes = load_blob(mut vm, mut r)
+    if vm.signal.kind != .Normal { return .Nil }
+    let payload = encoded_value(mut vm.heap, bytes, .Binary)
+    vm.roots.push(payload)
+    if vars { load_fields(mut vm, mut r, payload, depth) }
+    if vm.signal.kind != .Normal { return .Nil }
+    if k == vm.encoding_class {
+        if charset(vm, payload) is .Some(enc) { return vm.constants.lookup(encoding_key(enc)) ?? Value.Nil }
+        return problem(mut vm, "ArgumentError", "unknown encoding name")
+    }
+    if !responds(vm, .Class(k), "_load") {
+        return problem(mut vm, "TypeError", "class ${vm.classes[k].name} needs to have method '_load'")
+    }
+    marshal_send(mut vm, .Class(k), "_load", [payload])
+}
+
+priv fn load_record(mut vm: Vm, mut r: MarshalReader, index: u64, tag: u8, subclass: u64, depth: u64) -> Value needs { RubyRuntime } {
+    if tag == 'f' { return .Float(load_float(load_text(mut vm, mut r))) }
+    if tag == 'l' { return load_integer(mut vm, mut r) }
+    if tag is 'c' | 'm' | 'M' {
+        let name = load_text(mut vm, mut r)
+        let k = load_class(mut vm, name, tag)
+        return .Class(k)
+    }
+    if tag is '"' | '/' | '[' | '{' | '}' {
+        let base = if tag == '"' { 8u64 } else if tag == '[' { 9u64 } else if tag == '/' { vm.regexp_class } else { 10u64 }
+        let k = if subclass == NO_SLOT { base } else { subclass }
+        if !inherits(vm, k, base) { return problem(mut vm, "ArgumentError", "dump format error (user class)") }
+        if tag == '"' {
+            let bytes = load_blob(mut vm, mut r)
+            if vm.signal.kind != .Normal { return .Nil }
+            let value = encoded_value(mut vm.heap, bytes, .Binary)
+            if subclass != NO_SLOT { vm.heap.cells[cell_id(value)].klass = k }
+            return value
+        }
+        if tag == '/' {
+            let pattern = load_text(mut vm, mut r)
+            let flags = load_byte(mut vm, mut r)
+            if vm.signal.kind != .Normal { return .Nil }
+            let source = string_value(mut vm.heap, pattern)
+            let regexp = regexp_new(mut vm, [source, .Int(flags.to_i64())])
+            if regexp is .Object(id) { vm.heap.cells[id].klass = k }
+            return regexp
+        }
+        let obj = raw_instance(mut vm, k)
+        let _ = load_keep(mut vm, mut r, index, obj)
+        let id = cell_id(obj)
+        if tag == '[' {
+            let size = load_size(mut vm, mut r, "array")
+            for _ in 0..size {
+                let value = load_value(mut vm, mut r, depth)
+                if vm.signal.kind != .Normal { return .Nil }
+                vm.heap.cells[id].items.push(value)
+            }
+            return obj
+        }
+        if subclass == 10 { vm.heap.cells[id].identity = true }
+        let size = load_size(mut vm, mut r, "hash")
+        for _ in 0..size {
+            let key = load_value(mut vm, mut r, depth)
+            let value = load_value(mut vm, mut r, depth)
+            if vm.signal.kind != .Normal { return .Nil }
+            hash_put(mut vm, id, key, value)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        if tag == '}' {
+            let value = load_value(mut vm, mut r, depth)
+            vm.heap.cells[id].extra = value
+        }
+        return obj
+    }
+    if tag == 'o' || tag == 'S' {
+        let name = load_name(mut vm, mut r, depth)
+        let k = load_class(mut vm, name, 'c')
+        if vm.signal.kind != .Normal { return .Nil }
+        if tag == 'S' { return load_struct(mut vm, mut r, index, k, depth) }
+        let obj = Value.Nil
+        if k == 11 {
+            obj = .Range(alloc(mut vm.heap, Cell { items: [.Nil, .Nil] }))
+        } else {
+            if k == 1 || stream_class(vm, k) || k == vm.random_class || k == vm.fiber_class || k == vm.enum_class ||
+               inherits(vm, k, vm.regexp_class) || inherits(vm, k, vm.struct_class) {
+                return problem(mut vm, "ArgumentError", "dump format error")
+            }
+            obj = allocate_instance(mut vm, k, [])
+            if vm.signal.kind != .Normal { return .Nil }
+            if !(obj is .Object(_)) { return problem(mut vm, "ArgumentError", "dump format error") }
+        }
+        let _ = load_keep(mut vm, mut r, index, obj)
+        load_fields(mut vm, mut r, obj, depth)
+        if k == 11 { vm.heap.cells[cell_id(obj)].frozen = true }
+        return obj
+    }
+    let code = integer_text(tag.to_i64(), 16)
+    problem(mut vm, "ArgumentError", "dump format error(0x$code)")
+}
+priv fn load_user_object(mut vm: Vm, mut r: MarshalReader, index: u64, k: u64, extensions: [u64], depth: u64) -> Value needs { RubyRuntime } {
+    if k == vm.rational_class {
+        let payload = load_value(mut vm, mut r, depth)
+        if vm.signal.kind != .Normal { return .Nil }
+        if payload is .Array(id) && vm.heap.cells[id].items.len() == 2 {
+            let n = vm.heap.cells[id].items[0]
+            let d = vm.heap.cells[id].items[1]
+            if (n is .Int(_) | .Big(_)) && (d is .Int(_) | .Big(_)) {
+                let top = wide(vm.heap, n)
+                let bottom = wide(vm.heap, d)
+                return ratio_value(mut vm, top, bottom)
+            }
+        }
+        return problem(mut vm, "TypeError", "invalid Rational marshal data")
+    }
+    let obj = allocate_instance(mut vm, k, [])
+    if vm.signal.kind != .Normal { return .Nil }
+    let _ = load_keep(mut vm, mut r, index, obj)
+    load_extend(mut vm, obj, extensions)
+    if vm.signal.kind != .Normal { return .Nil }
+    if !responds(vm, obj, "marshal_load") {
+        return problem(mut vm, "TypeError", "instance of ${vm.classes[k].name} needs to have method 'marshal_load'")
+    }
+    let payload = load_value(mut vm, mut r, depth)
+    let _ = marshal_send(mut vm, obj, "marshal_load", [payload])
+    obj
+}
+
+priv fn load_value(mut vm: Vm, mut r: MarshalReader, depth: u64) -> Value needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return .Nil }
+    if depth >= 512 { return problem(mut vm, "ArgumentError", "exceed depth limit") }
+    let tag = load_byte(mut vm, mut r)
+    let vars = false
+    let subclass = NO_SLOT
+    let extensions: Vec<u64> = []
+    while tag is 'e' | 'C' | 'I' {
+        if tag == 'I' {
+            if vars { return problem(mut vm, "ArgumentError", "dump format error") }
+            vars = true
+        } else {
+            let name = load_name(mut vm, mut r, depth+1)
+            let k = load_class(mut vm, name, if tag == 'e' { 'm' } else { 'c' })
+            if vm.signal.kind != .Normal { return .Nil }
+            if tag == 'e' { extensions.push(k) }
+            else { subclass = k }
+        }
+        tag = load_byte(mut vm, mut r)
+    }
+    if vm.signal.kind != .Normal { return .Nil }
+    if tag == '@' {
+        let n = load_long(mut vm, mut r)
+        if vm.signal.kind != .Normal { return .Nil }
+        if n < 0 || n.to_u64() >= r.objects.len() {
+            return problem(mut vm, "ArgumentError", "dump format error (unlinked)")
+        }
+        let link = n.to_u64()
+        let value = r.objects[link]
+        if r.pending[link] {
+            if value == .Nil { return problem(mut vm, "ArgumentError", "dump format error (unlinked)") }
+            return value
+        }
+        return load_visit(mut vm, r, value)
+    }
+    if tag == ':' || tag == ';' {
+        let symbol = load_symbol(mut vm, mut r, tag, vars, depth)
+        if tag == ';' { return symbol }
+        return load_visit(mut vm, r, symbol)
+    }
+    if tag is '0' | 'T' | 'F' | 'i' {
+        let value = if tag == '0' { Value.Nil } else { boolean(tag == 'T') }
+        if tag == 'i' { value = .Int(load_long(mut vm, mut r)) }
+        return load_visit(mut vm, r, value)
+    }
+    let slot = r.objects.len()
+    r.objects.push(.Nil)
+    r.pending.push(true)
+    let obj = Value.Nil
+    if tag == 'u' || tag == 'U' {
+        let name = load_name(mut vm, mut r, depth+1)
+        let k = load_class(mut vm, name, 'c')
+        if vm.signal.kind != .Normal { return .Nil }
+        if tag == 'u' {
+            obj = load_userdata(mut vm, mut r, k, vars, depth+1)
+            vars = false
+        } else {
+            obj = load_user_object(mut vm, mut r, slot, k, extensions, depth+1)
+            extensions.clear()
+        }
+    } else { obj = load_record(mut vm, mut r, slot, tag, subclass, depth+1) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let _ = load_keep(mut vm, mut r, slot, obj)
+    if !extensions.is_empty() { load_extend(mut vm, obj, extensions) }
+    if vars { load_fields(mut vm, mut r, obj, depth+1) }
+    if vm.signal.kind != .Normal { return .Nil }
+    obj = load_freeze(mut vm, mut r, obj)
+    r.objects[slot] = obj
+    r.pending[slot] = false
+    load_visit(mut vm, r, obj)
+}

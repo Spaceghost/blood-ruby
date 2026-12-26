@@ -49,6 +49,7 @@ priv struct Cell {
     keywords: bool = false
     forward_keywords: bool = false
     identity: bool = false
+    weak: bool = false
     callback: Callback = .Ruby
 }
 
@@ -89,6 +90,7 @@ priv fn mark(mut work: Vec<Value>, v: Value) {
 
 priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snapshot: bool) -> Vec<Value> {
     let objects: Vec<Value> = []
+    let weak_maps: Vec<u64> = []
     while !work.is_empty() {
         let value = work.pop() ?? Value.Nil
         // An escaped singleton class keeps its receiver alive. Class-to-class
@@ -105,9 +107,13 @@ priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snaps
             mark_suspension(mut work, stack)
         }
         mark(mut work, h.cells[id].extra)
-        for child in h.cells[id].items { mark(mut work, child) }
+        if h.cells[id].weak { weak_maps.push(id) }
+        else { for child in h.cells[id].items { mark(mut work, child) } }
         for child in h.cells[id].fields { mark(mut work, child) }
     }
+    // Prune pairs after all ordinary edges have been traced and before
+    // clearing any marks or returning indices to the free list.
+    for id in weak_maps { prune_weak_map(mut h, classes, id) }
     h.free.clear()
     let live: u64 = 0
     for i in 0..h.cells.len() {

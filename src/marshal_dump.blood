@@ -1,0 +1,413 @@
+namespace blood_ruby
+
+priv struct MarshalWriter {
+    data: Vec<u8> = [4, 8]
+    limit: i64 = -1
+    count: u64 = 0
+    symbols: Map<str, u64> = Map.new()
+    objects: Map<u64, u64> = Map.new()
+    classes: Map<u64, u64> = Map.new()
+    floats: Map<u64, u64> = Map.new()
+}
+
+// Small nonzero values use the spare length octets. Larger values are
+// little-endian with a signed byte count that supplies sign extension.
+priv fn dump_long(mut w: MarshalWriter, n: i64) {
+    if n == 0 { w.data.push(0); return }
+    if n >= -123 && n <= 122 {
+        w.data.push(if n < 0 { (n - 5).to_u8() } else { (n + 5).to_u8() })
+        return
+    }
+    let at = w.data.len()
+    w.data.push(0)
+    let x = n
+    loop {
+        w.data.push((x & 255).to_u8())
+        x = x >> 8
+        if x == 0 || x == -1 { break }
+    }
+    let bytes = w.data.len() - at - 1
+    w.data[at] = if n < 0 { (256 - bytes).to_u8() } else { bytes.to_u8() }
+}
+
+priv fn dump_text(mut w: MarshalWriter, text: str) {
+    dump_long(mut w, text.len().to_i64())
+    append_bytes(mut w.data, text, false)
+}
+
+priv fn dump_symbol(mut w: MarshalWriter, name: str) {
+    if w.symbols.lookup(name) is .Some(index) {
+        w.data.push(';')
+        dump_long(mut w, index.to_i64())
+        return
+    }
+    let count = w.symbols.len()
+    w.symbols.insert(name.clone(), count)
+    let utf8 = !name.is_ascii()
+    if utf8 { w.data.push('I') }
+    w.data.push(':')
+    dump_text(mut w, name)
+    if utf8 {
+        dump_long(mut w, 1)
+        dump_symbol(mut w, "E")
+        w.data.push('T')
+    }
+}
+
+priv fn dump_charset(mut w: MarshalWriter, enc: Charset) {
+    if enc == .Binary { return }
+    if enc == .Utf8 || enc == .Ascii {
+        dump_symbol(mut w, "E")
+        w.data.push(if enc == .Utf8 { 'T' } else { 'F' })
+        return
+    }
+    dump_symbol(mut w, "encoding")
+    w.data.push('"')
+    dump_text(mut w, encoding_name(enc))
+    w.count += 1
+}
+
+priv fn dump_integer(mut w: MarshalWriter, h: Heap, value: Value) {
+    let number = wide(h, value)
+    let hex = number.abs().to_str_radix(16)
+    let words = (hex.len() + 3) / 4
+    w.data.push('l')
+    w.data.push(if number.is_neg() { '-' } else { '+' })
+    dump_long(mut w, words.to_i64())
+    for i in 0..words*2 {
+        let byte: u8 = 0
+        if 2*i < hex.len() { byte = digit_value(hex.byte(hex.len()-2*i-1)) }
+        if 2*i+1 < hex.len() { byte |= digit_value(hex.byte(hex.len()-2*i-2)) << 4 }
+        w.data.push(byte)
+    }
+}
+
+priv fn dump_float(f: f64) -> str {
+    if f.is_nan() { return "nan" }
+    if f.is_infinite() { return if f < 0.0 { "-inf" } else { "inf" } }
+    if f == 0.0 { return if f.to_bits() >> 63 == 1 { "-0" } else { "0" } }
+    let raw = ""
+    std.text.push_f64_shortest(mut raw, f.abs())
+    let sign = if f < 0.0 { "-" } else { "" }
+    let end = raw.find("e") ?? raw.len()
+    let exponent = if end < raw.len() { std.num.parse_i64(raw[end+1..]) ?? 0 } else { 0 }
+    let decimal = (raw[..end].find(".") ?? end).to_i64() + exponent
+    let digits = raw[..end].clone().replace(".", "")
+    let start: u64 = 0
+    while start+1 < digits.len() && digits.byte(start) == '0' { start += 1; decimal -= 1 }
+    let stop = digits.len()
+    while stop > start+1 && digits.byte(stop-1) == '0' { stop -= 1 }
+    let count = (stop-start).to_i64()
+    if decimal > count || decimal <= -4 {
+        let mantissa = digits[start..start+1].clone()
+        if count > 1 { mantissa.push("."); mantissa.push(digits[start+1..stop]) }
+        return "$sign${mantissa}e${decimal-1}"
+    }
+    if decimal <= 0 {
+        let out = "${sign}0."
+        for _ in 0..(-decimal).to_u64() { out.push("0") }
+        out.push(digits[start..stop])
+        return out
+    }
+    if decimal == count { return "$sign${digits[start..stop]}" }
+    let dot = start + decimal.to_u64()
+    "$sign${digits[start..dot]}.${digits[dot..stop]}"
+}
+
+priv fn dump_path(mut vm: Vm, k: u64) -> str {
+    let name = vm.classes[k].name.clone()
+    if name.is_empty() || name.starts_with("#<") {
+        let kind = if vm.classes[k].is_module { "module" } else { "class" }
+        let _ = problem(mut vm, "TypeError", "can't dump anonymous $kind $name")
+    } else if (vm.constants.lookup(name) ?? Value.Nil) != .Class(k) {
+        let _ = problem(mut vm, "TypeError", "$name can't be referred to")
+    }
+    name
+}
+
+priv fn dump_extensions(mut vm: Vm, mut w: MarshalWriter, id: u64) {
+    let singleton = vm.heap.cells[id].singleton
+    if singleton == NO_SLOT { return }
+    if vm.classes[singleton].methods.len() != 0 || !vm.classes[singleton].fields.is_empty() {
+        let _ = problem(mut vm, "TypeError", "singleton can't be dumped")
+        return
+    }
+    let n = vm.classes[singleton].mixins.len()
+    for i in 0..n {
+        let k = vm.classes[singleton].mixins[n-i-1]
+        let name = dump_path(mut vm, k)
+        if vm.signal.kind != .Normal { return }
+        w.data.push('e')
+        dump_symbol(mut w, name)
+    }
+}
+
+priv fn dump_fields(mut vm: Vm, mut w: MarshalWriter, fields: [Value], depth: u64) needs { RubyRuntime } {
+    for i in 0..fields.len()/2 {
+        let .Symbol(key) = fields[i*2] else { continue }
+        dump_symbol(mut w, vm.code.names[key])
+        dump_value(mut vm, mut w, fields[i*2+1], depth)
+        if vm.signal.kind != .Normal { return }
+    }
+}
+
+priv fn dump_attributes(mut vm: Vm, mut w: MarshalWriter, id: u64, enc: Charset, depth: u64) needs { RubyRuntime } {
+    let fields = vm.heap.cells[id].fields.clone()
+    let count = fields.len()/2
+    if enc != .Binary { count += 1 }
+    if count == 0 { return }
+    dump_long(mut w, count.to_i64())
+    dump_charset(mut w, enc)
+    for field in fields { vm.roots.push(field) }
+    dump_fields(mut vm, mut w, fields, depth)
+}
+priv fn dump_struct(mut vm: Vm, mut w: MarshalWriter, obj: Value, k: u64, depth: u64) needs { RubyRuntime } {
+    let base = k
+    while vm.classes[base].parent != vm.struct_class && base != 0 { base = vm.classes[base].parent }
+    let extras: Vec<Value> = []
+    let fields = vm.heap.cells[cell_id(obj)].fields.clone()
+    for i in 0..fields.len()/2 {
+        let member = for item in vm.classes[base].members {
+            if fields[2*i] == .Symbol(item.field) { break true }
+        } else { false }
+        if !member { extras.push(fields[2*i]); extras.push(fields[2*i+1]) }
+    }
+    if !extras.is_empty() { w.data.push('I') }
+    dump_extensions(mut vm, mut w, cell_id(obj))
+    w.data.push('S')
+    dump_symbol(mut w, vm.classes[k].name)
+    let size = vm.classes[base].members.len()
+    dump_long(mut w, size.to_i64())
+    for field in fields { vm.roots.push(field) }
+    for i in 0..size {
+        let key = vm.classes[base].members[i].name
+        let field = vm.classes[base].members[i].field
+        dump_symbol(mut w, vm.code.names[key])
+        let item = field_read(fields, field)
+        dump_value(mut vm, mut w, item, depth)
+        if vm.signal.kind != .Normal { return }
+    }
+    if !extras.is_empty() {
+        dump_long(mut w, (extras.len()/2).to_i64())
+        dump_fields(mut vm, mut w, extras, depth)
+    }
+}
+
+priv fn dump_object(mut vm: Vm, mut w: MarshalWriter, obj: Value, depth: u64) needs { RubyRuntime } {
+    let id = cell_id(obj)
+    let k = class_of(vm, obj)
+    let name = dump_path(mut vm, k)
+    if vm.signal.kind != .Normal { return }
+    if responds(vm, obj, "marshal_dump") {
+        let payload = marshal_send(mut vm, obj, "marshal_dump", [])
+        if vm.signal.kind != .Normal { return }
+        if class_of(vm, payload) == k {
+            let _ = problem(mut vm, "RuntimeError", "${name}#marshal_dump returned same class instance")
+            return
+        }
+        vm.roots.push(payload)
+        dump_extensions(mut vm, mut w, id)
+        w.data.push('U')
+        dump_symbol(mut w, name)
+        dump_value(mut vm, mut w, payload, depth)
+        return
+    }
+    if responds(vm, obj, "_dump") {
+        let limit = if w.limit < 0 { w.limit } else { w.limit - depth.to_i64() }
+        let payload = marshal_send(mut vm, obj, "_dump", [.Int(limit)])
+        if vm.signal.kind != .Normal { return }
+        let .String(s) = payload else {
+            let _ = problem(mut vm, "TypeError", "_dump() must return string")
+            return
+        }
+        vm.roots.push(payload)
+        let enc = vm.heap.cells[s].encoding
+        let fields = if vm.heap.cells[s].fields.is_empty() { id } else { s }
+        if enc != .Binary || !vm.heap.cells[fields].fields.is_empty() { w.data.push('I') }
+        w.data.push('u')
+        dump_symbol(mut w, name)
+        dump_long(mut w, bytesize(vm.heap.cells[s]).to_i64())
+        append_bytes(mut w.data, vm.heap.cells[s].text, vm.heap.cells[s].octets)
+        dump_attributes(mut vm, mut w, fields, enc, depth)
+        return
+    }
+    if k == vm.encoding_class {
+        w.data.push('I')
+        w.data.push('u')
+        dump_symbol(mut w, name)
+        dump_text(mut w, vm.heap.cells[id].text)
+        dump_attributes(mut vm, mut w, id, .Ascii, depth)
+        return
+    }
+    if obj is .Proc(_) | .Env(_) || inherits(vm, k, vm.weak_map_class) || k == vm.method_class || k == vm.unbound_class ||
+       k == vm.match_class || k == vm.binding_class || k == vm.fiber_class || k == vm.enum_class ||
+       stream_class(vm, k) || (name is "Thread" | "Thread::Mutex" | "Mutex" | "Dir" | "IO" | "File") {
+        let _ = problem(mut vm, "TypeError", "no _dump_data is defined for class $name")
+        return
+    }
+    let layout = data_layout(vm, k)
+    if layout != NO_SLOT {
+        w.data.push('S')
+        dump_symbol(mut w, name)
+        let count = vm.classes[layout].members.len()
+        dump_long(mut w, count.to_i64())
+        for i in 0..count {
+            let key = vm.classes[layout].members[i].name
+            dump_symbol(mut w, vm.code.names[key])
+            let value = arg_at(vm.heap.cells[id].items, i)
+            dump_value(mut vm, mut w, value, depth)
+            if vm.signal.kind != .Normal { return }
+        }
+        return
+    }
+    if inherits(vm, k, vm.struct_class) && k != vm.struct_class {
+        dump_struct(mut vm, mut w, obj, k, depth)
+        return
+    }
+    if obj is .Range(_) {
+        w.data.push('o')
+        dump_symbol(mut w, name)
+        dump_long(mut w, 3)
+        dump_symbol(mut w, "excl")
+        w.data.push(if vm.heap.cells[id].flag { 'T' } else { 'F' })
+        dump_symbol(mut w, "begin")
+        let first = vm.heap.cells[id].items[0]
+        let last = vm.heap.cells[id].items[1]
+        dump_value(mut vm, mut w, first, depth)
+        dump_symbol(mut w, "end")
+        dump_value(mut vm, mut w, last, depth)
+        return
+    }
+    if obj is .Rational(_) {
+        w.data.push('U')
+        dump_symbol(mut w, name)
+        let parts = vm.heap.cells[id].items.clone()
+        let pair = array_value(mut vm.heap, parts)
+        vm.roots.push(pair)
+        dump_value(mut vm, mut w, pair, depth)
+        return
+    }
+    if obj is .Object(_) && !vm.heap.cells[id].regexp {
+        dump_extensions(mut vm, mut w, id)
+        w.data.push('o')
+        dump_symbol(mut w, name)
+        let fields = vm.heap.cells[id].fields.clone()
+        for field in fields { vm.roots.push(field) }
+        if inherits(vm, k, vm.exception_class) {
+            dump_long(mut w, (fields.len()/2+2).to_i64())
+            dump_symbol(mut w, "mesg")
+            let text = vm.heap.cells[id].text.clone()
+            let message = string_value(mut vm.heap, text)
+            vm.roots.push(message)
+            dump_value(mut vm, mut w, message, depth)
+            dump_symbol(mut w, "bt")
+            w.data.push('0')
+        } else { dump_long(mut w, (fields.len()/2).to_i64()) }
+        dump_fields(mut vm, mut w, fields, depth)
+        return
+    }
+    let enc = Charset.Binary
+    if obj is .String(_) { enc = vm.heap.cells[id].encoding }
+    if vm.heap.cells[id].regexp { enc = if vm.heap.cells[id].text.is_ascii() { .Ascii } else { .Utf8 } }
+    if enc != .Binary || !vm.heap.cells[id].fields.is_empty() { w.data.push('I') }
+    dump_extensions(mut vm, mut w, id)
+    if vm.signal.kind != .Normal { return }
+    if (obj is .String(_) && k != 8) || (obj is .Array(_) && k != 9) ||
+       (obj is .Hash(_) && (k != 10 || vm.heap.cells[id].identity)) ||
+       (vm.heap.cells[id].regexp && k != vm.regexp_class) {
+        w.data.push('C')
+        dump_symbol(mut w, name)
+    }
+    if obj is .Array(_) | .Hash(_) {
+        let items = vm.heap.cells[id].items.clone()
+        let extra = vm.heap.cells[id].extra
+        if obj is .Array(_) {
+            w.data.push('[')
+            dump_long(mut w, items.len().to_i64())
+        } else {
+            if vm.heap.cells[id].flag {
+                let _ = problem(mut vm, "TypeError", "can't dump hash with default proc")
+                return
+            }
+            w.data.push(if extra == .Nil { '{' } else { '}' })
+            dump_long(mut w, (items.len()/2).to_i64())
+        }
+        for item in items { vm.roots.push(item) }
+        vm.roots.push(extra)
+        for item in items {
+            dump_value(mut vm, mut w, item, depth)
+            if vm.signal.kind != .Normal { return }
+        }
+        if obj is .Hash(_) && extra != .Nil { dump_value(mut vm, mut w, extra, depth) }
+    } else if obj is .String(_) {
+        w.data.push('"')
+        dump_long(mut w, bytesize(vm.heap.cells[id]).to_i64())
+        append_bytes(mut w.data, vm.heap.cells[id].text, vm.heap.cells[id].octets)
+    } else {
+        w.data.push('/')
+        dump_text(mut w, vm.heap.cells[id].text)
+        let flags = vm.heap.cells[id].home.to_u8()
+        if enc == .Utf8 { flags |= 16 }
+        w.data.push(flags)
+    }
+    dump_attributes(mut vm, mut w, id, enc, depth)
+}
+
+priv fn dump_value(mut vm: Vm, mut w: MarshalWriter, value: Value, depth: u64) needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return }
+    if depth >= 512 || (w.limit >= 0 && depth >= w.limit.to_u64()) {
+        let _ = problem(mut vm, "ArgumentError", "exceed depth limit")
+        return
+    }
+    match value {
+        .Nil => { w.data.push('0'); return },
+        .False => { w.data.push('F'); return },
+        .True => { w.data.push('T'); return },
+        .Symbol(key) => { dump_symbol(mut w, vm.code.names[key]); return },
+        .Int(n) => {
+            if n >= -1073741824 && n < 1073741824 {
+                w.data.push('i')
+                dump_long(mut w, n)
+                return
+            }
+        },
+        _ => {},
+    }
+    let index: Option<u64> = match value {
+        .Float(f) => w.floats.lookup(f.to_bits()),
+        .Class(k) => w.classes.lookup(k),
+        .Int(_) => .None,
+        _ => w.objects.lookup(cell_id(value)),
+    }
+    if index is .Some(link) {
+        w.data.push('@')
+        dump_long(mut w, link.to_i64())
+        return
+    }
+    let slot = w.count
+    w.count += 1
+    match value {
+        .Float(f) => {
+            w.floats.insert(f.to_bits(), slot)
+            w.data.push('f')
+            dump_text(mut w, dump_float(f))
+        },
+        .Class(k) => {
+            let name = dump_path(mut vm, k)
+            if vm.signal.kind != .Normal { return }
+            w.classes.insert(k, slot)
+            if !name.is_ascii() { w.data.push('I') }
+            w.data.push(if vm.classes[k].is_module { 'm' } else { 'c' })
+            dump_text(mut w, name)
+            if !name.is_ascii() { dump_long(mut w, 1); dump_charset(mut w, .Utf8) }
+        },
+        .Int(_) | .Big(_) => {
+            if value is .Big(id) { w.objects.insert(id, slot) }
+            dump_integer(mut w, vm.heap, value)
+        },
+        _ => {
+            w.objects.insert(cell_id(value), slot)
+            dump_object(mut vm, mut w, value, depth+1)
+        },
+    }
+}

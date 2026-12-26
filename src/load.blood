@@ -120,6 +120,8 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     if !reload && !relative && (feature is "fileutils" | "fileutils.rb") { return require_fileutils(mut vm) }
     if !reload && !relative && (feature is "tmpdir" | "tmpdir.rb") { return require_tmpdir(mut vm) }
     if !reload && !relative && (feature is "tempfile" | "tempfile.rb") { return require_tempfile(mut vm) }
+    if !reload && !relative && (feature is "singleton" | "singleton.rb") { return require_singleton(mut vm) }
+    if !reload && !relative && (feature is "weakref" | "weakref.rb") { return require_weakref(mut vm) }
     if !reload && !relative && (feature is "delegate" | "delegate.rb") { return require_delegate(mut vm) }
     if !reload && !relative && (feature is "monitor" | "monitor.rb") { return require_monitor(mut vm) }
     if !reload && !relative && (feature is "yaml" | "yaml.rb" | "psych" | "psych.rb") {

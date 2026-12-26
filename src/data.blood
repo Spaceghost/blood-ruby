@@ -1,0 +1,250 @@
+namespace blood_ruby
+
+// A generated Data class owns the member order. Its subclasses reuse
+// that layout, even when they override #initialize, .new or .name.
+priv fn init_data(mut vm: Vm) {
+    let base = create_class(mut vm, "Data", 0, false)
+    vm.data_class = base
+    let owner = singleton_owner(mut vm, .Class(base))
+    native_methods(mut vm, owner, "define", .Public)
+    native_methods(mut vm, base, "initialize", .Private)
+    native_methods(mut vm, base, "members deconstruct deconstruct_keys with to_h == eql? hash to_s", .Public)
+    let inspect = symbol_id(mut vm, "inspect")
+    let text = symbol_id(mut vm, "to_s")
+    if vm.classes[base].methods.lookup(text) is .Some(method) {
+        vm.classes[base].methods.insert(inspect, method)
+    }
+}
+
+priv fn data_layout(vm: Vm, k: u64) -> u64 {
+    let cursor = k
+    while cursor != 0 && cursor < vm.classes.len() && cursor != vm.basic {
+        if vm.classes[cursor].data_layout { return cursor }
+        cursor = vm.classes[cursor].parent
+    }
+    NO_SLOT
+}
+
+priv fn data_method_owner(vm: Vm, owner: u64) -> bool {
+    if owner == vm.data_class || vm.classes[owner].data_layout { return true }
+    if vm.classes[owner].attached is .Class(k) { return k == vm.data_class || vm.classes[k].data_layout }
+    false
+}
+
+priv fn data_key(mut vm: Vm, key: Value) -> Value needs { RubyRuntime } {
+    if key is .Symbol(_) | .String(_) { return key }
+    if !responds(vm, key, "to_str") {
+        let msg = show_value(vm, key, true)
+        return problem(mut vm, "TypeError", "$msg is not a symbol nor a string")
+    }
+    let string = implicit_string(mut vm, key)
+    vm.roots.push(string)
+    string
+}
+
+priv fn define_data(mut vm: Vm, parent: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let members: Vec<Member> = []
+    for arg in args {
+        let key = data_key(mut vm, arg)
+        if vm.signal.kind != .Normal { return .Nil }
+        let name = method_text(vm, key)
+        if name.ends_with("=") { return problem(mut vm, "ArgumentError", "invalid data member: $name") }
+        let sym = symbol_id(mut vm, name)
+        for item in members {
+            if item.name == sym { return problem(mut vm, "ArgumentError", "duplicate member: $name") }
+        }
+        members.push(Member { name: sym, field: members.len() })
+    }
+    let k = vm.classes.len()
+    vm.classes.push(Klass { name: "", parent, data_layout: true, members })
+    let owner = singleton_owner(mut vm, .Class(k))
+    native_methods(mut vm, owner, "new [] members", .Public)
+    let define = symbol_id(mut vm, "define")
+    vm.classes[owner].methods.insert(define, Method { owner, id: NO_SLOT })
+    vm.masked.insert(define, true)
+    for i in 0..args.len() {
+        let id = vm.classes[k].members[i].name
+        vm.classes[k].methods.insert(id, Method { owner: k, id, kind: .Native })
+    }
+    if block != .Nil { let _ = eval_block(mut vm, .Class(k), k, block, [.Class(k)]) }
+    .Class(k)
+}
+
+priv fn data_pairs(mut vm: Vm, layout: u64, values: [Value]) -> Value {
+    let id = alloc(mut vm.heap, Cell { keywords: true })
+    vm.roots.push(.Hash(id))
+    for i in 0..values.len() {
+        let name = vm.classes[layout].members[i].name
+        dict_put(mut vm.heap, id, .Symbol(name), values[i])
+    }
+    .Hash(id)
+}
+
+priv fn data_create(mut vm: Vm, k: u64, layout: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let size = vm.classes[layout].members.len()
+    let argc = args.len()
+    let keywords = Value.Nil
+    if argc > 0 && args[argc-1] is .Hash(id) && vm.heap.cells[id].keywords {
+        argc -= 1
+        if !vm.heap.cells[id].items.is_empty() { keywords = .Hash(id) }
+    }
+    if keywords != .Nil && argc != 0 { return wrong_count(mut vm, args.len(), 0) }
+    if argc > size { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $argc, expected 0..$size)") }
+    if keywords == .Nil { keywords = data_pairs(mut vm, layout, args[..argc]) }
+    let obj = raw_instance(mut vm, k)
+    vm.roots.push(obj)
+    let init = symbol_id(mut vm, "initialize")
+    let _ = send(mut vm, obj, init, [keywords], block)
+    obj
+}
+
+priv fn data_init(mut vm: Vm, obj: Value, layout: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let id = cell_id(obj)
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Data") }
+    let size = vm.classes[layout].members.len()
+    let values = Vec.filled(size, Value.Nil)
+    let seen = Vec.filled(size, false)
+    let unknown: Vec<str> = []
+    if !args.is_empty() {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 0) }
+        let .Hash(h) = args[0] else { return wrong_count(mut vm, 1, 0) }
+        let pairs = vm.heap.cells[h].items.clone()
+        for item in pairs { vm.roots.push(item) }
+        for i in 0..pairs.len()/2 {
+            let key = data_key(mut vm, pairs[2*i])
+            if vm.signal.kind != .Normal { return .Nil }
+            let slot = member_index(vm, layout, key)
+            if slot == NO_SLOT { unknown.push(show_value(vm, key, true)); continue }
+            values[slot] = pairs[2*i+1]
+            seen[slot] = true
+        }
+    }
+    let missing: Vec<str> = []
+    for i in 0..size {
+        if !seen[i] { missing.push(show_value(vm, .Symbol(vm.classes[layout].members[i].name), true)) }
+    }
+    if !missing.is_empty() { let _ = invalid_keywords(mut vm, "missing", missing); return .Nil }
+    if !unknown.is_empty() { let _ = invalid_keywords(mut vm, "unknown", unknown); return .Nil }
+    vm.heap.cells[id].items = values
+    vm.heap.cells[id].frozen = true
+    obj
+}
+
+priv fn data_display(vm: Vm, id: u64, layout: u64, mut path: Vec<u64>) -> str {
+    let k = vm.heap.cells[id].klass
+    let name = vm.classes[k].name
+    let anon = name.is_empty() || name.starts_with("#<")
+    if path.contains(id) || path.len() >= 96 {
+        return if anon { "#<data #<Class:0x$k>:...>" } else { "#<data $name:...>" }
+    }
+    let text = "#<data"
+    if !anon { text.push(" "); text.push(name) }
+    path.push(id)
+    for i in 0..vm.classes[layout].members.len() {
+        let member = vm.classes[layout].members[i]
+        let v = arg_at(vm.heap.cells[id].items, i)
+        text.push(if i == 0 { " " } else { ", " })
+        text.push(vm.code.names[member.name])
+        text.push("=")
+        text.push(format_value(vm, v, true, mut path))
+    }
+    let _ = path.pop() ?? 0
+    text.push(">")
+    text
+}
+priv fn data_table(mut vm: Vm, id: u64, layout: u64, keys: Value, block: Value) -> Value needs { RubyRuntime } {
+    let size = vm.classes[layout].members.len()
+    let count = size
+    if keys is .Array(i) { count = vm.heap.cells[i].items.len() }
+    else if keys != .Nil { return problem(mut vm, "TypeError", "wrong argument type ${class_name(vm,keys)} (expected Array or nil)") }
+    let out = alloc(mut vm.heap, Cell {})
+    vm.roots.push(.Hash(out))
+    if count > size { return .Hash(out) }
+    for i in 0..count {
+        let index = i
+        let key = Value.Symbol(vm.classes[layout].members[i].name)
+        if keys is .Array(list) {
+            key = arg_at(vm.heap.cells[list].items, i)
+            let converted = data_key(mut vm, key)
+            if vm.signal.kind != .Normal { return .Nil }
+            index = member_index(vm, layout, converted)
+            if index == NO_SLOT { break }
+        }
+        let item = arg_at(vm.heap.cells[id].items, index)
+        if block == .Nil { hash_put(mut vm, out, key, item) }
+        else {
+            let entry = call_block(mut vm, block, [key, item])
+            if vm.signal.kind != .Normal { return .Nil }
+            let pair = if entry is .Array(_) { entry } else { conversion(mut vm, entry, "to_ary") ?? Value.Nil }
+            if vm.signal.kind != .Normal { return .Nil }
+            let .Array(a) = pair else {
+                return problem(mut vm, "TypeError", "wrong element type ${class_name(vm,entry)} (expected array)")
+            }
+            let n = vm.heap.cells[a].items.len()
+            if n != 2 { return problem(mut vm, "ArgumentError", "element has wrong array length (expected 2, was $n)") }
+            let left = vm.heap.cells[a].items[0]
+            let right = vm.heap.cells[a].items[1]
+            hash_put(mut vm, out, left, right)
+        }
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    .Hash(out)
+}
+
+priv fn data_update(mut vm: Vm, obj: Value, layout: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() { return obj }
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 0) }
+    let .Hash(h) = args[0] else { return wrong_count(mut vm, 1, 0) }
+    if !vm.heap.cells[h].keywords { return wrong_count(mut vm, 1, 0) }
+    if vm.heap.cells[h].items.is_empty() { return obj }
+    let values = vm.heap.cells[cell_id(obj)].items.clone()
+    let options = data_pairs(mut vm, layout, values)
+    let pairs = vm.heap.cells[h].items.clone()
+    for i in 0..pairs.len()/2 { dict_put(mut vm.heap, cell_id(options), pairs[2*i], pairs[2*i+1]) }
+    let k = class_of(vm, obj)
+    data_create(mut vm, k, layout, [options], .Nil)
+}
+
+priv fn data_method(mut vm: Vm, obj: Value, owner: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let k = if obj is .Class(klass) { klass } else { class_of(vm, obj) }
+    if obj is .Class(_) && name == "define" { return define_data(mut vm, k, args, block) }
+    let layout = data_layout(vm, k)
+    if layout == NO_SLOT { return problem(mut vm, "TypeError", "uninitialized Data") }
+    if obj is .Class(_) && (name == "new" || name == "[]") {
+        return data_create(mut vm, k, layout, args, block)
+    }
+    let id = cell_id(obj)
+    if vm.classes[owner].data_layout && id != NO_SLOT {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        for member in vm.classes[owner].members {
+            if vm.code.names[member.name] == name { return arg_at(vm.heap.cells[id].items, member.field) }
+        }
+    }
+    if name == "initialize" { return data_init(mut vm, obj, layout, args) }
+    if name == "with" { return data_update(mut vm, obj, layout, args) }
+    let arity: u64 = if name is "==" | "eql?" | "deconstruct_keys" { 1 } else { 0 }
+    if args.len() != arity { return wrong_count(mut vm, args.len(), arity) }
+    if name == "members" {
+        let names: Vec<Value> = []
+        for member in vm.classes[layout].members { names.push(.Symbol(member.name)) }
+        return array_value(mut vm.heap, names)
+    }
+    if id == NO_SLOT { return no_method(mut vm, obj, name) }
+    if name == "to_h" { return data_table(mut vm, id, layout, .Nil, block) }
+    if name == "deconstruct_keys" { return data_table(mut vm, id, layout, args[0], .Nil) }
+    if name == "deconstruct" {
+        let values = vm.heap.cells[id].items.clone()
+        return array_value(mut vm.heap, values)
+    }
+    if name == "==" || name == "eql?" {
+        if !(args[0] is .Object(_)) || class_of(vm, args[0]) != k { return .False }
+        return boolean(container_equal(mut vm, id, cell_id(args[0]), name == "eql?", false))
+    }
+    if name == "hash" {
+        let h = std.hash.mix64(k)
+        for v in vm.heap.cells[id].items { h = std.hash.mix64(h ^ key_hash(vm.heap, v)) }
+        return .Int(h.to_i64())
+    }
+    let text = show_value(vm, obj, true)
+    string_value(mut vm.heap, text)
+}
