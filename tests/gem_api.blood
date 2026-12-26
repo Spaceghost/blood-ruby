@@ -1,0 +1,15 @@
+namespace blood_ruby
+
+test "RubyGems canonical versions, requirements and prerelease upper bounds" {
+    check_ruby(r##"
+        require "rubygems"
+        p [Gem::Version.new("1.a") == Gem::Version.new("1.0.0.a.0"), Gem::Version.new("1.0").eql?(Gem::Version.new("1"))]
+        v = Gem::Version.new("2.01.3-rc1")
+        p [v.to_s, v.release.to_s, v.bump.to_s, v.prerelease?, v.segments]
+        r = Gem::Requirement.new("~> 2.1.0","!= 2.1.4")
+        p %w[2.0 2.1.0 2.1.4 2.1.5 2.2.0.a].map { |s| r.satisfied_by?(Gem::Version.new(s)) }
+        p [Gem::Requirement.default.none?, Gem::Requirement.new("= 1.0") == Gem::Requirement.new("1"), Gem::Requirement.new("~> 1.0") == Gem::Requirement.new("~> 1.0.0")]
+        begin; Gem::Version.new("1..2"); rescue => e; p e.class; end
+        begin; Gem::Requirement.new("~~ 1"); rescue => e; p e.class; end
+        "##, "[true, false]\n[\"2.01.3.pre.rc1\", \"2.1.3\", \"2.2\", true, [2, 1, 3, \"pre\", \"rc\", 1]]\n[false, true, false, true, false]\n[true, true, false]\nArgumentError\nGem::Requirement::BadRequirementError\n")?
+}

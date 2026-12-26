@@ -380,6 +380,9 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         return file_transfer(mut vm, k, name, args, block)
     }
     if k == vm.file_class { return file_method(mut vm, k, name, args) }
+    if (name is "__compare_versions" | "__version_segments" | "__active_specs") && vm.classes[k].name == "Gem" {
+        return gem_runtime(mut vm, name, args)
+    }
     if name == "ruby" && vm.classes[k].name == "RbConfig" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         return string_value(mut vm.heap, vm.executable.clone())

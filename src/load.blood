@@ -152,6 +152,9 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
         return .False
     }
     if !reload && !relative && (feature == "fiber" || feature == "fiber.rb") { return .False }
+    if !reload && !relative && (feature is "blood_ruby/concurrent_map" | "blood_ruby/concurrent_map.rb") {
+        return require_concurrent_map(mut vm)
+    }
     if !reload && !relative && (feature == "blood_ruby/inflector" || feature == "blood_ruby/inflector.rb") {
         return require_inflector(mut vm)
     }
@@ -159,7 +162,16 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
         return require_json(mut vm)
     }
     if !reload && !relative && (feature == "bundler/setup" || feature == "bundler/setup.rb") {
-        return bundle_setup(mut vm)
+        let active = bundle_setup(mut vm)
+        if active == .True {
+            let _ = require_gem_api(mut vm)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        return active
+    }
+    if !reload && !relative && (feature is "rubygems" | "rubygems.rb" | "rubygems/version" | "rubygems/version.rb" |
+        "rubygems/requirement" | "rubygems/requirement.rb") {
+        return require_gem_api(mut vm)
     }
     // The default BigDecimal gem loads its native core via bigdecimal.so.
     // Its Ruby sources can call the same operations as the bundled fallback.

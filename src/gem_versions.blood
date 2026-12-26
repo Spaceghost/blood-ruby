@@ -25,10 +25,35 @@ priv fn gem_segments(version: str) -> Vec<str> {
 
 priv fn gem_number(x: str) -> bool { !x.is_empty() && digit(x.byte(0)) }
 
+// RubyGems canonicalizes the spelling before splitting it into integers
+// and letter runs. Only the first zero run before a letter is elided.
+// For example 1.a.0.b and 1.0.a.0.b have different canonical forms.
+priv fn canonical_gem_segments(version: str) -> Vec<str> {
+    let text = version.replace("-", ".pre.")
+    let end = text.len()
+    let cut = end
+    while cut > 0 && (text.byte(cut-1) == '0' || text.byte(cut-1) == '.') {
+        cut -= 1
+        if cut > 0 && !digit(text.byte(cut-1)) { end = cut }
+    }
+    let start: u64 = 0
+    while start < end {
+        if (start == 0 || text.byte(start-1) == '.') && (text.byte(start) == '0' || text.byte(start) == '.') {
+            let at = start+1
+            while at < end && (text.byte(at) == '0' || text.byte(at) == '.') { at += 1 }
+            if at < end && !digit(text.byte(at)) {
+                return gem_segments("${text[..start]}${text[at..end]}")
+            }
+            start = at
+        } else { start += 1 }
+    }
+    gem_segments(text[..end])
+}
+
 priv fn gem_compare(a: str, b: str) -> i32 {
     if a == b { return 0 }
-    let left = gem_segments(a)
-    let right = gem_segments(b)
+    let left = canonical_gem_segments(a)
+    let right = canonical_gem_segments(b)
     for i in 0..std.num.max(left.len(), right.len()) {
         let x = if i < left.len() { left[i].clone() } else { "0" }
         let y = if i < right.len() { right[i].clone() } else { "0" }
@@ -99,6 +124,10 @@ priv fn gem_meets(version: str, rules: Vec<str>, allow_pre: bool) -> bool {
 
 test "gem versions sort numerically, honor pessimistic constraints and skip prereleases" {
     assert gem_compare("1.02", "1.2.0") == 0
+    assert gem_compare("1.0.0.a.0", "1.a") == 0
+    assert gem_compare("0.0.0.rc1", "0.a") > 0
+    assert gem_compare("1.0.a.0.b", "1.a.b") > 0
+    assert gem_compare("1.a.0.b", "1.a.b") == 0
     assert newer_version("1.10.1", "1.2.0")
     assert newer_version("2.0", "2.0.0.pre.1")
     assert gem_meets("2.9.2", ["~> 2.1", ">=2.3"], false)

@@ -1,0 +1,26 @@
+namespace blood_ruby
+
+// Optional adapter for concurrent-ruby's synchronized fallback. Its stock
+// #[] holds a non-reentrant mutex while Hash calls the default proc. Rails
+// defaults can call compute_if_absent on that same map. Leave writes and
+// the missing-key lookup under the library's lock and run user code outside.
+priv fn require_concurrent_map(mut vm: Vm) -> Value needs { RubyRuntime } {
+    require_embedded(mut vm, "blood_ruby/concurrent_map.rb", r##"
+# frozen_string_literal: true
+require "concurrent/map"
+module BloodRuby
+  module SynchronizedMapRead
+    MISSING = Object.new.freeze
+    private_constant :MISSING
+    def [](key)
+      value = get_or_default(key, MISSING)
+      return value unless MISSING.equal?(value)
+      @default_proc.call(self, key) if @default_proc
+    end
+  end
+end
+if defined?(Concurrent::Collection::SynchronizedMapBackend) && Concurrent::Collection::MapImplementation == Concurrent::Collection::SynchronizedMapBackend
+  Concurrent::Collection::SynchronizedMapBackend.prepend(BloodRuby::SynchronizedMapRead)
+end
+"##)
+}

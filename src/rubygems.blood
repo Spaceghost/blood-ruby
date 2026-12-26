@@ -1,0 +1,204 @@
+namespace blood_ruby
+
+// Use the installer comparison rules, including arbitrarily wide numbers,
+// for the public API used by applications and their gem dependencies.
+priv fn gem_runtime(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "__active_specs" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let rows: Vec<Value> = []
+        for root in vm.features.catalog.roots {
+            if vm.features.catalog.active.lookup(root.name) != .Some(root.version.clone()) { continue }
+            let dir = std.path.join(vm.features.gems[root.home], "gems/${root.name}-${root.version}")
+            let gem = string_value(mut vm.heap, root.name.clone())
+            let version = string_value(mut vm.heap, root.version.clone())
+            let base = string_value(mut vm.heap, dir)
+            let paths: Vec<Value> = []
+            for path in root.paths { paths.push(string_value(mut vm.heap, path.clone())) }
+            let all = array_value(mut vm.heap, paths)
+            rows.push(array_value(mut vm.heap, [gem, version, base, all]))
+        }
+        return array_value(mut vm.heap, rows)
+    }
+    if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
+    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected version string") }
+    let text = vm.heap.cells[id].text.clone()
+    if name == "__compare_versions" {
+        let .String(key) = args[1] else { return problem(mut vm, "TypeError", "expected version string") }
+        return .Int(gem_compare(text, vm.heap.cells[key].text).to_i64())
+    }
+    let parts = if truth(args[1]) { canonical_gem_segments(text) } else { gem_segments(text) }
+    let values: Vec<Value> = []
+    for part in parts {
+        if gem_number(part) { values.push(string_integer(mut vm, part, 10, true)) }
+        else { values.push(string_value(mut vm.heap, part.clone())) }
+    }
+    array_value(mut vm.heap, values)
+}
+
+priv fn require_gem_api(mut vm: Vm) -> Value needs { RubyRuntime } {
+    let result = require_embedded(mut vm, "rubygems.rb", r##"
+# frozen_string_literal: true
+module Gem
+  class Version
+    include Comparable
+    VERSION_PATTERN = '[0-9]+(?:\.[0-9A-Za-z]+)*(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?'
+    ANCHORED_VERSION_PATTERN = /\A\s*(?:#{VERSION_PATTERN})?\s*\z/
+    def self.correct?(value)
+      value.to_s.match?(ANCHORED_VERSION_PATTERN)
+    end
+
+    def self.create(value)
+      return value if value.is_a?(self)
+      new(value) if value
+    end
+
+    def initialize(value)
+      text = value.to_s
+      raise ArgumentError, "Malformed version number string #{value}" unless self.class.correct?(text)
+      text = text.strip.gsub("-", ".pre.")
+      @version = (text.empty? ? "0" : text).freeze
+    end
+
+    def version; @version.dup; end
+    alias to_s version
+    def inspect; "#<#{self.class} #{@version.inspect}>"; end
+    def segments; Gem.__version_segments(@version, false); end
+    def canonical_segments; Gem.__version_segments(@version, true); end
+    def prerelease?; @version.match?(/[A-Za-z]/); end
+
+    def <=>(other)
+      if other.is_a?(String)
+        return nil unless self.class.correct?(other)
+        other = self.class.new(other)
+      end
+      return nil unless other.is_a?(Version)
+      Gem.__compare_versions(@version, other.version)
+    end
+
+    def eql?(other); self.class == other.class && @version == other.version; end
+    def hash; canonical_segments.hash; end
+
+    def release
+      return self unless prerelease?
+      numbers = segments.take_while { |part| part.is_a?(Integer) }
+      self.class.new(numbers.join("."))
+    end
+
+    def bump
+      parts = release.segments
+      parts.pop if parts.size > 1
+      parts[-1] = parts[-1] + 1
+      self.class.new(parts.join("."))
+    end
+
+    def approximate_recommendation
+      parts = release.segments
+      "~> #{parts[0]}.#{parts[1] || 0}#{prerelease? ? '.a' : ''}"
+    end
+
+    def marshal_dump; [@version]; end
+    def marshal_load(data); initialize(data.first); end
+  end
+
+  class Specification
+    attr_reader :name, :version, :full_gem_path, :full_require_paths
+    alias gem_dir full_gem_path
+    def initialize(name, version, path, paths)
+      @name, @version, @full_gem_path, @full_require_paths = name, Version.new(version), path, paths
+    end
+    def full_name; "#{@name}-#{@version}"; end
+    def activated?; true; end
+  end
+
+  def self.loaded_specs
+    specs = {}
+    __active_specs.each do |row|
+      specs[row.first] ||= Specification.new(*row)
+    end
+    specs
+  end
+  def self.ruby_version; Version.new(RUBY_VERSION); end
+  def self.ruby; RbConfig.ruby; end
+  def self.win_platform?; RUBY_PLATFORM.match?(/mswin|mingw|cygwin/); end
+
+  class Requirement
+    class BadRequirementError < ArgumentError; end
+    attr_reader :requirements
+    PATTERN = /\A\s*(~>|!=|>=|<=|=|>|<)?\s*(#{Version::VERSION_PATTERN})\s*\z/
+    def self.parse(value)
+      return ["=", value] if value.is_a?(Version)
+      match = PATTERN.match(value.to_s)
+      raise BadRequirementError, "Illformed requirement [#{value.inspect}]" unless match
+      [match[1] || "=", Version.new(match[2])]
+    end
+
+    def self.default; new(">= 0"); end
+    def self.default_prerelease; new(">= 0.a"); end
+    def self.create(*values)
+      return values.first if values.size == 1 && values.first.is_a?(self)
+      new(*values)
+    end
+
+    def initialize(*values)
+      rules = values.flatten.compact.uniq
+      rules = [">= 0"] if rules.empty?
+      @requirements = rules.map { |rule| self.class.parse(rule) }
+    end
+
+    def concat(values)
+      @requirements.concat(values.flatten.compact.uniq.map { |rule| self.class.parse(rule) })
+    end
+
+    def as_list; @requirements.map { |op, version| "#{op} #{version}" }; end
+    def to_s; as_list.join(", "); end
+    def for_lockfile; " (#{self})" unless none?; end
+    def exact?; @requirements.size == 1 && @requirements.first.first == "="; end
+    def none?; @requirements.size == 1 && @requirements.first == [">=", Version.new("0")]; end
+    def prerelease?; @requirements.any? { |op, version| version.prerelease? }; end
+    def specific?; @requirements.size > 1 || ![">=", ">"].include?(@requirements.first.first); end
+
+    def satisfied_by?(version)
+      raise ArgumentError, "Need a Gem::Version: #{version.inspect}" unless version.is_a?(Version)
+      @requirements.all? do |op, bound|
+        case op
+        when "=" then version == bound
+        when "!=" then version != bound
+        when ">=" then version >= bound
+        when "<=" then version <= bound
+        when ">" then version > bound
+        when "<" then version < bound
+        when "~>" then version >= bound && version.release < bound.bump
+        else false
+        end
+      end
+    end
+    alias === satisfied_by?
+    alias =~ satisfied_by?
+
+    def ==(other)
+      return false unless other.is_a?(Requirement) && @requirements.size == other.requirements.size
+      @requirements.sort_by(&:to_s).zip(other.requirements.sort_by(&:to_s)).all? do |left, right|
+        left.first == right.first && (left.first == "~>" ? left.last.eql?(right.last) : left.last == right.last)
+      end
+    end
+    alias eql? ==
+    def hash
+      @requirements.map { |op, bound| [op, op == "~>" ? bound.to_s : bound.canonical_segments] }.sort_by(&:to_s).hash
+    end
+    def marshal_dump; [@requirements]; end
+    def marshal_load(values); @requirements = values.first; end
+  end
+end
+"##)
+    if result == .True && vm.constants.lookup("Gem") is .Some(.Class(k)) {
+        let owner = singleton_owner(mut vm, .Class(k))
+        native_methods(mut vm, owner, "__compare_versions __version_segments __active_specs", .Public)
+        if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+            for part in ["version", "requirement"] {
+                let entry = string_value(mut vm.heap, "rubygems/$part.rb")
+                vm.heap.cells[id].items.push(entry)
+            }
+        }
+    }
+    result
+}

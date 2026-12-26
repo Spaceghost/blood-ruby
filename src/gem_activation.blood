@@ -228,12 +228,15 @@ test "Gemfile.lock filters versions, spec stubs expose alternate paths and gem p
           p require('bundler/setup')
           p gem('planet', '~> 1.0')
           p require('orbit')
+          p Gem.loaded_specs['planet'].full_name
+          p Gem.ruby_version.to_s
+          p require('rubygems/version')
           p gem('planet', '= 1.0')
           p ENV['BUNDLE_GEMFILE']
           p File.expand_path('../boot', '/app/config/environment.rb')
         "##], paths)
         assert run.err == ""
-        assert run.out == "false\ntrue\n1.0.0\ntrue\nfalse\n\"deps\"\n\"/app/config/boot\"\n"
+        assert run.out == "false\ntrue\n1.0.0\ntrue\n\"planet-1.0.0\"\n\"3.4.0\"\nfalse\nfalse\n\"deps\"\n\"/app/config/boot\"\n"
         assert drive(["-rorbit", "-e", ""], paths).out == "1.10.0\n"
         assert drive(["-rbundler/setup", "-e", "gem 'planet', '1.10'"], paths).err.contains("LoadError")
         assert (try lockfile_entries("PATH\n  remote: ../lib")).is_err()
