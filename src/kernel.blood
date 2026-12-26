@@ -3,9 +3,17 @@ namespace blood_ruby
 priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     if v is .Big(_) | .Rational(_) { return v }
     if v is .Class(k) {
+        if vm.classes[k].attached != .Nil { return problem(mut vm, "TypeError", "can't copy singleton class") }
         let klass = vm.classes[k].clone()
+        klass.name = ""
+        klass.eigen = NO_SLOT
         let id = vm.classes.len()
         vm.classes.push(klass)
+        if vm.classes[k].eigen != NO_SLOT {
+            let original = vm.classes[k].eigen
+            let eigen = copy_singleton(mut vm, original, .Class(id))
+            vm.classes[id].eigen = eigen
+        }
         return .Class(id)
     }
     let id = cell_id(v)
@@ -18,11 +26,29 @@ priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     }
     let i = alloc(mut vm.heap, clone)
     if vm.heap.saved_methods.lookup(id) is .Some(m) { vm.heap.saved_methods.insert(i, m) }
-    match v {
-        .Array(_) => .Array(i), .Hash(_) => .Hash(i), .String(_) => .String(i),
+    let result = match v {
+        .Array(_) => Value.Array(i), .Hash(_) => .Hash(i), .String(_) => .String(i),
         .Range(_) => .Range(i), .Object(_) => .Object(i), .Proc(_) => .Proc(i),
         _ => v,
     }
+    if vm.heap.cells[i].singleton != NO_SLOT {
+        let original = vm.heap.cells[i].singleton
+        let eigen = copy_singleton(mut vm, original, result)
+        vm.heap.cells[i].singleton = eigen
+    }
+    result
+}
+
+priv fn copy_singleton(mut vm: Vm, original: u64, obj: Value) -> u64 {
+    let id = vm.classes.len()
+    let klass = vm.classes[original].clone()
+    klass.attached = obj
+    klass.eigen = NO_SLOT
+    klass.chain.clear()
+    vm.classes.push(klass)
+    let chain = local_chain(vm, id)
+    vm.classes[id].chain = chain
+    id
 }
 
 priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
@@ -57,7 +83,8 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "to_s" | "class" | "inspect" | "nil?" | "hash" | "object_id" | "dup" | "respond_to?" | "freeze" |
         "instance_variable_get" | "instance_variable_set" | "instance_variable_defined?" | "instance_variables" |
         "require" | "eval" | "binding" | "puts" | "print" | "p" | "tap" | "then" | "extend" | "send" | "is_a?" | "kind_of?" | "equal?" | "frozen?" => true,
-        "new" | "name" | "superclass" | "ancestors" | "included_modules" | "include" | "method_defined?" | "public_method_defined?" |
+        "attached_object" | "subclasses" => (obj is .Class(k)) && !vm.classes[k].is_module,
+        "new" | "name" | "singleton_class?" | "superclass" | "ancestors" | "included_modules" | "include" | "method_defined?" | "public_method_defined?" |
         "private_method_defined?" | "protected_method_defined?" | "instance_methods" | "public_instance_methods" |
         "private_instance_methods" | "protected_instance_methods" => obj is .Class(_),
         "nesting" => obj == .Class(14),

@@ -76,13 +76,19 @@ priv fn array_value(mut heap: Heap, move items: Vec<Value>) -> Value {
 }
 
 priv fn mark(mut work: Vec<Value>, v: Value) {
-    if cell_id(v) != NO_SLOT { work.push(v) }
+    if cell_id(v) != NO_SLOT || v is .Class(_) { work.push(v) }
 }
 
-priv fn sweep(mut h: Heap, move work: Vec<Value>, snapshot: bool) -> Vec<Value> {
+priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snapshot: bool) -> Vec<Value> {
     let objects: Vec<Value> = []
     while !work.is_empty() {
         let value = work.pop() ?? Value.Nil
+        // An escaped singleton class keeps its receiver alive. Class-to-class
+        // attachments always point to an older class, so this walk terminates.
+        if value is .Class(k) {
+            mark(mut work, classes[k].attached)
+            continue
+        }
         let id = cell_id(value)
         if h.cells[id].marked { continue }
         h.cells[id].marked = true
@@ -103,6 +109,14 @@ priv fn sweep(mut h: Heap, move work: Vec<Value>, snapshot: bool) -> Vec<Value> 
         } else {
             if h.parked.len() != 0 { let _ = h.parked.remove(i) }
             if h.saved_methods.len() != 0 { let _ = h.saved_methods.remove(i) }
+            // Keep class IDs stable and prevent ObjectSpace from exposing
+            // a stale attachment after the cell is reused.
+            let singleton = h.cells[i].singleton
+            while singleton != NO_SLOT {
+                let next = classes[singleton].eigen
+                classes[singleton] = Klass { name: "", parent: 0, discarded: true }
+                singleton = next
+            }
             h.cells[i] = Cell {}
             h.free.push(i)
         }
@@ -294,9 +308,10 @@ test "mark and sweep follows aliases and releases unrooted cycles" {
     let a = array_value(mut h, [])
     let i = cell_id(a)
     h.cells[i].items.push(a)
-    let _ = sweep(mut h, [a], false)
+    let classes: Vec<Klass> = []
+    let _ = sweep(mut h, mut classes, [a], false)
     assert h.free.is_empty()
-    let _ = sweep(mut h, [], false)
+    let _ = sweep(mut h, mut classes, [], false)
     assert h.free.len() == 1
     assert alloc(mut h, Cell {}) == i
 }

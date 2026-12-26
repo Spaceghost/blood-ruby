@@ -22,7 +22,7 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
             let cls = chain.pop() ?? 0
             let id = vm.classes.len()
             let name = "#<Class:${vm.classes[cls].name}>"
-            vm.classes.push(Klass { name, parent, attached: cls })
+            vm.classes.push(Klass { name, parent, attached: .Class(cls) })
             vm.classes[cls].eigen = id
             parent = id
         }
@@ -33,7 +33,7 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
     if id != NO_SLOT {
         if vm.heap.cells[id].singleton == NO_SLOT {
             vm.heap.cells[id].singleton = vm.classes.len()
-            vm.classes.push(Klass { name: "", parent: owner })
+            vm.classes.push(Klass { name: "", parent: owner, attached: obj })
         }
         return vm.heap.cells[id].singleton
     }

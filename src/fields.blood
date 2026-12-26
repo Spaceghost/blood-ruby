@@ -92,7 +92,7 @@ priv fn instance_variable(mut vm: Vm, obj: Value, name: str, args: [Value]) -> V
 // Class variables are shared along the defining class's ancestry. An
 // inherited write updates the original slot, including for module methods.
 priv fn class_scope(vm: Vm, k: u64) -> u64 {
-    if vm.classes[k].attached == NO_SLOT { k } else { vm.classes[k].attached }
+    if vm.classes[k].attached is .Class(owner) { owner } else { k }
 }
 
 priv fn class_var_owner(vm: Vm, cls: u64, key: u64) -> u64 {

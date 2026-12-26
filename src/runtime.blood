@@ -23,7 +23,8 @@ priv struct Klass {
     is_module: bool = false
     methods: Map<u64, Method> = Map.new()
     eigen: u64 = NO_SLOT
-    attached: u64 = NO_SLOT
+    attached: Value = .Nil
+    discarded: bool = false
     mixins: Vec<u64> = []
     prepends: Vec<u64> = []
     chain: Vec<u64> = []
@@ -183,7 +184,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.classes[1].parent = 14
     init_comparable(mut vm)
     // Built-in Module methods take precedence over included mixins.
-    let module_methods: Vec<str> = ["include", "prepend", "ancestors", "included_modules", "include?", "name"]
+    let module_methods: Vec<str> = ["include", "prepend", "ancestors", "included_modules", "include?", "name", "singleton_class?", "autoload", "autoload?"]
     for method in module_methods {
         let sym = symbol_id(mut vm, method)
         vm.classes[14].methods.insert(sym, Method { owner: 14, id: sym, kind: .Native })
@@ -404,7 +405,7 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.F
     mark(mut work, vm.exception)
     mark(mut work, vm.signal.value)
     mark(mut work, vm.last_match)
-    let objects = sweep(mut vm.heap, work, snapshot)
+    let objects = sweep(mut vm.heap, mut vm.classes, work, snapshot)
     if vm.files.len() > 0 {
         for i in 0..vm.heap.free.len() {
             let id = vm.heap.free[i]

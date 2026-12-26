@@ -56,12 +56,12 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Proc" => " call yield [] arity lambda? to_proc curry ",
         "Fiber" => " resume alive? blocking? storage storage= raise kill ",
         "Module" => """
-             name ancestors included_modules include prepend include? const_get const_set const_defined?
+             name singleton_class? autoload autoload? ancestors included_modules include prepend include? const_get const_set const_defined?
              class_eval module_eval method_defined? private_method_defined? protected_method_defined?
              public_method_defined? instance_methods private_instance_methods public_instance_methods
              protected_instance_methods
             """,
-        "Class" => " new superclass ",
+        "Class" => " new superclass attached_object subclasses ",
         "BasicObject" => " equal? __id__ __send__ instance_eval instance_exec == != ! ",
         "#<Class:Kernel>" => kernel_functions(),
         "#<Class:Module>" => " nesting ",

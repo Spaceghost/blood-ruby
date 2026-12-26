@@ -369,3 +369,38 @@ test "Ruby and native aliases compare by method identity and receiver" {
         p File.method(:write) == File.method(:read)
         "##, "[true, false]\ntrue\ntrue\ntrue\nfalse\n")?
 }
+
+test "Class reflection separates direct subclasses, copies and singleton classes" {
+    check_ruby(r##"
+        a=Class.new
+        child=Class.new(a)
+        o=a.new
+        def o.value; 42; end
+        p [a, a.singleton_class, o.singleton_class, nil.singleton_class, Module.new].map(&:singleton_class?)
+        p [o.singleton_class.name, a.name, a.singleton_class.name]
+        p a.singleton_class.attached_object==a
+        p o.singleton_class.attached_object==o
+        copy=o.clone
+        def copy.value; 99; end
+        p [o.value, copy.value, copy.singleton_class.attached_object==copy]
+        p a.subclasses == [child]
+        begin; nil.singleton_class.attached_object; rescue TypeError; puts 'nil'; end
+        begin; o.singleton_class.new; rescue TypeError; puts 'single'; end
+        begin; o.singleton_class.dup; rescue TypeError; puts 'dup'; end
+        "##, "[false, true, true, false, false]\n[nil, nil, nil]\ntrue\ntrue\n[42, 99, true]\ntrue\nnil\nsingle\ndup\n")?
+}
+
+test "An escaped singleton class retains its attached object through collection" {
+    check_ruby(r##"
+        def build
+          object = ["kept"]
+          object.singleton_class
+        end
+        klass = build
+        GC.start
+        2000.times { Object.new }
+        GC.start
+        p klass.attached_object
+        p klass.attached_object.singleton_class == klass
+        "##, "[\"kept\"]\ntrue\n")?
+}

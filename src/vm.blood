@@ -17,6 +17,9 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     }
     let parent_id: u64 = if parent is .Class(k) { k } else { 0 }
     if parent != .Nil && !(parent is .Class(_)) { return problem(mut vm, "TypeError", "superclass must be a Class") }
+    if parent is .Class(k) && (vm.classes[k].is_module || k == 1 || vm.classes[k].attached != .Nil) {
+        return problem(mut vm, "TypeError", "invalid superclass")
+    }
     let cls: u64 = 0
     if vm.features.autoloads.remove(name).is_some() { let _ = vm.constants.remove(name) }
     if vm.constants.lookup(name) is .Some(old) {
@@ -42,7 +45,7 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
     }
     if ins.z != 0 && !(recv is .Class(_)) { return problem(mut vm, "TypeError", "expected a class or module") }
     let owner = if ins.z != 0 && recv is .Class(k) { k } else { lexical_scope(frame) }
-    if vm.classes[owner].attached != NO_SLOT { owner = vm.classes[owner].attached }
+    if vm.classes[owner].attached is .Class(original) { owner = original }
     if !vm.deprecated.is_empty() && (vm.warnings.lookup("deprecated") ?? false) {
         let key = qualified(vm, owner, name)
         if vm.deprecated.contains(key) { emit_output(mut vm, true, "warning: constant $key is deprecated\n") }
