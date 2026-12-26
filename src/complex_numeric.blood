@@ -1,0 +1,110 @@
+namespace blood_ruby
+
+// Real components may be user-defined Numeric instances. Keep calls that
+// can run Ruby (and collect garbage) outside the primitive arithmetic path.
+priv fn custom_complex(h: Heap, v: Value) -> bool {
+    if v is .Complex(id) {
+        return h.cells[id].items[0] is .Object(_) || h.cells[id].items[1] is .Object(_)
+    }
+    false
+}
+
+priv fn numeric_base(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Option<Value> needs { RubyRuntime } {
+    if !(name is "i" | "real" | "real?" | "imag" | "imaginary" | "conj" | "conjugate" | "rect" | "rectangular" |
+        "arg" | "angle" | "phase" | "polar" | "to_c") { return .None }
+    if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+    match name {
+        "arg" | "angle" | "phase" => {
+            let neg = send_named(mut vm, recv, "<", [.Int(0)])
+            .Some(if truth(neg) { .Float(std.f64.PI) } else { .Int(0) })
+        },
+        "polar" => {
+            let mag = send_named(mut vm, recv, "abs", [])
+            vm.roots.push(mag)
+            let arg = send_named(mut vm, recv, "arg", [])
+            .Some(array_value(mut vm.heap, [mag, arg]))
+        },
+        _ => .Some(number_method(mut vm, recv, name, [])),
+    }
+}
+
+priv fn complex_display(mut vm: Vm, value: Value, name: str) -> Value needs { RubyRuntime } {
+    let (r, i) = complex_parts(vm.heap, value)
+    let a = send_named(mut vm, r, name, [])
+    if vm.signal.kind != .Normal { return .Nil }
+    let real = show_value(vm, a, false)
+    let neg = i is .Object(_) && truth(send_named(mut vm, i, "<", [.Int(0)]))
+    let part = if neg { send_named(mut vm, i, "-@", []) } else { i }
+    let b = send_named(mut vm, part, name, [])
+    if vm.signal.kind != .Normal { return .Nil }
+    let imag = show_value(vm, b, false)
+    let text = complex_text(real, if neg { "-$imag" } else { imag }, name == "inspect")
+    string_value(mut vm.heap, text)
+}
+
+priv fn complex_negate(mut vm: Vm, value: Value) -> Value needs { RubyRuntime } {
+    let (r, i) = complex_parts(vm.heap, value)
+    let base = vm.roots.len()
+    let real = send_named(mut vm, r, "-@", [])
+    vm.roots.push(real)
+    let imag = send_named(mut vm, i, "-@", [])
+    vm.roots.truncate(base)
+    if vm.signal.kind != .Normal { return .Nil }
+    complex_value(mut vm.heap, real, imag)
+}
+
+priv fn component_op(mut vm: Vm, a: Value, name: str, b: Value) -> Value needs { RubyRuntime } {
+    let result = send_named(mut vm, a, name, [b])
+    vm.roots.push(result)
+    result
+}
+
+priv fn complex_dispatch(mut vm: Vm, op: Op, a: Value, b: Value) -> Option<Value> needs { RubyRuntime } {
+    if !(op is .Eq | .Ne | .CaseEq | .Add | .Sub | .Mul | .Div) { return .None }
+    if !(b is .Complex(_)) && !complex_real(mut vm, b) {
+        if vm.signal.kind != .Normal { return .Some(.Nil) }
+        return .None
+    }
+    let (x, y) = complex_parts(vm.heap, a)
+    let (u, v) = complex_parts(vm.heap, b)
+    if op is .Eq | .Ne | .CaseEq {
+        let same = ruby_equal(mut vm, x, u, false) && vm.signal.kind == .Normal && ruby_equal(mut vm, y, v, false)
+        return .Some(boolean(same != (op == .Ne)))
+    }
+    let base = vm.roots.len()
+    let real = Value.Nil
+    let imag = Value.Nil
+    if op == .Add || op == .Sub {
+        let name = if op == .Add { "+" } else { "-" }
+        real = component_op(mut vm, x, name, u)
+        imag = if b is .Complex(_) { component_op(mut vm, y, name, v) } else { y }
+    } else if !(b is .Complex(_)) {
+        let name = if op == .Mul { "*" } else { "quo" }
+        real = component_op(mut vm, x, name, u)
+        imag = component_op(mut vm, y, name, u)
+    } else {
+        let xu = component_op(mut vm, x, "*", u)
+        let yv = component_op(mut vm, y, "*", v)
+        let xv = component_op(mut vm, x, "*", v)
+        let yu = component_op(mut vm, y, "*", u)
+        if op == .Mul {
+            real = component_op(mut vm, xu, "-", yv)
+            imag = component_op(mut vm, xv, "+", yu)
+        } else {
+            let uu = component_op(mut vm, u, "*", u)
+            let vv = component_op(mut vm, v, "*", v)
+            let den = component_op(mut vm, uu, "+", vv)
+            let nr = component_op(mut vm, xu, "+", yv)
+            let ni = component_op(mut vm, yu, "-", xv)
+            real = component_op(mut vm, nr, "quo", den)
+            imag = component_op(mut vm, ni, "quo", den)
+        }
+    }
+    vm.roots.truncate(base)
+    if vm.signal.kind != .Normal { return .Some(.Nil) }
+    if op == .Div {
+        real = complex_reduce(vm.heap, real)
+        imag = complex_reduce(vm.heap, imag)
+    }
+    .Some(complex_value(mut vm.heap, real, imag))
+}

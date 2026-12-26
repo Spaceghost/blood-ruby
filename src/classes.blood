@@ -58,7 +58,7 @@ priv fn raw_instance(mut vm: Vm, k: u64) -> Value {
 }
 
 priv fn allocator_visible(vm: Vm, k: u64) -> bool {
-    k != 14 && !vm.classes[k].is_module && !(vm.classes[k].name is "MatchData" | "Rational")
+    k != 14 && !vm.classes[k].is_module && !(vm.classes[k].name is "MatchData" | "Rational" | "Complex")
 }
 
 priv fn allocate_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
@@ -141,7 +141,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
             if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
             return block
         },
-        "Binding" | "Method" | "UnboundMethod" | "Enumerator" | "MatchData" | "Integer" | "Float" | "Rational" | "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
+        "Binding" | "Method" | "UnboundMethod" | "Enumerator" | "MatchData" | "Integer" | "Float" | "Rational" | "Complex" | "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
             return no_method(mut vm, .Class(k), "new")
         },
         _ => (),
@@ -210,6 +210,9 @@ priv fn math_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
 }
 
 priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if k == vm.complex_class && (name is "rect" | "rectangular" | "polar") {
+        return complex_construct(mut vm, name, args)
+    }
     if vm.classes[k].parent == vm.struct_class {
         if name == "[]" { return struct_instance(mut vm, k, args) }
         if name == "members" { return struct_method(mut vm, .Class(k), k, name, args, block) }

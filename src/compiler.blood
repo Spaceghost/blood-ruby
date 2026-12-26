@@ -439,6 +439,10 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
         .False => simple(mut b, .False, dst, 0, ln),
         .Receiver => simple(mut b, .Receiver, dst, 0, ln),
         .Int => integer_literal(mut b, mut prog, n, dst)?,
+        .Imaginary => {
+            generate(mut b, mut prog, nodes, n.a, dst)?
+            simple(mut b, .Imaginary, dst, 0, ln)
+        },
         .Rational => {
             let text = n.text[..n.text.len()-1].clone().replace("_", "")
             let .Some(value) = decimal_ratio(text, true) else { fail syntax(n, "invalid rational literal") }

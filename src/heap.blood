@@ -3,7 +3,7 @@ namespace blood_ruby
 // References are stable indices. Copying a Value never copies a Ruby object.
 @derive(Copy, Eq, Show)
 priv enum Value {
-    Nil, True, False, Int(i64), Big(u64), Rational(u64), Float(f64), Symbol(u64), String(u64),
+    Nil, True, False, Int(i64), Big(u64), Rational(u64), Complex(u64), Float(f64), Symbol(u64), String(u64),
     Array(u64), Hash(u64), Range(u64), Object(u64), Class(u64), Proc(u64), Env(u64)
 }
 
@@ -12,7 +12,7 @@ priv fn boolean(v: bool) -> Value { if v { .True } else { .False } }
 
 priv fn cell_id(v: Value) -> u64 {
     match v {
-        .Big(i) | .Rational(i) | .String(i) | .Array(i) | .Hash(i) | .Range(i) | .Object(i) | .Proc(i) | .Env(i) => i,
+        .Big(i) | .Rational(i) | .Complex(i) | .String(i) | .Array(i) | .Hash(i) | .Range(i) | .Object(i) | .Proc(i) | .Env(i) => i,
         _ => NO_SLOT,
     }
 }
@@ -165,6 +165,11 @@ priv fn value_equal(h: Heap, a: Value, b: Value, depth: u64) -> bool {
 priv fn equal_pair(h: Heap, a: Value, b: Value, depth: u64, mut path: Vec<(u64,u64)>) -> bool {
     if a == b { return true }
     if depth > 64 { return false }
+    if a is .Complex(_) || b is .Complex(_) {
+        let (ar, ai) = complex_parts(h, a)
+        let (br, bi) = complex_parts(h, b)
+        return equal_pair(h, ar, br, depth + 1, mut path) && equal_pair(h, ai, bi, depth + 1, mut path)
+    }
     if (a is .Rational(_) || b is .Rational(_)) && numeric(a) && numeric(b) {
         return compare_values(h, a, b, depth + 1) == 0
     }
@@ -225,6 +230,7 @@ priv fn key_hash(h: Heap, key: Value) -> u64 {
     match key {
         .String(id) => std.hash.fnv1a(h.cells[id].text),
         .Int(i) => std.hash.mix64(i.to_u64()),
+        .Complex(i) => std.hash.mix64(key_hash(h, h.cells[i].items[0]) ^ std.hash.mix64(key_hash(h, h.cells[i].items[1]))),
         .Rational(i) => std.hash.mix64(key_hash(h, h.cells[i].items[0]) ^ key_hash(h, h.cells[i].items[1])),
         .Big(i) => std.hash.mix64(h.cells[i].large.to_u64_wrapping()),
         .Symbol(id) => std.hash.mix64(id),
@@ -256,7 +262,9 @@ priv fn dict_find_depth(h: Heap, id: u64, key: Value, depth: u64) -> u64 {
         let old = h.cells[id].items[pos]
         if old == key { return pos }
         if h.cells[id].identity || (key is .Rational(_)) != (old is .Rational(_)) { i = (i + 1) & (n - 1); continue }
-        if !(key is .Int(_) | .Float(_)) && value_equal(h, old, key, depth) { return pos }
+        if key is .Complex(_) || old is .Complex(_) {
+            if complex_eql(h, old, key) { return pos }
+        } else if !(key is .Int(_) | .Float(_)) && value_equal(h, old, key, depth) { return pos }
         i = (i + 1) & (n - 1)
     }
 }

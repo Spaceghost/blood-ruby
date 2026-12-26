@@ -84,6 +84,11 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
             let d = format_value(vm, vm.heap.cells[i].items[1], false, mut path)
             if inspect { "($n/$d)" } else { "$n/$d" }
         },
+        .Complex(i) => {
+            let real = format_value(vm, vm.heap.cells[i].items[0], inspect, mut path)
+            let imag = format_value(vm, vm.heap.cells[i].items[1], inspect, mut path)
+            complex_text(real, imag, inspect)
+        },
         .String(i) => if inspect { inspect_string(vm.heap.cells[i]) } else { vm.heap.cells[i].text.clone() },
         .Symbol(i) => if inspect { ":${inspect_symbol(vm, i)}" } else { vm.code.names[i].clone() },
         .Class(k) => vm.classes[k].name.clone(),

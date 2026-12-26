@@ -23,7 +23,7 @@ priv fn load_truncated(mut vm: Vm, r: MarshalReader) -> Value {
 priv fn load_byte(mut vm: Vm, mut r: MarshalReader) -> u8 needs { RubyRuntime } {
     if vm.signal.kind != .Normal { return 0 }
     if r.io != .Nil {
-        let byte = marshal_send(mut vm, r.io, "getbyte", [])
+        let byte = send_named(mut vm, r.io, "getbyte", [])
         if byte is .Int(i) && i >= 0 && i <= 255 { return i.to_u8() }
     } else if r.pos < r.data.len() {
         let byte = r.data[r.pos]
@@ -45,7 +45,7 @@ priv fn load_bytes(mut vm: Vm, mut r: MarshalReader, size: u64) -> Vec<u8> needs
     let data: Vec<u8> = []
     while data.len() < size {
         let n = std.num.min(65536, size-data.len())
-        let part = marshal_send(mut vm, r.io, "read", [.Int(n.to_i64())])
+        let part = send_named(mut vm, r.io, "read", [.Int(n.to_i64())])
         let .String(id) = part else { let _ = load_truncated(mut vm, r); return [] }
         let got = bytesize(vm.heap.cells[id])
         if got == 0 || got > n { let _ = load_truncated(mut vm, r); return [] }

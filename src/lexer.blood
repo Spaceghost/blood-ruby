@@ -266,7 +266,7 @@ priv fn read_number(mut l: Scanner, s: str) -> Tk {
     l.pos += 1
     if s.byte(start) == '0' && byte_at(s, l.pos) is 'x' | 'X' | 'b' | 'B' | 'o' | 'O' | 'd' | 'D' {
         while ident(byte_at(s, l.pos)) { l.pos += 1 }
-        if s.byte(l.pos-1) == 'r' { return .Rational }
+        if s.byte(l.pos-1) == 'r' || (s.byte(l.pos-1) == 'i' && s.byte(l.pos-2) == 'r') { return .Rational }
         return .Integer
     }
     let kind = Tk.Integer
@@ -276,16 +276,17 @@ priv fn read_number(mut l: Scanner, s: str) -> Tk {
         l.pos += 1
         while digit(byte_at(s, l.pos)) || byte_at(s, l.pos) == '_' { l.pos += 1 }
     }
-    if byte_at(s, l.pos) == 'r' && !ident(byte_at(s, l.pos + 1)) {
+    if byte_at(s, l.pos) == 'r' && (!ident(byte_at(s, l.pos + 1)) ||
+       (byte_at(s, l.pos + 1) == 'i' && !ident(byte_at(s, l.pos + 2)))) {
         l.pos += 1
-        return .Rational
-    }
-    if byte_at(s, l.pos) is 'e' | 'E' {
+        kind = .Rational
+    } else if byte_at(s, l.pos) is 'e' | 'E' {
         kind = .Real
         l.pos += 1
         if byte_at(s, l.pos) is '+' | '-' { l.pos += 1 }
         while digit(byte_at(s, l.pos)) || byte_at(s, l.pos) == '_' { l.pos += 1 }
     }
+    if byte_at(s, l.pos) == 'i' && !ident(byte_at(s, l.pos + 1)) { l.pos += 1 }
     kind
 }
 

@@ -1,7 +1,7 @@
 namespace blood_ruby
 
 priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
-    if v is .Big(_) | .Rational(_) { return v }
+    if v is .Big(_) | .Rational(_) | .Complex(_) { return v }
     if v is .Class(k) {
         if k == vm.basic { return problem(mut vm, "TypeError", "can't copy the root class") }
         if vm.classes[k].attached != .Nil { return problem(mut vm, "TypeError", "can't copy singleton class") }
@@ -110,6 +110,10 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if obj == .Class(vm.dir_class) && (name is "glob" | "[]" | "empty?" | "chdir" | "open" | "pwd" | "getwd" | "mkdir" | "rmdir" | "entries" | "each_child" |
         "foreach" | "children" | "home" | "delete" | "unlink" | "exist?") { return true }
     if obj is .Class(k) && vm.classes[k].name == "Warning" && (name == "[]" || name == "[]=") { return true }
+    if obj == .Class(vm.complex_class) {
+        if name is "rect" | "rectangular" | "polar" { return true }
+        if name is "new" | "allocate" { return false }
+    }
     if obj == .Class(vm.fiber_class) {
         match name {
             "yield" | "current" | "blocking?" | "scheduler" | "current_scheduler" | "[]" | "[]=" => { return true },
@@ -137,9 +141,9 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "call" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class,
         "lambda?" | "ruby2_keywords" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
-        "to_r" => numeric(obj) || (obj is .String(_) | .Nil),
+        "to_r" | "to_c" => numeric(obj) || (obj is .String(_) | .Nil | .Complex(_)),
         "to_int" => numeric(obj),
-        "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_)),
+        "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_) | .Complex(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
         "encoding" | "valid_encoding?" | "scrub" | "scrub!" | "append_as_bytes" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "grapheme_clusters" | "each_grapheme_cluster" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
         "unpack" | "unpack1" | "dump" => obj is .String(_),
@@ -149,7 +153,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "push" | "pop" | "join" | "to_ary" => obj is .Array(_),
         "times" | "even?" | "odd?" => obj is .Int(_),
         "[]" => obj is .Array(_) | .Hash(_) | .String(_) | .Int(_) | .Proc(_),
-        _ => if obj is .String(_) | .Array(_) | .Hash(_) | .Range(_) | .Int(_) | .Symbol(_) {
+        _ => if obj is .String(_) | .Array(_) | .Hash(_) | .Range(_) | .Int(_) | .Big(_) | .Float(_) | .Rational(_) | .Complex(_) | .Symbol(_) {
             native_visibility(vm, class_of(vm, obj), name) == .Some(.Public)
         } else { false },
     }
@@ -168,6 +172,9 @@ priv fn object_id(v: Value) -> i64 {
 
 priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let first = arg_at(args, 0)
+    if first is .Complex(_) && (name == "Integer" || name == "Float") {
+        return complex_method(mut vm, first, if name == "Integer" { "to_i" } else { "to_f" }, [])
+    }
     if first is .Object(_) && (name == "Integer" || name == "Float") {
         let hook = if name == "Float" { "to_f" } else { "to_int" }
         if conversion(mut vm, first, hook) is .Some(value) {
@@ -250,13 +257,16 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             .Some(eval_in(mut vm, cell_id(env), first, args[std.num.min(args.len(), 2)..]))
         },
         "Rational" => .Some(make_rational(mut vm, args)),
+        "Complex" => .Some(complex_construct(mut vm, name, args)),
+        "to_c" if recv is .String(_) => .Some(string_complex(mut vm, cell_id(recv), false, true)),
+        "to_c" if recv == .Nil => .Some(complex_value(mut vm.heap, .Int(0), .Int(0))),
         "Integer" | "Float" | "String" | "Array" | "Hash" => .Some(convert(mut vm, name, args)),
         "is_a?" | "kind_of?" | "instance_of?" => {
             let .Class(k) = first else { return .Some(problem(mut vm, "TypeError", "class or module required")) }
             let actual = class_of(vm, recv)
             .Some(boolean(if name == "instance_of?" { actual == k } else { object_is_a(vm, recv, k) }))
         },
-        "equal?" => .Some(boolean(recv == first)),
+        "equal?" => .Some(boolean(recv == first || (recv is .Float(a) && first is .Float(b) && a.to_bits() == b.to_bits()))),
         "eql?" => .Some(boolean(ruby_equal(mut vm, recv, first, true))),
         "object_id" | "__id__" => .Some(.Int(object_id(recv))),
         "hash" => .Some(.Int(key_hash(vm.heap, recv).to_i64())),

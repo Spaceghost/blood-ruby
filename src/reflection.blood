@@ -13,13 +13,14 @@ priv fn kernel_functions() -> str {
     """
      puts p print require load require_relative eval raise fail binding caller caller_locations
      sleep loop block_given? lambda proc exit exit! abort fork system warn format sprintf printf
-     Integer Float Array Hash String Rational __callee__ __method__ __dir__ at_exit catch throw
+     Integer Float Array Hash String Rational Complex __callee__ __method__ __dir__ at_exit catch throw
      gem local_variables rand srand
     """
 }
 
 priv fn native_names(owner: str, private_names: bool) -> str {
     if private_names {
+        if owner == "Complex" { return " marshal_dump " }
         if owner == "Class" { return " inherited initialize " }
         if owner == "BasicObject" { return " initialize " }
         if owner == "Module" { return " ruby2_keywords " }
@@ -45,7 +46,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              index rindex byteindex byterindex force_encoding encode encode! byteslice setbyte ascii_only? scrub scrub! to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub
              sub match? start_with? end_with? strip replace to_sym intern succ tr << concat dump prepend append_as_bytes
              insert slice! gsub! sub! clear slice b reverse swapcase strip! downcase! upcase! capitalize
-             capitalize! swapcase! casecmp casecmp? center ljust rjust to_r
+             capitalize! swapcase! casecmp casecmp? center ljust rjust to_r to_c
             """,
         "Array" => """
              pack product sort_by! length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
@@ -66,7 +67,8 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Enumerator" => " size each with_index with_object ",
         "Enumerable" =>  " to_h entries map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
         "Range" => " begin end exclude_end? each include? to_a ",
-        "Numeric" => " coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",
+        "Complex" => " + - * / ** -@ <=> == eql? abs abs2 angle arg coerce conj conjugate denominator fdiv finite? hash imag imaginary infinite? inspect magnitude numerator phase polar quo rationalize real real? rect rectangular to_c to_f to_i to_r to_s ",
+        "Numeric" => " i to_c real? real imag imaginary rect rectangular polar conj conjugate arg angle phase quo fdiv numerator denominator coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",
         "Integer" => " size chr bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ next pred upto downto ",
         "Float" => " to_i to_f nan? finite? infinite? ceil floor round ",
         "Symbol" => " empty? size length name id2name to_s to_sym intern to_proc [] slice upcase downcase capitalize swapcase succ next start_with? end_with? match match? =~ casecmp casecmp? encoding == === <=> ",
@@ -292,6 +294,12 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
         if a.owner != b.owner || a.kind != b.kind || a.closure != b.closure { return false }
         if a.id == b.id { return true }
         if a.kind == .Native && native_identity(vm, recv, vm.code.names[a.id]) == native_identity(vm, recv, vm.code.names[b.id]) { return true }
+        if a.kind == .Native && (a.owner == vm.complex_class || a.owner == NUMERIC_CLASS) {
+            for aliases in ["angle arg phase", "conj conjugate", "imag imaginary", "rect rectangular", "abs magnitude", "/ quo"] {
+                let group = aliases.split_whitespace()
+                if group.contains(vm.code.names[a.id]) && group.contains(vm.code.names[b.id]) { return true }
+            }
+        }
         if a.kind == .Native && a.owner == vm.encoding_class {
             return (vm.code.names[a.id] is "to_s" | "name") && (vm.code.names[b.id] is "to_s" | "name")
         }

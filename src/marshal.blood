@@ -15,14 +15,8 @@ priv fn init_marshal(mut vm: Vm) {
     vm.constants.insert("Marshal::MINOR_VERSION", .Int(8))
 }
 
-priv fn marshal_send(mut vm: Vm, value: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
-    if vm.signal.kind != .Normal { return .Nil }
-    let key = symbol_id(mut vm, name)
-    send(mut vm, value, key, args, .Nil)
-}
-
 priv fn marshal_binmode(mut vm: Vm, io: Value) needs { RubyRuntime } {
-    if responds(vm, io, "binmode") { let _ = marshal_send(mut vm, io, "binmode", []) }
+    if responds(vm, io, "binmode") { let _ = send_named(mut vm, io, "binmode", []) }
 }
 
 priv fn marshal_dump(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
@@ -49,7 +43,7 @@ priv fn marshal_dump(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
     let result = encoded_value(mut vm.heap, w.data, .Binary)
     if io == .Nil { return result }
     vm.roots.push(result)
-    let _ = marshal_send(mut vm, io, "write", [result])
+    let _ = send_named(mut vm, io, "write", [result])
     io
 }
 

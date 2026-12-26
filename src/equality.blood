@@ -34,6 +34,7 @@ priv fn ruby_equal(mut vm: Vm, left: Value, right: Value, strict: bool) -> bool 
         }
         return false
     }
+    if strict && left is .Complex(_) { return complex_eql(vm.heap, left, right) }
     if strict && numeric(left) && class_of(vm, left) != class_of(vm, right) { return false }
     value_equal(vm.heap, left, right, 0)
 }

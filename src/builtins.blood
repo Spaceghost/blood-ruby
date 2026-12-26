@@ -114,8 +114,9 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         return .Symbol(called)
     }
     if name == "caller" || name == "caller_locations" { return caller_trace(mut vm, args, name == "caller_locations") }
-    if args.is_empty() && numeric(recv) && (name is "-@" | "+@" | "~" | "!") {
+    if args.is_empty() && (numeric(recv) || recv is .Complex(_)) && (name is "-@" | "+@" | "~" | "!") {
         let unary: Op = match name { "-@" => .Neg, "+@" => .Pos, "~" => .Invert, _ => .Not }
+        if unary == .Neg && custom_complex(vm.heap, recv) { return complex_negate(mut vm, recv) }
         return unary_op(mut vm, unary, recv)
     }
     if name is "==" | "!=" | "===" | "<=>" | "<" | "<=" | ">" | ">=" | "=~" | "!~" | "+" | "-" |
@@ -210,6 +211,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
                 if base < 2 || base > 36 { return problem(mut vm, "ArgumentError", "invalid radix") }
                 return string_value(mut vm.heap, integer_text(n, base.to_u64()))
             }
+            if custom_complex(vm.heap, recv) { return complex_display(mut vm, recv, name) }
             let text = show_value(vm, recv, name == "inspect")
             return string_value(mut vm.heap, text)
         },
@@ -321,6 +323,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
     if recv is .Array(i) { return array_method(mut vm, i, name, args, block) }
     if recv is .Hash(i) { return hash_method(mut vm, i, name, args, block) }
     if recv is .Range(i) { return range_method(mut vm, i, name, args) }
+    if recv is .Object(_) && object_is_a(vm, recv, NUMERIC_CLASS) {
+        if numeric_base(mut vm, recv, name, args) is .Some(out) { return out }
+    }
+    if recv is .Complex(_) { return complex_method(mut vm, recv, name, args) }
     if numeric(recv) { return number_method(mut vm, recv, name, args) }
     no_method(mut vm, recv, name)
 }

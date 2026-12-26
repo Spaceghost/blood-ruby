@@ -109,6 +109,7 @@ priv struct Vm {
     case_table: Vec<u8> = []
     japanese: Vec<JapaneseTable> = []
     rational_class: u64 = 0
+    complex_class: u64 = 0
     enum_class: u64 = 0
     enumerable: u64 = 0
     method_class: u64 = 0
@@ -319,6 +320,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.classes[vm.dir_class].mixins.push(vm.enumerable)
     rebuild_chains(mut vm)
     pattern_errors(mut vm, std_error)
+    init_complex(mut vm)
     let io_error = create_class(mut vm, "IOError", std_error, false)
     let _ = create_class(mut vm, "EOFError", io_error, false)
     let system_error = create_class(mut vm, "SystemCallError", std_error, false)
@@ -372,7 +374,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
 priv fn class_of(vm: Vm, v: Value) -> u64 {
     match v {
         .Nil => 2, .True => 3, .False => 4, .Int(_) | .Big(_) => 5, .Float(_) => 6,
-        .Rational(_) => vm.rational_class, .Symbol(_) => 7,
+        .Rational(_) => vm.rational_class, .Complex(_) => vm.complex_class, .Symbol(_) => 7,
         .String(i) => if vm.heap.cells[i].klass == 0 { 8 } else { vm.heap.cells[i].klass },
         .Array(i) => if vm.heap.cells[i].klass == 0 { 9 } else { vm.heap.cells[i].klass },
         .Hash(i) => if vm.heap.cells[i].klass == 0 { 10 } else { vm.heap.cells[i].klass },

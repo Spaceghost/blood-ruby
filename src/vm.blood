@@ -167,6 +167,10 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .False => vm.regs[x] = .False,
             .Int => vm.regs[x] = .Int(y.to_i64()),
             .Big => vm.regs[x] = large_value(mut vm.heap, vm.code.integers[y].clone()),
+            .Imaginary => {
+                let imag = vm.regs[x]
+                vm.regs[x] = complex_value(mut vm.heap, .Int(0), imag)
+            },
             .Rational => {
                 let n = vm.code.integers[y].clone()
                 let d = vm.code.integers[y+1].clone()
@@ -425,7 +429,8 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                         vm.regs[x] = result
                     } else { vm.regs[x] = boolean(!truth(v)) }
                 } else {
-                    let value = unary_op(mut vm, ins.op, v)
+                    let value = if ins.op == .Neg && custom_complex(vm.heap, v) { complex_negate(mut vm, v) }
+                                else { unary_op(mut vm, ins.op, v) }
                     vm.regs[x] = value
                 }
             },

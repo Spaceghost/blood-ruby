@@ -276,6 +276,12 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
     call_frame(mut vm, f, args)
 }
 
+priv fn send_named(mut vm: Vm, value: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return .Nil }
+    let key = symbol_id(mut vm, name)
+    send(mut vm, value, key, args, .Nil)
+}
+
 priv fn send(mut vm: Vm, recv: Value, sym: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     if find_method(vm, recv, sym) is .Some(m) {
         return invoke_method(mut vm, m, recv, args, block)

@@ -1,0 +1,325 @@
+namespace blood_ruby
+
+priv fn init_complex(mut vm: Vm) {
+    let k = create_class(mut vm, "Complex", NUMERIC_CLASS, false)
+    vm.complex_class = k
+    let unit = complex_value(mut vm.heap, .Int(0), .Int(1))
+    vm.constants.insert("Complex::I", unit)
+    let owner = singleton_owner(mut vm, .Class(k))
+    native_methods(mut vm, owner, "rectangular polar", .Public)
+    let rect = symbol_id(mut vm, "rect")
+    let rectangular = symbol_id(mut vm, "rectangular")
+    if vm.classes[owner].methods.lookup(rectangular) is .Some(method) {
+        vm.classes[owner].methods.insert(rect, method)
+    }
+    for name in "i modulo remainder floor ceil truncate step round positive? negative? % div divmod".split_whitespace() {
+        let sym = symbol_id(mut vm, name)
+        vm.classes[k].methods.insert(sym, Method { owner: k, id: NO_SLOT })
+        vm.masked.insert(sym, true)
+    }
+}
+
+// Keep the two Ruby values, including bignums and exact fractions, alive
+// through the same GC edges as Rational. No float conversion at construction.
+priv fn complex_value(mut h: Heap, real: Value, imag: Value) -> Value {
+    .Complex(alloc(mut h, Cell { items: [real, imag], frozen: true }))
+}
+
+priv fn complex_parts(h: Heap, v: Value) -> (Value, Value) {
+    if v is .Complex(i) { return (h.cells[i].items[0], h.cells[i].items[1]) }
+    (v, .Int(0))
+}
+
+priv fn complex_eql(h: Heap, a: Value, b: Value) -> bool {
+    if !(a is .Complex(_)) || !(b is .Complex(_)) { return false }
+    let (ar, ai) = complex_parts(h, a)
+    let (br, bi) = complex_parts(h, b)
+    (ar is .Float(_)) == (br is .Float(_)) && (ai is .Float(_)) == (bi is .Float(_)) &&
+        (ar is .Rational(_)) == (br is .Rational(_)) && (ai is .Rational(_)) == (bi is .Rational(_)) &&
+        value_equal(h, ar, br, 0) && value_equal(h, ai, bi, 0)
+}
+
+priv fn complex_text(real: str, imag: str, inspect: bool) -> str {
+    let sign = "+"
+    let abs = imag.clone()
+    if imag.starts_with("-") { sign = "-"; abs = imag[1..].clone() }
+    else if imag.starts_with("(-") { sign = "-"; abs = "(${imag[2..]}" }
+    let suffix = if !abs.is_empty() && digit(abs.byte(abs.len()-1)) { "i" } else { "*i" }
+    let text = "$real$sign$abs$suffix"
+    if inspect { "($text)" } else { text }
+}
+
+priv fn real_angle(x: f64) -> Value {
+    if x.is_nan() { .Float(x) } else if x.to_bits() >> 63 == 1 { .Float(std.f64.PI) } else { .Int(0) }
+}
+
+priv fn real_magnitude(mut vm: Vm, x: Value) -> Value {
+    if x is .Float(f) { return .Float(f.abs()) }
+    if compare_values(vm.heap, x, .Int(0), 0) < 0 { return unary_op(mut vm, .Neg, x) }
+    x
+}
+
+priv fn exact_zero(h: Heap, x: Value) -> bool {
+    x == .Int(0) || (x is .Rational(k) && h.cells[k].items[0] == .Int(0))
+}
+
+priv fn complex_abs(mut vm: Vm, r: Value, i: Value) -> Value {
+    if exact_zero(vm.heap, i) { return real_magnitude(mut vm, r) }
+    if exact_zero(vm.heap, r) { return real_magnitude(mut vm, i) }
+    .Float(floating(vm.heap, r).hypot(floating(vm.heap, i)))
+}
+
+priv fn complex_polar(mut vm: Vm, mag: Value, theta: f64) -> Value {
+    if theta == 0.0 || value_equal(vm.heap, mag, .Int(0), 0) { return complex_value(mut vm.heap, mag, .Float(0.0)) }
+    if theta == std.f64.PI / 2.0 { return complex_value(mut vm.heap, .Float(0.0), mag) }
+    if theta == std.f64.PI || theta == std.f64.PI * 1.5 {
+        let neg = unary_op(mut vm, .Neg, mag)
+        if theta > std.f64.PI { return complex_value(mut vm.heap, .Float(0.0), neg) }
+        return complex_value(mut vm.heap, neg, .Float(0.0))
+    }
+    let m = floating(vm.heap, mag)
+    complex_value(mut vm.heap, .Float(m * theta.cos()), .Float(m * theta.sin()))
+}
+
+priv fn complex_sum(mut vm: Vm, x: Value, y: Value, a: Value, b: Value, op: Op) -> Value {
+    let left = binary(mut vm, .Mul, x, y)
+    if vm.signal.kind != .Normal { return .Nil }
+    let right = binary(mut vm, .Mul, a, b)
+    if vm.signal.kind != .Normal { return .Nil }
+    if op == .Add { return complex_plus(mut vm, left, right) }
+    binary(mut vm, op, left, right)
+}
+
+priv fn complex_plus(mut vm: Vm, a: Value, b: Value) -> Value {
+    if a == .Int(0) { return b }
+    if b == .Int(0) { return a }
+    binary(mut vm, .Add, a, b)
+}
+
+priv fn complex_reduce(h: Heap, v: Value) -> Value {
+    if v is .Rational(i) && h.cells[i].items[1] == .Int(1) { return h.cells[i].items[0] }
+    v
+}
+
+// Ruby flattens an exact quotient with denominator one back to Integer.
+priv fn complex_quotient(mut vm: Vm, a: Value, b: Value, force_float: bool) -> Value {
+    if force_float || a is .Float(_) || b is .Float(_) {
+        let divisor = floating(vm.heap, b)
+        if a is .Rational(_) && divisor == 0.0 { divisor = 0.0 }
+        if force_float && !(b is .Float(_)) && a is .Rational(_) && exact_zero(vm.heap, a) && divisor != 0.0 {
+            return .Float(0.0)
+        }
+        return .Float(floating(vm.heap, a) / divisor)
+    }
+    let q = ratio_op(mut vm, .Div, a, b)
+    complex_reduce(vm.heap, q)
+}
+
+priv fn complex_div(mut vm: Vm, a: Value, b: Value, force_float: bool) -> Value {
+    let (x, y) = complex_parts(vm.heap, a)
+    let (u, v) = complex_parts(vm.heap, b)
+    if !(b is .Complex(_)) {
+        let real = complex_quotient(mut vm, x, u, force_float)
+        if vm.signal.kind != .Normal { return .Nil }
+        let imag = complex_quotient(mut vm, y, u, force_float)
+        if vm.signal.kind != .Normal { return .Nil }
+        return complex_value(mut vm.heap, real, imag)
+    }
+    if !force_float && exact_zero(vm.heap, u) && exact_zero(vm.heap, v) { return zero_division(mut vm) }
+    if force_float || x is .Float(_) || y is .Float(_) || u is .Float(_) || v is .Float(_) {
+        // Scale by the larger divisor before squaring to avoid overflow or
+        // underflow when both operands are near the limits of Float.
+        let c = floating(vm.heap, u)
+        let d = floating(vm.heap, v)
+        let major = c.abs() > d.abs()
+        let divisor = if major { c } else { d }
+        let numerator = if major { d } else { c }
+        let ratio = numerator / divisor
+        let exact = !force_float && !(u is .Float(_)) && !(v is .Float(_))
+        if exact && numerator == 0.0 { ratio = 0.0 }
+        let den = (1.0 + ratio * ratio) * (if divisor < 0.0 { -1.0 } else { 1.0 })
+        let r = floating(vm.heap, x) / divisor.abs()
+        let i = floating(vm.heap, y) / divisor.abs()
+        // Ruby optimizes addition of an exact integer zero to identity.
+        // This preserves a negative zero in the other component.
+        let xr = if exact && exact_zero(vm.heap, x) { 0.0 } else { r * ratio }
+        let yr = if exact && exact_zero(vm.heap, y) { 0.0 } else { i * ratio }
+        let nr = if major {
+            if x == .Int(0) { yr } else { r + yr }
+        } else if y == .Int(0) { xr } else { xr + i }
+        let ni = if major { i - xr } else { yr - r }
+        return complex_value(mut vm.heap, .Float(nr / den), .Float(ni / den))
+    }
+    let den = complex_sum(mut vm, u, u, v, v, .Add)
+    if vm.signal.kind != .Normal { return .Nil }
+    let nr = complex_sum(mut vm, x, u, y, v, .Add)
+    if vm.signal.kind != .Normal { return .Nil }
+    let ni = complex_sum(mut vm, y, u, x, v, .Sub)
+    if vm.signal.kind != .Normal { return .Nil }
+    let real = complex_quotient(mut vm, nr, den, false)
+    if vm.signal.kind != .Normal { return .Nil }
+    let imag = complex_quotient(mut vm, ni, den, false)
+    if vm.signal.kind != .Normal { return .Nil }
+    complex_value(mut vm.heap, real, imag)
+}
+
+priv fn complex_pow(mut vm: Vm, a: Value, b: Value) -> Value {
+    let (x, y) = complex_parts(vm.heap, a)
+    let (u, v) = complex_parts(vm.heap, b)
+    if exact_zero(vm.heap, v) {
+        let e = u
+        if u is .Rational(id) && vm.heap.cells[id].items[1] == .Int(1) { e = vm.heap.cells[id].items[0] }
+        if e is .Int(k) {
+            if k == 0 { return complex_value(mut vm.heap, .Int(1), .Int(0)) }
+            if k == 1 && a is .Complex(_) { return a }
+            let real_axis = value_equal(vm.heap, y, .Int(0), 0)
+            if real_axis || value_equal(vm.heap, x, .Int(0), 0) {
+                let axis = if real_axis { x } else { y }
+                let turns = if real_axis { 0 } else { ((k % 4) + 4) % 4 }
+                let part = if axis == .Int(1) { axis } else if axis == .Int(-1) {
+                    Value.Int(if k % 2 == 0 { 1 } else { -1 })
+                } else { binary(mut vm, .Pow, axis, e) }
+                if vm.signal.kind != .Normal { return .Nil }
+                if turns >= 2 { part = unary_op(mut vm, .Neg, part) }
+                let zero = if part is .Float(_) { Value.Float(0.0) }
+                           else if part is .Rational(_) { to_ratio(mut vm, .Int(0)) } else { Value.Int(0) }
+                if turns % 2 != 0 { return complex_value(mut vm.heap, zero, part) }
+                return complex_value(mut vm.heap, part, zero)
+            }
+            let base = a
+            let n = k
+            if k < 0 {
+                if k == std.i64.MIN { return too_large(mut vm) }
+                base = complex_div(mut vm, .Int(1), a, false)
+                if vm.signal.kind != .Normal { return .Nil }
+                n = -k
+            }
+            let acc = complex_value(mut vm.heap, .Int(1), .Int(0))
+            while n > 0 {
+                if n % 2 != 0 { acc = complex_op(mut vm, .Mul, acc, base) }
+                if vm.signal.kind != .Normal { return .Nil }
+                n /= 2
+                if n != 0 { base = complex_op(mut vm, .Mul, base, base) }
+                if vm.signal.kind != .Normal { return .Nil }
+            }
+            return acc
+        }
+    }
+    let r = floating(vm.heap, x)
+    let i = floating(vm.heap, y)
+    let re = floating(vm.heap, u)
+    let im = floating(vm.heap, v)
+    let theta = i.atan2(r)
+    let mag = r.hypot(i)
+    if im == 0.0 { return complex_polar(mut vm, .Float(mag.pow(re)), theta * re) }
+    let log_mag = mag.ln()
+    complex_polar(mut vm, .Float((log_mag * re - theta * im).exp()), theta * re + log_mag * im)
+}
+
+priv fn complex_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
+    let (x, y) = complex_parts(vm.heap, a)
+    let (u, v) = complex_parts(vm.heap, b)
+    if op is .Eq | .Ne | .CaseEq { return boolean(value_equal(vm.heap, a, b, 0) != (op == .Ne)) }
+    if op == .Cmp {
+        if !value_equal(vm.heap, y, .Int(0), 0) || !value_equal(vm.heap, v, .Int(0), 0) { return .Nil }
+        return binary(mut vm, op, x, u)
+    }
+    if op == .Div { return complex_div(mut vm, a, b, false) }
+    if op == .Pow { return complex_pow(mut vm, a, b) }
+    let real = Value.Nil
+    let imag = Value.Nil
+    if op == .Mul {
+        if (a is .Int(_) | .Big(_)) && b is .Complex(_) { return complex_op(mut vm, op, b, a) }
+        if !(b is .Complex(_)) {
+            real = binary(mut vm, op, x, u)
+            imag = binary(mut vm, op, y, u)
+        } else {
+            real = complex_sum(mut vm, x, u, y, v, .Sub)
+            imag = complex_sum(mut vm, x, v, y, u, .Add)
+        }
+    } else if op == .Add {
+        real = complex_plus(mut vm, x, u)
+        imag = complex_plus(mut vm, y, v)
+    } else if op == .Sub {
+        real = binary(mut vm, op, x, u)
+        imag = if b is .Complex(_) { binary(mut vm, op, y, v) } else { y }
+    } else {
+        return problem(mut vm, "NoMethodError", "unsupported operation for Complex")
+    }
+    if vm.signal.kind != .Normal { return .Nil }
+    complex_value(mut vm.heap, real, imag)
+}
+priv fn complex_fraction(mut vm: Vm, r: Value, i: Value, numerator: bool) -> Value needs { RubyRuntime } {
+    let rd = number_method(mut vm, r, "denominator", [])
+    if vm.signal.kind != .Normal { return .Nil }
+    let id = number_method(mut vm, i, "denominator", [])
+    if vm.signal.kind != .Normal { return .Nil }
+    let den = number_method(mut vm, rd, "lcm", [id])
+    if !numerator || vm.signal.kind != .Normal { return den }
+    let rn = number_method(mut vm, r, "numerator", [])
+    let n = number_method(mut vm, i, "numerator", [])
+    let rs = binary(mut vm, .Div, den, rd)
+    let iscale = binary(mut vm, .Div, den, id)
+    let real = binary(mut vm, .Mul, rn, rs)
+    let imag = binary(mut vm, .Mul, n, iscale)
+    complex_value(mut vm.heap, real, imag)
+}
+
+priv fn complex_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let (r, i) = complex_parts(vm.heap, recv)
+    let first = arg_at(args, 0)
+    if name is "quo" | "fdiv" | "coerce" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        if name == "coerce" {
+            let other = first
+            if complex_real(mut vm, other) { other = complex_value(mut vm.heap, first, .Int(0)) }
+            if !(other is .Complex(_)) {
+                let label = class_name(vm, first)
+                return problem(mut vm, "TypeError", "$label can't be coerced into Complex")
+            }
+            return array_value(mut vm.heap, [other, recv])
+        }
+        if numeric(first) || first is .Complex(_) { return complex_div(mut vm, recv, first, name == "fdiv") }
+        return operator_value(mut vm, .Div, recv, first)
+    }
+    if !args.is_empty() && !(name == "rationalize" && args.len() == 1) { return wrong_count(mut vm, args.len(), 0) }
+    match name {
+        "real" => r,
+        "imag" | "imaginary" => i,
+        "to_c" => recv,
+        "real?" | "integer?" => .False,
+        "zero?" | "nonzero?" => {
+            let zero = value_equal(vm.heap, recv, .Int(0), 0)
+            if name == "zero?" { boolean(zero) } else if zero { .Nil } else { recv }
+        },
+        "finite?" => boolean(!(r is .Float(x) && !x.is_finite()) && !(i is .Float(y) && !y.is_finite())),
+        "infinite?" => if (r is .Float(x) && x.is_infinite()) || (i is .Float(y) && y.is_infinite()) { .Int(1) } else { .Nil },
+        "conj" | "conjugate" => {
+            let neg = unary_op(mut vm, .Neg, i)
+            complex_value(mut vm.heap, r, neg)
+        },
+        "rect" | "rectangular" | "marshal_dump" => array_value(mut vm.heap, [r, i]),
+        "abs" | "magnitude" => complex_abs(mut vm, r, i),
+        "abs2" => complex_sum(mut vm, r, r, i, i, .Add),
+        "arg" | "angle" | "phase" | "polar" => {
+            let theta = Value.Float(floating(vm.heap, i).atan2(floating(vm.heap, r)))
+            if name != "polar" { return theta }
+            let mag = complex_abs(mut vm, r, i)
+            array_value(mut vm.heap, [mag, theta])
+        },
+        "numerator" | "denominator" => complex_fraction(mut vm, r, i, name == "numerator"),
+        "to_i" | "to_f" | "to_r" | "rationalize" => {
+            let zero = if i is .Object(_) { ruby_equal(mut vm, i, .Int(0), false) } else { exact_zero(vm.heap, i) }
+            if vm.signal.kind != .Normal { return .Nil }
+            if !zero && !(name == "to_r" && i == .Float(0.0)) {
+                let target = if name == "to_i" { "Integer" } else if name == "to_f" { "Float" } else { "Rational" }
+                let text = show_value(vm, recv, false)
+                return problem(mut vm, "RangeError", "can't convert $text into $target")
+            }
+            if r is .Object(_) { return send_named(mut vm, r, name, args) }
+            if name == "to_r" || name == "rationalize" { return to_ratio(mut vm, r) }
+            number_method(mut vm, r, name, [])
+        },
+        _ => no_method(mut vm, recv, name),
+    }
+}

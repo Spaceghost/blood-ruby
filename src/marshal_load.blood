@@ -10,7 +10,7 @@ priv fn load_keep(mut vm: Vm, mut r: MarshalReader, index: u64, value: Value) ->
 
 priv fn load_visit(mut vm: Vm, r: MarshalReader, value: Value) -> Value needs { RubyRuntime } {
     if r.callback == .Nil || vm.signal.kind != .Normal { return value }
-    let result = marshal_send(mut vm, r.callback, "call", [value])
+    let result = send_named(mut vm, r.callback, "call", [value])
     vm.roots.push(result)
     result
 }
@@ -119,7 +119,7 @@ priv fn load_userdata(mut vm: Vm, mut r: MarshalReader, k: u64, vars: bool, dept
     if !responds(vm, .Class(k), "_load") {
         return problem(mut vm, "TypeError", "class ${vm.classes[k].name} needs to have method '_load'")
     }
-    marshal_send(mut vm, .Class(k), "_load", [payload])
+    send_named(mut vm, .Class(k), "_load", [payload])
 }
 
 priv fn load_record(mut vm: Vm, mut r: MarshalReader, index: u64, tag: u8, subclass: u64, depth: u64) -> Value needs { RubyRuntime } {
@@ -203,19 +203,22 @@ priv fn load_record(mut vm: Vm, mut r: MarshalReader, index: u64, tag: u8, subcl
     problem(mut vm, "ArgumentError", "dump format error(0x$code)")
 }
 priv fn load_user_object(mut vm: Vm, mut r: MarshalReader, index: u64, k: u64, extensions: [u64], depth: u64) -> Value needs { RubyRuntime } {
-    if k == vm.rational_class {
+    if k == vm.rational_class || k == vm.complex_class {
         let payload = load_value(mut vm, mut r, depth)
         if vm.signal.kind != .Normal { return .Nil }
         if payload is .Array(id) && vm.heap.cells[id].items.len() == 2 {
             let n = vm.heap.cells[id].items[0]
             let d = vm.heap.cells[id].items[1]
-            if (n is .Int(_) | .Big(_)) && (d is .Int(_) | .Big(_)) {
+            if k == vm.complex_class {
+                if numeric(n) && numeric(d) { return complex_value(mut vm.heap, n, d) }
+            } else if (n is .Int(_) | .Big(_)) && (d is .Int(_) | .Big(_)) {
                 let top = wide(vm.heap, n)
                 let bottom = wide(vm.heap, d)
                 return ratio_value(mut vm, top, bottom)
             }
         }
-        return problem(mut vm, "TypeError", "invalid Rational marshal data")
+        let name = vm.classes[k].name.clone()
+        return problem(mut vm, "TypeError", "invalid $name marshal data")
     }
     let obj = allocate_instance(mut vm, k, [])
     if vm.signal.kind != .Normal { return .Nil }
@@ -226,7 +229,7 @@ priv fn load_user_object(mut vm: Vm, mut r: MarshalReader, index: u64, k: u64, e
         return problem(mut vm, "TypeError", "instance of ${vm.classes[k].name} needs to have method 'marshal_load'")
     }
     let payload = load_value(mut vm, mut r, depth)
-    let _ = marshal_send(mut vm, obj, "marshal_load", [payload])
+    let _ = send_named(mut vm, obj, "marshal_load", [payload])
     obj
 }
 

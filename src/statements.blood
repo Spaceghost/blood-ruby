@@ -272,7 +272,11 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     if t is .Integer | .Real | .Rational {
         let k: Form = if t == .Integer { .Int } else if t == .Rational { .Rational } else { .Float }
         let text = token_text(mut p)
-        return add_node(mut p, Node { k, line, text })
+        let imag = text.ends_with("i")
+        if imag { text = text[..text.len()-1].clone() }
+        let a = add_node(mut p, Node { k, line, text })
+        if imag { return add_node(mut p, Node { k: .Imaginary, line, a }) }
+        return a
     }
     if t is .Head | .Text {
         let id = string_literal(mut p)?

@@ -238,7 +238,7 @@ priv fn dump_object(mut vm: Vm, mut w: MarshalWriter, obj: Value, depth: u64) ne
     let name = dump_path(mut vm, k)
     if vm.signal.kind != .Normal { return }
     if responds(vm, obj, "marshal_dump") {
-        let payload = marshal_send(mut vm, obj, "marshal_dump", [])
+        let payload = send_named(mut vm, obj, "marshal_dump", [])
         if vm.signal.kind != .Normal { return }
         if class_of(vm, payload) == k {
             let _ = problem(mut vm, "RuntimeError", "${name}#marshal_dump returned same class instance")
@@ -253,7 +253,7 @@ priv fn dump_object(mut vm: Vm, mut w: MarshalWriter, obj: Value, depth: u64) ne
     }
     if responds(vm, obj, "_dump") {
         let limit = if w.limit < 0 { w.limit } else { w.limit - depth.to_i64() }
-        let payload = marshal_send(mut vm, obj, "_dump", [.Int(limit)])
+        let payload = send_named(mut vm, obj, "_dump", [.Int(limit)])
         if vm.signal.kind != .Normal { return }
         let .String(s) = payload else {
             let _ = problem(mut vm, "TypeError", "_dump() must return string")
@@ -317,7 +317,7 @@ priv fn dump_object(mut vm: Vm, mut w: MarshalWriter, obj: Value, depth: u64) ne
         dump_value(mut vm, mut w, last, depth)
         return
     }
-    if obj is .Rational(_) {
+    if obj is .Rational(_) | .Complex(_) {
         w.data.push('U')
         dump_symbol(mut w, name)
         let parts = vm.heap.cells[id].items.clone()
