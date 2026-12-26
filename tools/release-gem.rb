@@ -37,7 +37,8 @@ def github(path)
 end
 
 def installed_digest(version)
-  uri = URI("#{REGISTRY}/api/v1/versions/#{GEM_NAME}.json")
+  # A cached 404 can survive the first successful push of a new gem.
+  uri = URI("#{REGISTRY}/api/v1/versions/#{GEM_NAME}.json?verify=#{Time.now.to_i}")
   res = Net::HTTP.get_response(uri)
   return if res.code == "404"
   res.value
@@ -122,6 +123,11 @@ remote = installed_digest(version)
 github = github_digest(release, file)
 if mode == "--status"
   puts "GitHub #{github || 'unpublished'}", "RubyGems.org #{remote || 'unpublished'}"
+  exit
+end
+
+if remote && github && remote == github && pin == desired
+  puts "Already released. GitHub and RubyGems.org agree on #{remote}."
   exit
 end
 

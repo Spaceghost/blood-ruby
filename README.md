@@ -65,12 +65,12 @@ programs only. Native execution has no resource limits or security sandbox.
 ## Bloodshot for Ruby
 
 [Bloodshot](https://github.com/anomalyco/bloodshot) is a film studio written in
-Blood. The [bloodshot gem](gem/README.md) turns a Ruby program into a Bloodshot
+Blood. The [bloodshot gem](https://rubygems.org/gems/bloodshot) turns a Ruby program into a Bloodshot
 scene. Here is a two-shot demo.
 
 ```sh
 export GEM_HOME="$PWD/.gems"
-gem install --clear-sources --source https://spacegho.st/blood-ruby/ bloodshot --no-document
+gem install bloodshot --no-document
 "$GEM_HOME/bin/bloodshot-rb" --demo > contact.blood.txt
 bin/blood-ruby gem/examples/contact.rb > proof.blood.txt
 cmp contact.blood.txt proof.blood.txt
