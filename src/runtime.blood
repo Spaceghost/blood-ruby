@@ -98,7 +98,7 @@ priv struct Vm {
     tracing: Vec<u64> = []
     stress: bool = false
     at_exit: Vec<Value> = []
-    matchers: Vec<regex.Matcher> = []
+    matchers: Vec<Pattern> = []
     patterns: Map<str, u64> = Map.new()
     last_match: Value = .Nil
     code: Program

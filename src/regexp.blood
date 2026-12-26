@@ -35,12 +35,15 @@ priv fn regexp_new(mut vm: Vm, args: [Value]) -> Value {
         if options & 2 != 0 { expr.push("x") }
         if options & 4 != 0 { expr.push("s") }
         expr.push(")")
-        expr.push(text)
+        let assertions: Vec<Assertion> = []
+        let rewind: u64 = 0
+        let translated = lower_assertions(text, mut assertions, mut rewind)
+        expr.push(translated)
         let matcher = regex.Matcher.compile(expr, regex.CompileOptions {}) catch {
             regex.Refused { why, .. } => { return problem(mut vm, "RegexpError", why.clone()) }
         }
         index = vm.matchers.len()
-        vm.matchers.push(matcher)
+        vm.matchers.push(Pattern { matcher, assertions, rewind })
         vm.patterns.insert(key, index)
     }
     .Object(alloc(mut vm.heap, Cell { klass: vm.regexp_class, regexp: true, text, meta: index, home: options }))
@@ -53,7 +56,7 @@ priv fn sweep_patterns(mut vm: Vm) {
     for cell in vm.heap.cells {
         if cell.regexp { remap[cell.meta] = 0 }
     }
-    let live: Vec<regex.Matcher> = []
+    let live: Vec<Pattern> = []
     while !vm.matchers.is_empty() {
         let matcher = vm.matchers.pop() catch { std.NotFound { .. } => { break } }
         let old = vm.matchers.len()
@@ -95,11 +98,20 @@ priv fn read_global(vm: Vm, name: str, sym: u64) -> Value {
     vm.globals.lookup(sym) ?? .Nil
 }
 
-priv fn record_match(mut vm: Vm, text: str, groups: regex.Captures) -> Value {
+priv fn capture_count(hit: RubyHit) -> u64 { hit.raw.len() - hit.hidden.len() }
+
+priv fn capture_group(hit: RubyHit, index: u64) -> Option<regex.Span> {
+    if index == 0 { return .Some(hit.span) }
+    let slot = index
+    for assertion in hit.hidden { if slot >= assertion.slot { slot += 1 } }
+    hit.raw.get(slot)
+}
+
+priv fn record_match(mut vm: Vm, text: str, groups: RubyHit) -> Value {
     let entries: Vec<Value> = []
     let positions: Vec<u64> = []
-    for i in 0..groups.len() {
-        if groups.get(i) is .Some(span) {
+    for i in 0..capture_count(groups) {
+        if capture_group(groups, i) is .Some(span) {
             entries.push(string_value(mut vm.heap, text[span.lo..span.hi].clone()))
             positions.push(text[..span.lo].char_count())
             positions.push(text[..span.hi].char_count())
@@ -124,8 +136,11 @@ priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predic
     let start = offset(text.char_count(), from)
     if start > text.char_count() { return if predicate { .False } else { .Nil } }
     let pos = char_pos(text, start)
-    if predicate { return boolean(regex.find_at(vm.matchers[index], text, pos).is_some()) }
-    let .Some(hit) = vm.matchers[index].captures_at(text, pos) else { return .Nil }
+    if predicate {
+        if vm.matchers[index].assertions.is_empty() { return boolean(regex.find_at(vm.matchers[index].matcher, text, pos).is_some()) }
+        return boolean(capture_at(vm.matchers[index], text, pos).is_some())
+    }
+    let .Some(hit) = capture_at(vm.matchers[index], text, pos) else { return .Nil }
     record_match(mut vm, text, hit)
 }
 
@@ -176,7 +191,7 @@ test "regexp literals, flags, interpolation, captures and case" {
     assert out.status == 0
     assert out.out == "[\"ru(by)(\\\\d+)\", 1, \"By\", \"42\", \"RuBy42\"]\n[true, \"By\", true, nil]\n[\"x\", \"4\"]\n\"/\"\n:ok\n"
 }
-priv fn expand_replacement(mut out: str, replacement: str, text: str, groups: regex.Captures) {
+priv fn expand_replacement(mut out: str, replacement: str, text: str, groups: RubyHit) {
     let pos: u64 = 0
     while pos < replacement.len() {
         let start = replacement.find_from("\\", pos) ?? replacement.len()
@@ -189,7 +204,7 @@ priv fn expand_replacement(mut out: str, replacement: str, text: str, groups: re
         pos = start + 2
         if key == '&' || digit(key) {
             let n: u64 = if key == '&' { 0 } else { key.to_u64() - 48 }
-            if groups.get(n) is .Some(span) { out.push(text[span.lo..span.hi]) }
+            if capture_group(groups, n) is .Some(span) { out.push(text[span.lo..span.hi]) }
         } else if key == '\\' { out.push("\\") }
         else {
             out.push("\\")
@@ -220,8 +235,8 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     vm.last_match = .Nil
     while pos <= text.len() && !(split && fields == limit) {
         let index = vm.heap.cells[pattern].meta
-        let .Some(hit) = vm.matchers[index].captures_at(text, pos) else { break }
-        let .Some(span) = hit.get(0) else { break }
+        let .Some(hit) = capture_at(vm.matchers[index], text, pos) else { break }
+        let .Some(span) = capture_group(hit, 0) else { break }
         pos = span.hi
         if span.lo == span.hi {
             pos += if pos == text.len() { 1 } else { std.text.decode_char(text, pos).len }
@@ -231,8 +246,8 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             let field = string_value(mut vm.heap, text[prefix..span.lo].clone())
             vm.heap.cells[array].items.push(field)
             fields += 1
-            for i in 1..hit.len() {
-                if hit.get(i) is .Some(group) {
+            for i in 1..capture_count(hit) {
+                if capture_group(hit, i) is .Some(group) {
                     let value = string_value(mut vm.heap, text[group.lo..group.hi].clone())
                     vm.heap.cells[array].items.push(value)
                 }
@@ -241,7 +256,7 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             let data = record_match(mut vm, text, hit)
             let matched = match_group(vm, data, .Int(0))
             if scan_all {
-                let value = if hit.len() > 1 { match_method(mut vm, cell_id(data), "captures", .Nil) } else { matched }
+                let value = if capture_count(hit) > 1 { match_method(mut vm, cell_id(data), "captures", .Nil) } else { matched }
                 if block != .Nil {
                     let _ = call_block(mut vm, block, [value])
                 } else { vm.heap.cells[array].items.push(value) }

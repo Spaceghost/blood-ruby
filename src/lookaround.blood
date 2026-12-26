@@ -1,0 +1,106 @@
+namespace blood_ruby
+
+// Lower positive assertions on the edges of alternatives to private
+// captures. Blood's matcher can then backtrack the adjacent expression
+// against the assertion. Ruby sees only the unconsumed match and the
+// original capture numbering, including captures inside the assertion.
+@derive(Copy)
+priv struct Assertion {
+    slot: u64
+    behind: bool
+}
+
+priv struct Pattern {
+    matcher: regex.Matcher
+    assertions: Vec<Assertion> = []
+    rewind: u64 = 0
+}
+
+priv struct RubyHit {
+    raw: regex.Captures
+    span: regex.Span
+    hidden: Vec<Assertion>
+}
+
+priv fn lower_assertions(pattern: str, mut assertions: Vec<Assertion>, mut rewind: u64) -> str {
+    if !pattern.contains("(?=") && !pattern.contains("(?<=") { return pattern.clone() }
+    let out = ""
+    let pos: u64 = 0
+    let begin: u64 = 0
+    let depth: u64 = 0
+    let group: u64 = 0
+    let branch: u64 = 0
+    let bracket = false
+    let ahead = false
+    let behind = false
+    let start: u64 = 0
+    while pos < pattern.len() {
+        let c = pattern.byte(pos)
+        if c == '\\' { pos += 2; continue }
+        if bracket { if c == ']' { bracket = false }; pos += 1; continue }
+        if c == '[' { bracket = true; pos += 1; continue }
+        if c == '|' && depth == 0 { branch = pos+1 }
+        if c == '(' {
+            let special = byte_at(pattern, pos+1) == '?'
+            let check = special && byte_at(pattern, pos+2) == '='
+            let prior = special && byte_at(pattern, pos+2) == '<' && byte_at(pattern, pos+3) == '='
+            if check || prior {
+                // Consuming an assertion in the middle of a branch would
+                // change its language. Leave unsupported forms to the engine.
+                if depth != 0 || (prior && pos != branch) { return pattern.clone() }
+                group += 1
+                assertions.push(Assertion { slot: group, behind: prior })
+                out.push(pattern[begin..pos])
+                out.push("(")
+                ahead = check
+                behind = prior
+                pos += if prior { 4 } else { 3 }
+                start = pos
+                begin = pos
+                depth += 1
+                continue
+            }
+            if !special || byte_at(pattern, pos+2) == '<' { group += 1 }
+            depth += 1
+        } else if c == ')' && depth != 0 {
+            depth -= 1
+            if depth == 0 && ahead {
+                if pos+1 != pattern.len() && pattern.byte(pos+1) != '|' { return pattern.clone() }
+                ahead = false
+            }
+            if depth == 0 && behind {
+                rewind = std.num.max(rewind, pos-start)
+                behind = false
+            }
+        } else if behind && (c is '*' | '+' | '?' | '{') {
+            return pattern.clone()
+        }
+        pos += 1
+    }
+    out.push(pattern[begin..])
+    out
+}
+
+priv fn capture_at(p: Pattern, text: str, from: u64) -> Option<RubyHit> {
+    let pos = from
+    for _ in 0..p.rewind {
+        if pos == 0 { break }
+        pos = std.text.char_start_before(text, pos)
+    }
+    loop {
+        let .Some(raw) = p.matcher.captures_at(text, pos) else { return .None }
+        let .Some(all) = raw.get(0) else { return .None }
+        let start = all.lo
+        let end = all.hi
+        for assertion in p.assertions {
+            if raw.get(assertion.slot) is .Some(boundary) {
+                if assertion.behind { start = boundary.hi } else { end = boundary.lo }
+            }
+        }
+        if start >= from {
+            return .Some(RubyHit { raw, span: regex.Span { lo: start, hi: end }, hidden: p.assertions.clone() })
+        }
+        if all.lo >= text.len() { return .None }
+        pos = all.lo + std.text.decode_char(text, all.lo).len
+    }
+}
