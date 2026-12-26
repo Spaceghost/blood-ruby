@@ -80,7 +80,10 @@ passed with no skips.
   stock Blood Ruby and then with the installed component gems. Each run
   must return all 3,328 results in reference order. The [YAML probe](locales.rb)
   also checks every Redmine locale file. It compares collection structure,
-  key order, scalar types and bytes against CRuby. The [installed adapter
+  key order, scalar types and bytes against CRuby. The [decimal probe](decimal.rb)
+  compares the bundle's BigDecimal 4.1.4 and ActiveSupport conversions on both
+  engines. It checks the version, result types and exact bytes, including
+  the integer quotient that BigDecimal 4 returns from `divmod`. The [installed adapter
   test](vm-adapter.rb) runs with just the two local source gems and six
   archives from the locked bundle. It checks 65 observations before, during
   and after enabling all 20 methods. The script compares stock CRuby with

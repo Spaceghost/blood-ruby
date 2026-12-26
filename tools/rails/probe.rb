@@ -133,6 +133,18 @@ def locales
     output_sha256: Digest::SHA256.hexdigest(outputs.first) }
 end
 
+def decimal
+  script = File.join(__dir__, "decimal.rb")
+  expected, err, ok = Open3.capture3("timeout", "30", "bundle", "exec", "ruby", script)
+  raise "stock decimal check failed: #{err}" unless ok.success?
+  actual, err, ok = Open3.capture3(GEMS, "timeout", "30", BIN, script)
+  raise "VM decimal check failed: #{err}" unless ok.success?
+  raise "decimal output differs from CRuby" unless expected == actual
+  version, *rows = expected.lines(chomp: true)
+  raise "incomplete decimal output" unless rows.size == 11 && version == "4.1.4"
+  { version: version, rows: rows.size, output_sha256: Digest::SHA256.hexdigest(actual) }
+end
+
 def installed_adapter
   env = VM_GEMS.merge("GEM_PATH" => ENV.fetch("VM_GEMS"))
   archives = %w[cgi-0.5.2 erb-6.1.0 concurrent-ruby-1.3.8 tzinfo-2.0.6 i18n-1.14.8 activesupport-7.2.4]
@@ -177,6 +189,8 @@ unless ARGV.include?("--quick")
 end
 result[:locales] = locales
 puts "#{result[:locales][:files]} Redmine locale files match on #{result[:locales][:values]} scalar values"
+result[:decimal] = decimal
+puts "BigDecimal #{result[:decimal][:version]} matches on #{result[:decimal][:rows]} result rows"
 result[:installed] = installed_adapter
 puts "#{result[:installed][:observations]} stock and installed adapter observations match"
 result[:inflections] = inflections
