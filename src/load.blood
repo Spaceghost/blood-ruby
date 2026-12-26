@@ -155,7 +155,12 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     if !reload && !relative && (feature == "bundler/setup" || feature == "bundler/setup.rb") {
         return bundle_setup(mut vm)
     }
+    // The default BigDecimal gem loads its native core via bigdecimal.so.
+    // Its Ruby sources can call the same operations as the bundled fallback.
+    if !reload && !relative && feature == "bigdecimal.so" { return require_bigdecimal(mut vm, true) }
     let .Some(file) = find_feature(mut vm, feature, relative, reload) else {
+        if !reload && !relative && (feature is "bigdecimal" | "bigdecimal.rb") { return require_bigdecimal(mut vm, false) }
+        if !reload && !relative && (feature is "bigdecimal/util" | "bigdecimal/util.rb") { return require_bigdecimal_util(mut vm) }
         // Prefer the installed default gem. Small distributions can use
         // the same Formatter with Random.urandom as the only byte source.
         if !reload && !relative && (feature is "securerandom" | "securerandom.rb") {

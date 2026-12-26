@@ -100,6 +100,8 @@ priv struct Vm {
     regexp_class: u64 = 0
     match_class: u64 = 0
     encoding_class: u64 = 0
+    external: Charset = .Utf8
+    internal: Option<Charset> = .None
     gb: GbTable = GbTable {}
     rational_class: u64 = 0
     enum_class: u64 = 0
@@ -112,6 +114,7 @@ priv struct Vm {
     custom_index: bool = false
     set_loaded: bool = false
     time_loaded: bool = false
+    decimal_util: bool = false
     threads: bool = false
     loop_budget: u64 = 1024
     random_class: u64 = NO_SLOT

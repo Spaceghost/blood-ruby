@@ -1,0 +1,68 @@
+namespace blood_ruby
+
+test "exact price arithmetic and decimal rounding preserve digits and signed zero" {
+    check_ruby(r##"
+        require "bigdecimal"
+        price = BigDecimal("19.95")
+        tax = BigDecimal("0.0825")
+        p [(3*price).to_s("F"), (price*3).to_s("F"), ((1+tax)*price*3).round(2).to_s("F")]
+        p [Float(price), Integer(price), price.to_r, price.frozen?, price.precision_scale]
+        p [(BigDecimal("0.1")+BigDecimal("0.2")).to_s("F"), (BigDecimal("100.01")-1).to_s("F")]
+        p BigDecimal("1000010.12345678").to_s("5F")
+        p [BigDecimal("1.005").round(2,:half_even).to_s("F"),BigDecimal("-1.015").round(2,:half_even).to_s("F")]
+        p [BigDecimal("-0").sign,BigDecimal("-0")==0, BigDecimal("NaN").nan?,BigDecimal("Infinity").infinite?]
+        p [BigDecimal("1e200").exponent,BigDecimal("1e-200").precision_scale, BigDecimal("bad",exception:false)]
+        p [BigDecimal(1).div(3,12).to_s,BigDecimal(Rational(1,7),18).to_s]
+        q, r = BigDecimal("5.5").divmod(BigDecimal("2"))
+        p [q.to_i, r.to_s("F")]
+        "##, "[\"59.85\", \"59.85\", \"64.79\"]\n[19.95, 19, (399/20), true, [4, 2]]\n[\"0.3\", \"99.01\"]\n\"10 00010.12345 678\"\n[\"1.0\", \"-1.02\"]\n[-1, true, true, 1]\n[201, [200, 200], nil]\n[\"0.333333333333e0\", \"0.142857142857142857e0\"]\n[2, \"1.5\"]\n")?
+}
+
+test "reciprocals and scoped precision use integer arithmetic" {
+    check_ruby(r##"
+        require "bigdecimal"
+        x = BigDecimal("1.00000000000000000000123456789")
+        r = x**-1
+        p [r.n_significant_digits >= 46, (r.to_r - (1/x.to_r)).abs < Rational(1, 10**46)]
+        p (BigDecimal("1e500") * BigDecimal("1e-500")).to_i
+        p (2**100).allbits?(2**100),(-1).allbits?(13),8.nobits?(3),4.anybits?(12)
+        p BigDecimal("0.0001200").split
+        BigDecimal.save_limit do
+          BigDecimal.limit(3)
+          p BigDecimal("0.8888").add(BigDecimal(0),0).to_s("F")
+        end
+        p BigDecimal.limit
+        "##, "[true, true]\n1\ntrue\ntrue\ntrue\ntrue\n[1, \"12\", 10, -3]\n\"0.889\"\n0\n")?
+}
+
+test "BigDecimal utility extensions convert strings and numerics" {
+    check_ruby(r##"
+        require "bigdecimal/util"
+        p [1.to_d,0.5.to_d,"0.0075".to_d,Rational(1,4).to_d(10), nil.to_d].map{|x|x.to_s("F")}
+        p BigDecimal("2.5").to_d.to_s("F")
+        p "7.009units".to_d.to_s("F")
+        "##, "[\"1.0\", \"0.5\", \"0.0075\", \"0.25\", \"0.0\"]\n\"2.5\"\n\"7.009\"\n")?
+}
+
+test "arithmetic coerces mixed operands and rejects invalid coerce results" {
+    check_ruby(r##"
+        class Offset
+          def coerce(n)
+            [n,7]
+          end
+          def ==(x)
+            x == 7
+          end
+        end
+        n = Offset.new
+        p [3+n, 3*n,1.5+n, 21/n,2**n,6<n,8>=n, 1==n,7==n]
+        class Broken
+          def coerce(n); :bad; end
+        end
+        begin
+          1 + Broken.new
+        rescue => e
+          p e.class
+        end
+        "##, "[10, 21, 8.5, 3, 128, true, true, false, true]\nTypeError\n")?
+}

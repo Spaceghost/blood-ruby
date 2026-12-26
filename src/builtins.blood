@@ -99,6 +99,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         return .Symbol(called)
     }
     if name == "caller" || name == "caller_locations" { return caller_trace(mut vm, args, name == "caller_locations") }
+    if args.is_empty() && numeric(recv) && (name is "-@" | "+@" | "~" | "!") {
+        let unary: Op = match name { "-@" => .Neg, "+@" => .Pos, "~" => .Invert, _ => .Not }
+        return unary_op(mut vm, unary, recv)
+    }
     if name is "==" | "!=" | "===" | "<=>" | "<" | "<=" | ">" | ">=" | "=~" | "!~" | "+" | "-" |
                "*" | "/" | "%" | "**" | "<<" | ">>" | "&" | "|" | "^" {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }

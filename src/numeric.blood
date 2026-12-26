@@ -71,6 +71,28 @@ priv fn in_range(mut vm: Vm, range: u64, v: Value) -> bool needs { RubyRuntime }
 }
 
 priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    if b is .Object(_) && numeric(a) {
+        if op is .Eq | .Ne | .CaseEq { return boolean(ruby_equal(mut vm, b, a, false) != (op == .Ne)) }
+        if vm.code.symbols.lookup("coerce") is .Some(sym) && find_method(vm, b, sym) is .Some(m) {
+            let pair = invoke_method(mut vm, m, b, [a], .Nil)
+            if vm.signal.kind != .Normal { return .Nil }
+            if pair is .Array(id) && vm.heap.cells[id].items.len() == 2 {
+                let x = vm.heap.cells[id].items[0]
+                let y = vm.heap.cells[id].items[1]
+                let name = match op {
+                    .Add => "+", .Sub => "-", .Mul => "*", .Div => "/", .Mod => "%", .Pow => "**",
+                    .Cmp => "<=>", .Lt => "<", .Le => "<=", .Gt => ">", .Ge => ">=",
+                    .BitAnd => "&", .BitOr => "|", .Xor => "^", .Shl => "<<", .Shr => ">>", _ => "",
+                }
+                if !name.is_empty() && (x != a || y != b) {
+                    let key = symbol_id(mut vm, name)
+                    return send(mut vm, x, key, [y], .Nil)
+                }
+            }
+            if pair == .Nil && op == .Cmp { return .Nil }
+            return problem(mut vm, "TypeError", "coerce must return [x, y]")
+        }
+    }
     if a is .Array(i) && (op is .Sub | .BitOr | .BitAnd) { return array_sets(mut vm, i, op, [b], false) }
     if op == .Cmp && a is .Array(id) { return array_compare(mut vm, id, b) }
     if ((op is .Eq | .Ne | .CaseEq) && (a is .Array(_) | .Hash(_))) || (op == .Ne && (a is .Object(_) | .Class(_))) {
@@ -324,11 +346,26 @@ test "integer arithmetic follows Ruby division and handles overflow" {
     assert product is .Big(_)
     assert vm.signal.kind == .Normal
 }
-priv fn number_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
+priv fn number_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let first = arg_at(args, 0)
+    if (recv is .Int(_) | .Big(_)) && (name is "allbits?" | "anybits?" | "nobits?") {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let mask = implicit_int(mut vm, first)
+        if vm.signal.kind != .Normal { return .Nil }
+        let masked = binary(mut vm, .BitAnd, recv, mask)
+        if name == "allbits?" { return boolean(value_equal(vm.heap, masked, mask, 0)) }
+        return boolean((masked == .Int(0)) == (name == "nobits?"))
+    }
     if name == "coerce" {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         if class_of(vm, recv) == class_of(vm, first) { return array_value(mut vm.heap, [first, recv]) }
+        if recv is .Rational(_) && !(first is .Float(_)) {
+            if first is .Int(_) | .Big(_) {
+                let ratio = to_ratio(mut vm, first)
+                return array_value(mut vm.heap, [ratio, recv])
+            }
+            return problem(mut vm, "TypeError", "${class_name(vm, first)} can't be coerced into Rational")
+        }
         let a = convert(mut vm, "Float", args)
         if vm.signal.kind != .Normal { return .Nil }
         let b = floating(vm.heap, recv)

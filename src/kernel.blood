@@ -127,8 +127,16 @@ priv fn object_id(v: Value) -> i64 {
     }
 }
 
-priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value {
+priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let first = arg_at(args, 0)
+    if first is .Object(_) && (name == "Integer" || name == "Float") {
+        let hook = if name == "Float" { "to_f" } else { "to_int" }
+        if conversion(mut vm, first, hook) is .Some(value) {
+            if vm.signal.kind != .Normal { return .Nil }
+            if (name == "Float" && value is .Float(_)) || (name == "Integer" && (value is .Int(_) | .Big(_))) { return value }
+            return problem(mut vm, "TypeError", "$hook did not return a $name")
+        }
+    }
     if name == "Integer" {
         if first is .Int(_) | .Big(_) { return first }
         if first is .Rational(_) { return ratio_round(mut vm, first, "truncate", 0) }

@@ -168,7 +168,7 @@ priv fn open_stream(mut vm: Vm, k: u64, args: [Value], allow_descriptor: bool) -
         if n > 2 { return wrong_count(mut vm, n, 2) }
         return wrap_descriptor(mut vm, k, raw, mode, options)
     }
-    let state = OpenStream { disk, sync: !disk }
+    let state = OpenStream { disk, sync: !disk, encoding: vm.external }
     let path: str = ""
     let backing = Value.Nil
     if disk {

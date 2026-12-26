@@ -36,7 +36,9 @@ priv fn charset(vm: Vm, arg: Value) -> Option<Charset> {
     if arg is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class { return .Some(vm.heap.cells[i].encoding) }
     if arg is .String(i) {
         let name = vm.heap.cells[i].text.upper().replace("_", "-")
-        if name is "UTF-8" | "UTF8" | "EXTERNAL" | "FILESYSTEM" | "LOCALE" { return .Some(.Utf8) }
+        if name is "UTF-8" | "UTF8" | "LOCALE" { return .Some(.Utf8) }
+        if name is "EXTERNAL" | "FILESYSTEM" { return .Some(vm.external) }
+        if name == "INTERNAL" { return vm.internal }
         if name is "ASCII" | "US-ASCII" { return .Some(.Ascii) }
         if name == "GB18030" { return .Some(.Gb18030) }
         if name is "ASCII-8BIT" | "BINARY" { return .Some(.Binary) }
@@ -44,11 +46,28 @@ priv fn charset(vm: Vm, arg: Value) -> Option<Charset> {
     .None
 }
 
-priv fn encoding_class_method(mut vm: Vm, name: str, args: [Value]) -> Value {
-    if name == "default_internal" { return .Nil }
-    if name == "default_external" { return vm.constants.lookup("Encoding::UTF_8") ?? .Nil }
-    if name == "find" {
-        let .Some(enc) = charset(vm, arg_at(args, 0)) else { return problem(mut vm, "ArgumentError", "unknown encoding name") }
+priv fn encoding_class_method(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "default_internal" || name == "default_external" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if name == "default_internal" {
+            let .Some(enc) = vm.internal else { return .Nil }
+            return vm.constants.lookup(encoding_key(enc)) ?? .Nil
+        }
+        return vm.constants.lookup(encoding_key(vm.external)) ?? .Nil
+    }
+    if name is "find" | "default_external=" | "default_internal=" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let arg = args[0]
+        if arg == .Nil && name == "default_internal=" { vm.internal = .None; return .Nil }
+        if arg == .Nil && name == "default_external=" { return problem(mut vm, "ArgumentError", "default external can not be nil") }
+        if !(arg is .String(_)) && class_of(vm, arg) != vm.encoding_class {
+            arg = implicit_string(mut vm, arg)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        if arg is .String(i) && vm.heap.cells[i].text.upper() == "INTERNAL" && vm.internal.is_none() && name == "find" { return .Nil }
+        let .Some(enc) = charset(vm, arg) else { return problem(mut vm, "ArgumentError", "unknown encoding name") }
+        if name == "default_external=" { vm.external = enc; return args[0] }
+        if name == "default_internal=" { vm.internal = .Some(enc); return args[0] }
         return vm.constants.lookup(encoding_key(enc)) ?? .Nil
     }
     no_method(mut vm, .Class(vm.encoding_class), name)

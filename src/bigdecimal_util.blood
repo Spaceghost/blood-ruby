@@ -1,0 +1,55 @@
+namespace blood_ruby
+
+priv fn require_bigdecimal_util(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.decimal_util { return .False }
+    eval_library(mut vm, "<internal:bigdecimal_util>", r##"
+require "bigdecimal"
+
+class Integer
+  def to_d
+    BigDecimal(self)
+  end
+end
+
+class Float
+  def to_d(precision = 0)
+    BigDecimal(self, precision)
+  end
+end
+
+class String
+  def to_d
+    BigDecimal.interpret_loosely(self)
+  end
+end
+
+class NilClass
+  def to_d
+    BigDecimal(0)
+  end
+end
+
+class Rational
+  def to_d(precision = 0)
+    BigDecimal(self, precision)
+  end
+end
+
+class BigDecimal
+  def to_d
+    self
+  end
+
+  def to_digits
+    to_s("F")
+  end
+end
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    vm.decimal_util = true
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "bigdecimal/util.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

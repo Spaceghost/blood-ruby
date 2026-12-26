@@ -20,7 +20,7 @@ priv fn compare_receiver(mut vm: Vm, recv: Value, other: Value) -> Value needs {
         return invoke_method(mut vm, method, recv, [other], .Nil)
     }
     if recv is .Array(id) { return array_compare(mut vm, id, other) }
-    binary(mut vm, .Cmp, recv, other)
+    operator_value(mut vm, .Cmp, recv, other)
 }
 
 priv fn comparable_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {

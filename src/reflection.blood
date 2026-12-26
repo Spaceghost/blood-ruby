@@ -59,7 +59,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Enumerable" => " map select reject inject reduce find count each_with_index all? any? to_a include? sort_by ",
         "Range" => " begin end exclude_end? each include? to_a ",
         "Numeric" => " coerce ",
-        "Integer" => " size bit_length even? odd? times [] to_i to_f succ upto downto ",
+        "Integer" => " size bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ upto downto ",
         "Float" => " to_i to_f nan? finite? infinite? ceil floor round ",
         "Symbol" => " empty? size length name id2name to_sym to_proc ",
         "Proc" => " call yield [] arity lambda? to_proc curry ruby2_keywords ",
