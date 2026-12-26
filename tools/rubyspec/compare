@@ -35,16 +35,24 @@ def compare(before, after):
     if not b.keys() <= a.keys():
         raise ValueError("Candidate contains files absent from baseline")
     gained, lost, completed, interrupted = [], [], [], []
+    expectation_changes = []
     for path in sorted(b):
         x, y = passing(a[path]), passing(b[path])
         gained.extend((path, *key) for key in sorted(y - x))
         lost.extend((path, *key) for key in sorted(x - y))
+        # Preserve the strict counts and also identify examples which still
+        # passed, but ran a different number of assertions (e.g. a larger
+        # Encoding.list). Repeated descriptions keep their original ordinal.
+        changed = {(name, n): checks for name, n, checks in y - x}
+        for name, n, checks in sorted(x - y):
+            if (name, n) in changed:
+                expectation_changes.append((path, name, n, checks, changed[name, n]))
         if a[path]["status"] != "complete" and b[path]["status"] == "complete":
             completed.append(path)
         if a[path]["status"] == "complete" and b[path]["status"] != "complete":
             interrupted.append((path, b[path]["status"]))
     return dict(files=len(b), baseline_files=len(a), gained=gained, lost=lost,
-                completed=completed, interrupted=interrupted)
+                completed=completed, interrupted=interrupted, expectation_changes=expectation_changes)
 
 
 def main():
@@ -65,10 +73,17 @@ def main():
         print(f"{opts.engine}  {stats['files']:,} of {stats['baseline_files']:,} baseline files  "
               f"{len(stats['completed']):,} newly completed  {len(stats['interrupted']):,} newly incomplete")
         print(f"Complete-file passes  +{len(stats['gained']):,}  -{len(stats['lost']):,}")
+        changes = {(p, n, i): new for p, n, i, _, new in stats["expectation_changes"]}
+        if changes:
+            print(f"  {len(changes):,} passed in both runs with a changed expectation count (included on both sides)")
         for path, status in stats["interrupted"][:15]:
             print(f"  {status}  {path}")
         for path, name, ordinal, checks in stats["lost"][:15]:
-            print(f"  -  {path}  {name} (#{ordinal}, {checks} expectations)")
+            key = path, name, ordinal
+            if key in changes:
+                print(f"  ±  {path}  {name} (#{ordinal}, {checks} → {changes[key]} expectations)")
+            else:
+                print(f"  -  {path}  {name} (#{ordinal}, {checks} expectations)")
         for path, count in Counter(item[0] for item in stats["gained"]).most_common(10):
             print(f"  +{count}  {path}")
     return int(opts.strict and bool(stats["lost"] or stats["interrupted"]))

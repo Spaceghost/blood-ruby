@@ -72,6 +72,7 @@ class AccountingTest(unittest.TestCase):
         stats = comparison["compare"]((meta, a), (meta, b))
         self.assertEqual(stats["gained"], [("x", "one", 1, 1)])
         self.assertEqual(stats["lost"], [("x", "one", 1, 2), ("y", "lost", 1, 1)])
+        self.assertEqual(stats["expectation_changes"], [("x", "one", 1, 2, 1)])
         self.assertEqual(stats["interrupted"], [("y", "timeout")])
         for other in ((dict(meta, image="different"), b), (meta, {"unknown": result()})):
             with self.assertRaises(ValueError):

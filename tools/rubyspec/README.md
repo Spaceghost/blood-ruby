@@ -118,6 +118,8 @@ The comparison checks the pinned sources, image, harness and timeout. It
 counts passes from completed files by path, example description, occurrence
 and expectation count. A file that starts completing can contribute every
 passing example in that file. An expectation count change appears as a lost
-pass and a gained pass. `--strict` exits nonzero on any lost pass or newly
+pass and a gained pass. The report marks these pairs with `±` and lists
+the old and new counts under `expectation_changes` in JSON. The `--strict`
+flag still exits nonzero on any lost pass or newly
 incomplete file, even when the pass total grows. `--json` lists every change.
 Use `--engine ruby` to check for drift in the reference run.
