@@ -13,6 +13,7 @@ priv enum Form {
 
 priv struct Node {
     k: Form
+    unicode: bool = false
     line: u64
     text: str = ""
     a: u64 = 0

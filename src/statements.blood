@@ -6,8 +6,9 @@ priv fn interpolation(mut p: Parser) -> u64 fails { Syntax } {
     loop {
         let done = kind(p) == .Tail
         let k: Form = if p.tokens[p.pos].raw { .Octets } else { .String }
+        let unicode = p.tokens[p.pos].unicode
         let text = token_text(mut p)
-        list.push(add_node(mut p, Node { k, text, line }))
+        list.push(add_node(mut p, Node { k, text, line, unicode }))
         if done { break }
         let inner = statement_list(mut p)?
         list.push(inner)
@@ -236,8 +237,9 @@ priv fn string_literal(mut p: Parser) -> u64 fails { Syntax } {
     let line = here(p)
     if kind(p) == .Head { return interpolation(mut p)? }
     let k: Form = if p.tokens[p.pos].raw { .Octets } else { .String }
+    let unicode = p.tokens[p.pos].unicode
     let text = token_text(mut p)
-    add_node(mut p, Node { k, text, line })
+    add_node(mut p, Node { k, text, line, unicode })
 }
 
 priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {

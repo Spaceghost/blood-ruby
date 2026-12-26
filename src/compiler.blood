@@ -4,7 +4,7 @@ namespace blood_ruby
 pub fn compile(source: str, file: str) -> Program fails { Syntax } {
     let nodes = parse(source)?
     let prog = Program { file: file.clone(), names: [""], symbols: Map.new() }
-    let outer = Builder {}
+    let outer = Builder { literals: source_options(source, .Utf8) }
     let root = nodes.len() - 1
     let entry = compile_scope(mut prog, outer, nodes, root)?
     prog.entry = entry
@@ -13,7 +13,7 @@ pub fn compile(source: str, file: str) -> Program fails { Syntax } {
 
 priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u64) -> u64 fails { Syntax } {
     let n = nodes[id]
-    let b = Builder {}
+    let b = Builder { literals: outer.literals }
     let body = if n.k == .Seq { id } else if n.k == .For { n.b } else { n.a }
     b.fun.is_block = n.k == .Block || n.k == .For
     b.fun.is_class = n.k == .Class || n.k == .Module
@@ -196,6 +196,9 @@ priv fn gen_binary(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node,
 // Keep them below the RHS temporaries until the writer has returned.
 priv fn gen_assign(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
     let target = nodes[n.a]
+    if target.k == .Name && (target.text is "__ENCODING__" | "__LINE__" | "__FILE__") {
+        fail syntax(n, "can't assign to ${target.text}")
+    }
     if target.k == .Const && target.a != 0 && n.text == "=" {
         generate(mut b, mut prog, nodes, target.a, dst)?
         generate(mut b, mut prog, nodes, n.b, dst + 1)?
@@ -430,11 +433,12 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
         },
         .Octets => {
             let name = intern(mut prog, n.text)
-            simple(mut b, .Octets, dst, name, ln)
+            literal_instruction(mut b, .Octets, dst, name, ln, n.unicode)
         },
         .String | .Symbol => {
             let name = intern(mut prog, n.text)
-            simple(mut b, if n.k == .String { .Text } else { .Symbol }, dst, name, ln)
+            if n.k == .String { literal_instruction(mut b, .Text, dst, name, ln, n.unicode) }
+            else { simple(mut b, .Symbol, dst, name, ln) }
         },
         .Defined => gen_defined(mut b, mut prog, nodes, n.a, dst)?,
         .Name | .Global | .Ivar | .Const => {

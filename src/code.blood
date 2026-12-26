@@ -98,6 +98,7 @@ priv struct Loop {
 }
 
 priv struct Builder {
+    literals: LiteralOptions = LiteralOptions {}
     fun: Function = Function {}
     locals: Vec<str> = []
     parents: Vec<Vec<str>> = []
@@ -200,6 +201,9 @@ priv fn read_var(mut b: Builder, mut prog: Program, n: Node, dst: u64) fails { S
             let file = prog.file.clone()
             let key = intern(mut prog, file)
             simple(mut b, .Text, dst, key, n.line)
+        } else if n.text == "__ENCODING__" {
+            let key = intern(mut prog, "::${encoding_key(b.literals.encoding)}")
+            simple(mut b, .Const, dst, key, n.line)
         } else if n.text == "__LINE__" {
             simple(mut b, .Int, dst, n.line, n.line)
         } else {

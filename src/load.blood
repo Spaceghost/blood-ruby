@@ -100,7 +100,7 @@ priv fn compile_file(mut program: Program, file: str, source: str) -> u64 fails 
     let nodes = parse(source)?
     let old = program.file.clone()
     program.file = file.clone()
-    let outer = Builder {}
+    let outer = Builder { literals: source_options(source, .Utf8) }
     let root = nodes.len()-1
     let fun = compile_scope(mut program, outer, nodes, root) catch {
         Syntax { line, col, msg } => {

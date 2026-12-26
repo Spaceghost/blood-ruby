@@ -19,6 +19,7 @@ priv struct Token {
     col: u64
     space: bool
     raw: bool = false
+    unicode: bool = false
 }
 
 priv struct Scanner {
@@ -132,6 +133,7 @@ priv fn quoted(mut l: Scanner, s: str, mode: u8, space: bool, depth: u64) fails 
     l.pos += 1
     let nesting: u64 = 0
     let first = true
+    let unicode = false
     let part: Vec<u8> = []
     while l.pos < s.len() {
         let c = s.byte(l.pos)
@@ -151,11 +153,12 @@ priv fn quoted(mut l: Scanner, s: str, mode: u8, space: bool, depth: u64) fails 
                 let value = std.text.from_utf8_slice(part) catch {
                     std.Malformed { .. } => { raw = true; octet_text(part) }
                 }
-                l.tokens.push(Token { kind, s: value, line, col, space, raw })
+                l.tokens.push(Token { kind, s: value, line, col, space, raw, unicode })
                 if words && boundary {
                     l.tokens.push(Token { kind: .Op, s: ",", line, col, space: false })
                 }
                 part.clear()
+                unicode = false
             }
             if done {
                 if pattern {
@@ -185,7 +188,11 @@ priv fn quoted(mut l: Scanner, s: str, mode: u8, space: bool, depth: u64) fails 
                 if next == '\n' { advance_line(mut l) }
                 part.push(next)
             } else {
+                let start = part.len()
                 read_escape(mut l, s, if expand { '"' } else { '\'' }, mut part)?
+                if expand && next == 'u' {
+                    for i in start..part.len() { if part[i] >= 128 { unicode = true } }
+                }
             }
         } else {
             if c == open { nesting += 1 }
@@ -230,9 +237,12 @@ priv fn character(mut l: Scanner, s: str, space: bool) fails { Syntax } {
     let line = l.line
     l.pos += 1
     let part: Vec<u8> = []
+    let unicode = false
     if s.byte(l.pos) == '\\' {
         l.pos += 1
+        unicode = byte_at(s, l.pos) == 'u'
         read_escape(mut l, s, '"', mut part)?
+        unicode = unicode && !part.is_empty() && part[0] >= 128
     } else {
         let stop = l.pos + std.text.decode_char(s, l.pos).len
         while l.pos < stop {
@@ -244,7 +254,7 @@ priv fn character(mut l: Scanner, s: str, space: bool) fails { Syntax } {
     let value = std.text.from_utf8_slice(part) catch {
         std.Malformed { .. } => { raw = true; octet_text(part) }
     }
-    l.tokens.push(Token { kind: .Text, s: value, line, col, space, raw })
+    l.tokens.push(Token { kind: .Text, s: value, line, col, space, raw, unicode })
 }
 
 priv fn read_number(mut l: Scanner, s: str) -> Tk {
@@ -440,7 +450,8 @@ priv fn scan(mut l: Scanner, s: str, depth: u64) fails { Syntax } {
 }
 
 priv fn lex(s: str) -> Vec<Token> fails { Syntax } {
-    let l = Scanner {}
+    let offset: u64 = if s.starts_with("\u{feff}") { 3 } else { 0 }
+    let l = Scanner { pos: offset, start: offset }
     scan(mut l, s, 0)?
     l.tokens.push(Token { kind: .Eof, s: "", line: l.line, col: l.pos - l.start + 1, space: false })
     l.tokens

@@ -130,8 +130,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 vm.regs[x] = ratio_value(mut vm, n, d)
             },
             .Float => vm.regs[x] = .Float(std.f64.from_bits(y)),
-            .Octets => vm.regs[x] = .String(alloc(mut vm.heap, Cell { text: vm.code.names[y].clone(), octets: true })),
-            .Text => vm.regs[x] = string_value(mut vm.heap, vm.code.names[y].clone()),
+            .Text | .Octets => vm.regs[x] = load_literal(mut vm, ins),
             .Symbol => vm.regs[x] = .Symbol(y),
             .Receiver => vm.regs[x] = f.receiver,
             .Move => vm.regs[x] = vm.regs[base + y],
@@ -258,14 +257,26 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     if vm.signal.kind != .Normal { break }
                     let octets = value is .String(j) && vm.heap.cells[j].octets
                     if octets && !raw { text = octet_text(text); raw = true }
-                    if value is .String(j) && !part.is_ascii() { enc = vm.heap.cells[j].encoding }
+                    if value is .String(j) {
+                        let incoming = vm.heap.cells[j].encoding
+                        if i == 0 || (enc == .Ascii && !part.is_empty()) { enc = incoming }
+                        if !part.is_ascii() {
+                            if !text.is_ascii() && incoming != enc {
+                                let _ = problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings")
+                                break
+                            }
+                            enc = incoming
+                        }
+                    }
                     if raw && !octets { text.push(octet_text(part)) } else { text.push(part) }
                 }
                 if raw {
                     let bytes: Vec<u8> = []
                     append_bytes(mut bytes, text, true)
                     vm.regs[x] = encoded_value(mut vm.heap, bytes, enc)
-                } else { vm.regs[x] = string_value(mut vm.heap, text) }
+                } else {
+                    vm.regs[x] = .String(alloc(mut vm.heap, Cell { text, encoding: enc }))
+                }
             },
             .Range => {
                 let items: Vec<Value> = [vm.regs[x], vm.regs[x + 1]]

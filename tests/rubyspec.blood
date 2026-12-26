@@ -465,6 +465,57 @@ test "An escaped singleton class retains its attached object through collection"
         "##, "[\"kept\"]\ntrue\n")?
 }
 
+test "Binary literals honor the source header and freeze independently of interpolation" {
+    check_ruby(r##"
+        # encoding: binary
+        # frozen_string_literal: true
+        def sample
+          ["\xa1p","κ", "a#{1}", "\xF0\x9F\x92\x8E", "\xE2\x82\xAC"]
+        end
+        p __ENCODING__.name
+        p sample.map { |s| [s.encoding.name, s.bytes, s.frozen?] }
+        a=sample.first
+        GC.start
+        p a.equal?(sample.first)
+        p a == Random.new(33).tap { |r| r.bytes(2); r.bytes(1000) }.bytes(2)
+        p eval("__ENCODING__".dup.force_encoding("US-ASCII")).name
+        p eval("# coding: UTF-8\n__ENCODING__").name
+        begin
+          eval("__ENCODING__ = 1")
+        rescue SyntaxError
+          p :syntax_error
+        end
+        "##.trim_start(), "\"ASCII-8BIT\"\n[[\"ASCII-8BIT\", [161, 112], true], [\"ASCII-8BIT\", [206, 186], true], [\"ASCII-8BIT\", [97, 49], false], [\"ASCII-8BIT\", [240, 159, 146, 142], true], [\"ASCII-8BIT\", [226, 130, 172], true]]\ntrue\ntrue\n\"US-ASCII\"\n\"UTF-8\"\n:syntax_error\n")?
+}
+
+test "Shebang and Emacs source directives apply to nested methods and eval has its own unit" {
+    check_ruby(r##"
+        #!/usr/bin/env ruby
+        # -*- coding: US-ASCII; frozen_string_literal: true -*-
+        def ascii
+          [__ENCODING__, "base".encoding, "base".frozen?]
+        end
+        p [ascii[0].name, ascii[1].name, ascii[2]]
+        p eval("# first line\n# coding: binary\n__ENCODING__").name
+        p eval("# frozen_string_literal: true\n\"ok\".frozen?")
+        begin
+          "test" << "!"
+        rescue FrozenError
+          p :frozen
+        end
+        "##.trim_start(), "[\"US-ASCII\", \"US-ASCII\", true]\n\"US-ASCII\"\ntrue\n:frozen\n")?
+}
+
+test "Unicode escapes switch to UTF-8 only for non-ASCII scalars in binary source" {
+    check_ruby(r##"
+        # coding: binary
+        p ["\u0041","\u{2100}","x\u0041","x\u00E9",?\u2400,"\x81"].map { |s| [s.encoding.name, s.bytes] }
+        p "\u{2605}".count("\u{2605}")
+        p "a#{"\u{2605}"}b".codepoints
+        p "\u3042".byteslice(1) == "\x81".dup.force_encoding('UTF-8')
+        "##.trim_start(), "[[\"ASCII-8BIT\", [65]], [\"UTF-8\", [226, 132, 128]], [\"ASCII-8BIT\", [120, 65]], [\"UTF-8\", [120, 195, 169]], [\"UTF-8\", [226, 144, 128]], [\"ASCII-8BIT\", [129]]]\n1\n[97, 9733, 98]\ntrue\n")?
+}
+
 test "File transfers and Kernel open require paths even when an integer names a live descriptor" {
     check_ruby(r##"
         File.open("foo", "w+") do |f|

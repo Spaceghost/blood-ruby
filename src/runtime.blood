@@ -110,6 +110,7 @@ priv struct Vm {
     loop_budget: u64 = 1024
     random_class: u64 = NO_SLOT
     default_random: Value = .Nil
+    literals: Map<u64, Value> = Map.new()
     fiber_class: u64 = 0
     fiber: Value = .Nil
     fiber_level: u64 = 0
@@ -393,6 +394,7 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.F
     let work: Vec<Value> = []
     mark(mut work, vm.fiber)
     mark(mut work, vm.default_random)
+    vm.literals.for_each { _k, v => mark(mut work, v) }
     mark_stack(mut work, vm.regs, vm.frames, vm.handlers)
     for v in vm.roots { mark(mut work, v) }
     for v in vm.catches { mark(mut work, v) }

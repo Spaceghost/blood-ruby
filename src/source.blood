@@ -1,0 +1,84 @@
+namespace blood_ruby
+
+// Directives are properties of a compilation unit. Each nested method/block
+// inherits them. Requiring or evaluating another source starts a fresh scan.
+@derive(Copy)
+priv struct LiteralOptions {
+    encoding: Charset = .Utf8
+    frozen: bool = false
+}
+
+priv fn header_argument(line: str, key: str) -> str {
+    let .Ok(pos) = try line.find(key) else { return "" }
+    let i = pos + key.len()
+    while i < line.len() && (line.byte(i) is ' ' | '\t') { i += 1 }
+    if i >= line.len() || !(line.byte(i) is ':' | '=') { return "" }
+    i += 1
+    while i < line.len() && (line.byte(i) is ' ' | '\t') { i += 1 }
+    let start = i
+    while i < line.len() {
+        let c = line.byte(i)
+        if !(c == '-' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')) { break }
+        i += 1
+    }
+    line[start..i].clone()
+}
+
+priv fn source_options(source: str, fallback: Charset) -> LiteralOptions {
+    let opts = LiteralOptions { encoding: fallback }
+    let pos: u64 = if source.starts_with("\u{feff}") { 3 } else { 0 }
+    let first = pos
+    let shebang = source.starts_with("#!")
+    let coding_line = first
+    while pos < source.len() {
+        let start = pos
+        while pos < source.len() && (source.byte(pos) is ' ' | '\t' | '\r') { pos += 1 }
+        if pos >= source.len() || !(source.byte(pos) is '#' | '\n') { break }
+        let end = pos
+        while end < source.len() && source.byte(end) != '\n' { end += 1 }
+        if start == first && shebang {
+            coding_line = end + 1
+        } else if end > pos {
+            let comment = source[pos..end].clone().lower()
+            if start == coding_line {
+                // This suffix also matches "encoding" and vim's "fileencoding".
+                let enc = header_argument(comment, "coding").replace("_", "-")
+                opts.encoding = match enc {
+                    "utf-8" | "utf8" => .Utf8,
+                    "us-ascii" | "ascii" => .Ascii,
+                    "ascii-8bit" | "binary" => .Binary,
+                    "gb18030" => .Gb18030,
+                    _ => fallback,
+                }
+            }
+            let frozen = header_argument(comment, "frozen_string_literal")
+            if frozen == "true" || frozen == "false" { opts.frozen = frozen == "true" }
+        }
+        pos = end + 1
+    }
+    opts
+}
+
+priv fn literal_instruction(mut b: Builder, op: Op, dst: u64, name: u64, line: u64, unicode: bool) {
+    let enc: u64 = match b.literals.encoding { .Utf8 => 0, .Ascii => 1, .Binary => 2, .Gb18030 => 3 }
+    emit(mut b, op, dst, name, if unicode { 0 } else { enc }, if b.literals.frozen { 1 } else { 0 }, line)
+}
+
+priv fn load_literal(mut vm: Vm, ins: Instruction) -> Value {
+    let octets = ins.op == .Octets
+    let key = ins.y * 8 + ins.z * 2 + (if octets { 1 } else { 0 })
+    if ins.w != 0 && vm.literals.lookup(key) is .Some(saved) { return saved }
+    let encoding: Charset = match ins.z { 1 => .Ascii, 2 => .Binary, 3 => .Gb18030, _ => .Utf8 }
+    let text = vm.code.names[ins.y].clone()
+    let cell = Cell { encoding, octets, frozen: ins.w != 0 }
+    if !octets && encoding != .Utf8 && !text.is_ascii() {
+        let bytes: Vec<u8> = Vec.with_capacity(text.len())
+        append_bytes(mut bytes, text, false)
+        replace_bytes(mut cell, bytes, encoding)
+    } else {
+        cell.text = text
+    }
+    let value = Value.String(alloc(mut vm.heap, cell))
+    if ins.w != 0 { vm.literals.insert(key, value) }
+    value
+}

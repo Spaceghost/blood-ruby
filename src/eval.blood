@@ -72,7 +72,7 @@ priv fn compile_eval(mut program: Program, source: str, outer: Builder) -> u64 f
 
 priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { RubyRuntime } {
     let .String(text) = source else { return problem(mut vm, "TypeError", "expected Ruby source text") }
-    let outer = Builder {}
+    let outer = Builder { literals: source_options(vm.heap.cells[text].text, vm.heap.cells[text].encoding) }
     let env = vm.heap.cells[id].extra
     let parents: Vec<u64> = []
     let link = env
