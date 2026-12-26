@@ -105,7 +105,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "to_int" => numeric(obj),
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
-        "encoding" | "valid_encoding?" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "grapheme_clusters" | "each_grapheme_cluster" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
+        "encoding" | "valid_encoding?" | "scrub" | "scrub!" | "append_as_bytes" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "grapheme_clusters" | "each_grapheme_cluster" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
         "unpack" | "unpack1" | "dump" => obj is .String(_),
         "pack" => obj is .Array(_),
         "compare_by_identity" | "compare_by_identity?" | "rehash" => obj is .Hash(_),

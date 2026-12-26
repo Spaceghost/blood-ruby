@@ -206,6 +206,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             }
         }
     }
+    if name is "scrub" | "scrub!" { return scrub_string(mut vm, id, args, block, name == "scrub!") }
     if name == "to_r" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         let text = vm.heap.cells[id].text.clone()
@@ -255,13 +256,8 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     if name is "tr" | "tr!" | "tr_s" | "tr_s!" | "squeeze" | "squeeze!" | "delete" | "delete!" | "count" {
         return translated_text(mut vm, id, name, args)
     }
-    if name == "concat" {
-        for v in args {
-            let _ = binary(mut vm, .Shl, recv, v)
-            if vm.signal.kind != .Normal { return .Nil }
-        }
-        return recv
-    }
+    if name == "append_as_bytes" { return append_raw(mut vm, id, args) }
+    if name == "concat" { return concat_arguments(mut vm, id, args) }
     let s = vm.heap.cells[id].text.clone()
     let needle = if first is .String(i) { vm.heap.cells[i].text.clone() } else { "" }
     match name {

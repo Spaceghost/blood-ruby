@@ -312,6 +312,13 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     }
     if at(p, "-") || at(p, "+") || at(p, "!") || at(p, "~") || at(p, "not") {
         let text = token_text(mut p)
+        // An adjacent sign is part of the receiver in -1.abs. Keep
+        // exponentiation above unary minus for -2**2.
+        if (text == "-" || text == "+") && !p.tokens[p.pos].space &&
+           (kind(p) is .Integer | .Real | .Rational) && !at_offset(p, 1, "**") {
+            let a = primary(mut p, allow_do)?
+            return add_node(mut p, Node { k: .Unary, line, text, a })
+        }
         let bp: u64 = if text == "not" { 3 } else if text == "-" { 16 } else { 18 }
         newlines(mut p)
         let a = expression(mut p, bp, allow_do)?

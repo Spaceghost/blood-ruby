@@ -1,6 +1,6 @@
 namespace blood_ruby
 
-// The VM, CRuby and JRuby adapters validate UTF-8 before calling these
+// The VM, CRuby and JRuby adapters validate UTF-8 before calling most
 // kernels. Single-byte encodings are accepted only for ASCII input.
 priv fn ascii_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
 
@@ -464,4 +464,80 @@ test "indent chooses the first indented line, recognizes LF and reports exact sp
     assert indent_text("\n\n", mut out, 2, 0, false) < 0
     assert indent_text("a", mut out, -1, 0, false) < 0
     assert indent_text("a", mut out, 1, 92, false) < 0
+}
+
+
+// Windows-1252 only differs from ISO-8859-1 in this 32-byte range.
+// Unassigned bytes use the sentinel also returned for unmapped legacy codes.
+priv fn cp1252_scalar(byte: u8) -> u32 {
+    match byte {
+        0x80 => 0x20ac, 0x82 => 0x201a, 0x83 => 0x0192, 0x84 => 0x201e,
+        0x85 => 0x2026, 0x86 => 0x2020, 0x87 => 0x2021, 0x88 => 0x02c6,
+        0x89 => 0x2030, 0x8a => 0x0160, 0x8b => 0x2039, 0x8c => 0x0152,
+        0x8e => 0x017d, 0x91 => 0x2018, 0x92 => 0x2019, 0x93 => 0x201c,
+        0x94 => 0x201d, 0x95 => 0x2022, 0x96 => 0x2013, 0x97 => 0x2014,
+        0x98 => 0x02dc, 0x99 => 0x2122, 0x9a => 0x0161, 0x9b => 0x203a,
+        0x9c => 0x0153, 0x9e => 0x017e, 0x9f => 0x0178,
+        0x81 | 0x8d | 0x8f | 0x90 | 0x9d => 0xffffffff,
+        _ => byte.to_u32(),
+    }
+}
+
+// Keep whole UTF-8 scalars unless the caller requested a forced conversion.
+// Rails reinterprets every byte of each broken subsequence as CP1252.
+// A short output buffer receives only complete scalars and the caller gets
+// the exact space required for a retry.
+priv fn tidy_text(input: [u8], mut out: [u8], force: bool) -> i64 {
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < input.len() {
+        let b = input[i]
+        if b < 128 {
+            if at < out.len() { out[at] = b }
+            i += 1
+            at += 1
+            continue
+        }
+        let width: u64 = if force { 0 } else { std.bytes.utf8_step(input, i) ?? 0 }
+        if width > 0 {
+            if at + width <= out.len() {
+                for j in 0..width { out[at+j] = input[i+j] }
+            }
+            at += width
+            i += width
+            continue
+        }
+        let raw = cp1252_scalar(b)
+        let c = if raw == 0xffffffff { 0xfffd } else { raw }
+        if c < 2048 {
+            if at + 2 <= out.len() {
+                out[at] = (192 | (c >> 6)).to_u8()
+                out[at+1] = (128 | (c & 63)).to_u8()
+            }
+            at += 2
+        } else {
+            if at + 3 <= out.len() {
+                out[at] = (224 | (c >> 12)).to_u8()
+                out[at+1] = (128 | ((c >> 6) & 63)).to_u8()
+                out[at+2] = (128 | (c & 63)).to_u8()
+            }
+            at += 3
+        }
+        i += 1
+    }
+    at.to_i64()
+}
+
+test "tidy_bytes preserves valid spans, repairs CP1252 bytes and respects force" {
+    let input: Vec<u8> = [0x80, 0x81, 0xc3, 0xa9, 0x20, 0xc3, 0x93, 0x94]
+    let out: Vec<u8> = []
+    out.resize_u8(32, 0)
+    let n = tidy_text(input, mut out, false)
+    assert std.bytes.to_str(out[..n.to_u64()])? == "€�é Ó”"
+    assert tidy_text(input, mut out[..1], false) == n
+    let m = tidy_text(input, mut out, true)
+    assert std.bytes.to_str(out[..m.to_u64()])? == "€�Ã© Ã“”"
+    let broken: Vec<u8> = [0xf0, 0x80, 0xff]
+    assert tidy_text(broken, mut out, false) == 7
+    assert std.bytes.to_str(out[..7])? == "ð€ÿ"
 }

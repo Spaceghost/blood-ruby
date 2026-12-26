@@ -67,3 +67,92 @@ test "wide characters survive slices, endian changes and assignment" {
         end
         "##, "[[216, 60, 223, 117], [0, 0, 216, 62, 222, 246], 233, 14, 5]\n[127861, 97, 0, 129782, 233]\n[127861, 12354, 0, 129782, 233]\n[233, 129782, 0, 12354, 127861]\nEncoding::CompatibilityError\n")?
 }
+
+test "numeric receivers, character encodings and legacy codepoints" {
+    check_ruby(r##"
+        p [-1.abs, - 1.abs, -2**2, -2.abs**2, -3.to_s]
+        [65,255].each { |n| p [n.chr.encoding.name,n.chr.bytes] }
+        p 0x8140.chr("Shift_JIS").bytes
+        p 0x1f48e.chr("UTF-16LE").bytes
+        p 0x3000.chr("UTF-8").bytes
+        s = "".encode("US-ASCII")
+        s << 255
+        p [s.encoding.name,s.bytes]
+        s = "".encode("Windows-31J")
+        s << 0x8140
+        p s.encode("UTF-8")
+        begin
+          0xd800.chr("UTF-8")
+        rescue RangeError
+          puts "surrogate"
+        end
+        "##, "[1, -1, -4, 4, \"-3\"]\n[\"US-ASCII\", [65]]\n[\"ASCII-8BIT\", [255]]\n[129, 64]\n[61, 216, 142, 220]\n[227, 128, 128]\n[\"ASCII-8BIT\", [255]]\n\"　\"\nsurrogate\n")?
+}
+
+test "scrub groups invalid prefixes and commits only after a successful block" {
+    check_ruby(r##"
+        input = "a\xF0\x91\xB4X\xED\xA0\x80\xFFé"
+        log = []
+        output = input.scrub do |bad|
+          log << [bad.bytes, bad.encoding.name, bad.valid_encoding?]
+          "*"
+        end
+        p [output, log]
+        s = input.dup
+        p [s.scrub!.equal?(s),s.valid_encoding?,s]
+        p [output.scrub.equal?(output),output.freeze.scrub!.equal?(output)]
+        begin
+          input.scrub("x") { "both" }
+        rescue ArgumentError
+          puts "both"
+        end
+        begin
+          input.scrub! { |piece| raise "stop" }
+        rescue RuntimeError
+          p input.bytes
+        end
+        "##, "[\"a*X****é\", [[[240, 145, 180], \"UTF-8\", false], [[237], \"UTF-8\", false], [[160], \"UTF-8\", false], [[128], \"UTF-8\", false], [[255], \"UTF-8\", false]]]\n[true, true, \"a�X����é\"]\n[false, true]\nboth\n[97, 240, 145, 180, 88, 237, 160, 128, 255, 195, 169]\n")?
+}
+
+test "Windows-1252 maps C1 punctuation and reports unassigned bytes" {
+    check_ruby(r##"
+        c = Encoding::Windows_1252
+        s = "é \x93Quote\x94 \x81".scrub { |part| part.encode("UTF-8", c, undef: :replace) }
+        p [s,s.valid_encoding?,Encoding.find("CP1252") == c]
+        s = "€É—œ™".encode(c)
+        p [s.encoding.name,s.bytes,s.encode("UTF-8")]
+        begin
+          "\x8D".encode("UTF-8", c)
+        rescue Encoding::UndefinedConversionError
+          puts "unassigned"
+        end
+        p "\x80".force_encoding(c).valid_encoding?
+        "##, "[\"é “Quote” �\", true, true]\n[\"Windows-1252\", [128, 201, 151, 156, 153], \"€É—œ™\"]\nunassigned\ntrue\n")?
+}
+
+test "variadic concat, byte wrapping, coercion and split UTF-8 sequences" {
+    check_ruby(r##"
+        s = "ruby"
+        p s.concat(s, s)
+        begin
+          s.concat("no", :bad)
+        rescue TypeError
+          p s
+        end
+        s = +""
+        s.append_as_bytes(-1, 1 << 100, 257)
+        p [s.bytes,s.encoding.name,s.valid_encoding?]
+        s = "x"
+        s.append_as_bytes("\xE2",0x82)
+        p [s.valid_encoding?,s.bytes]
+        s.append_as_bytes(0xAC)
+        p [s.valid_encoding?,s]
+        s = +"".b
+        3.times { s << "\xFF".b << 2 }
+        s << s
+        p [s.bytes,s.encoding.name]
+        o = Object.new
+        def o.to_str; "done"; end
+        p("ok " << o)
+        "##, "\"rubyrubyruby\"\n\"rubyrubyruby\"\n[[255, 0, 1], \"UTF-8\", false]\n[false, [120, 226, 130]]\n[true, \"x€\"]\n[[255, 2, 255, 2, 255, 2, 255, 2, 255, 2, 255, 2], \"ASCII-8BIT\"]\n\"ok done\"\n")?
+}

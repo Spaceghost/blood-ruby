@@ -102,6 +102,13 @@ priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { 
         (vm.heap.cells[id].klass == vm.method_class || vm.heap.cells[id].klass == vm.unbound_class) {
         return boolean(same_method(vm, id, b) != (op == .Ne))
     }
+    if (op is .Shl | .Add) && a is .String(id) && !(b is .String(_)) &&
+       !(op == .Shl && (b is .Int(_) | .Big(_))) {
+        if op == .Shl && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+        let word = implicit_string(mut vm, b)
+        if vm.signal.kind != .Normal { return .Nil }
+        return binary(mut vm, op, a, word)
+    }
     if op == .Shl && a is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) {
         return stream_write(mut vm, id, "<<", [b])
     }
@@ -280,25 +287,15 @@ priv fn binary(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
             }
             return ruby_format(mut vm, i, [b])
         }
-        let s = vm.heap.cells[i].text.clone()
         if op == .Mul && b is .Int(times) {
+            let s = vm.heap.cells[i].text
             if times < 0 { return problem(mut vm, "ArgumentError", "negative argument") }
             if times.to_u64() > 268435456 / std.num.max(1, s.len()) { return too_large(mut vm) }
             return string_like(mut vm.heap, i, std.text.repeat(s, times.to_u64()))
         }
         if op == .Shl && vm.heap.cells[i].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
-        if op == .Shl && b is .Int(code) && code >= 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) {
-            if vm.heap.cells[i].encoding == .Binary && code > 255 { return problem(mut vm, "RangeError", "out of char range") }
-            if vm.heap.cells[i].octets || vm.heap.cells[i].encoding == .Binary {
-                let bytes = string_bytes(vm.heap.cells[i])
-                let enc = vm.heap.cells[i].encoding
-                if enc == .Binary { bytes.push(code.to_u8()) } else { let _ = bytes.push_scalar(code.to_u32()) }
-                replace_bytes(mut vm.heap.cells[i], bytes, enc)
-                return a
-            }
-            vm.heap.cells[i].text.push_scalar(code.to_u32())
-            return a
-        }
+        if op == .Shl && b is .Int(code) { return push_codepoint(mut vm, i, code) }
+        if op == .Shl && b is .Big(_) { return problem(mut vm, "RangeError", "out of char range") }
         if b is .String(j) {
             if (op == .Add || op == .Shl) && (vm.heap.cells[i].octets || vm.heap.cells[j].octets ||
                vm.heap.cells[i].encoding != .Utf8 || vm.heap.cells[j].encoding != .Utf8) {
@@ -306,6 +303,7 @@ priv fn binary(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
             }
             let other = vm.heap.cells[j].text.clone()
             if op == .Add {
+                let s = vm.heap.cells[i].text.clone()
                 s.push(other)
                 return string_value(mut vm.heap, s)
             }
@@ -429,13 +427,8 @@ priv fn number_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Valu
             array_value(mut vm.heap, [q, rem])
         },
         "pow" => binary(mut vm, .Pow, recv, first),
-        "chr" => {
-            let n = int_or(recv, -1)
-            if n < 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff) { return problem(mut vm, "RangeError", "invalid character code") }
-            let s = ""
-            s.push_scalar(n.to_u32())
-            string_value(mut vm.heap, s)
-        },
+        "chr" if recv is .Big(_) => problem(mut vm, "RangeError", "bignum out of char range"),
+        "chr" => integer_chr(mut vm, int_or(recv, -1), args),
         "digits" => {
             let n = int_or(recv, -1)
             let base = int_or(first, 10)

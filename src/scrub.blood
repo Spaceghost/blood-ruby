@@ -1,0 +1,101 @@
+namespace blood_ruby
+
+// Ruby's scrub consumes an incomplete prefix in one step, but never
+// swallows the byte that made the sequence impossible to complete.
+priv fn broken_span(input: [u8], pos: u64, enc: Charset) -> u64 {
+    let left = input.len() - pos
+    let lead = input[pos]
+    if enc == .Utf8 {
+        return std.bytes.utf8_step(input, pos) catch {
+            std.Malformed { at } => std.num.max(1, at-pos),
+        }
+    }
+    if enc is .Utf32Be | .Utf32Le { return std.num.min(left, 4) }
+    if enc is .Utf16Be | .Utf16Le {
+        if left == 3 {
+            let word = wide_word(input, pos, enc)
+            let tail = input[pos+2]
+            if word >= 0xd800 && word <= 0xdbff &&
+               (enc == .Utf16Le || (tail >= 0xdc && tail <= 0xdf)) { return 3 }
+        }
+        return std.num.min(left, 2)
+    }
+    if enc == .Gb18030 && lead >= 129 && lead <= 254 && left > 1 && digit(input[pos+1]) {
+        if left > 2 && input[pos+2] >= 129 && input[pos+2] <= 254 { return 3 }
+        return 2
+    }
+    if enc == .EucJp && lead == 143 && left > 1 && input[pos+1] >= 161 && input[pos+1] <= 254 {
+        return 2
+    }
+    1
+}
+
+priv fn scrub_replacement(mut vm: Vm, value: Value, enc: Charset) -> Vec<u8> needs { RubyRuntime } {
+    let .String(i) = implicit_string(mut vm, value) else { return [] }
+    let source = vm.heap.cells[i].encoding
+    let bytes = string_bytes(vm.heap.cells[i])
+    if !encoded_bytes_valid(bytes, source) {
+        let inspected = inspect_string(vm.heap.cells[i])
+        let _ = problem(mut vm, "ArgumentError", "replacement must be valid byte sequence '$inspected'")
+        return []
+    }
+    if enc != source && (wide_encoding(enc) || wide_encoding(source) || !vm.heap.cells[i].text.is_ascii()) {
+        let _ = problem(mut vm, "Encoding::CompatibilityError",
+                        "incompatible character encodings: ${encoding_name(enc)} and ${encoding_name(source)}")
+        return []
+    }
+    bytes
+}
+
+priv fn scrub_string(mut vm: Vm, id: u64, args: [Value], block: Value, change: bool) -> Value needs { RubyRuntime } {
+    if args.len() > 1 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)")
+    }
+    let arg = arg_at(args, 0)
+    if block != .Nil && arg != .Nil {
+        return problem(mut vm, "ArgumentError", "both of block and replacement given")
+    }
+    let enc = vm.heap.cells[id].encoding
+    if !vm.heap.cells[id].octets || enc is .Latin1 | .Windows1252 | .Binary {
+        return if change { .String(id) } else { string_copy(mut vm.heap, id) }
+    }
+    let input = string_bytes(vm.heap.cells[id])
+    let out: Vec<u8> = []
+    let fixed: Vec<u8> = []
+    let pos: u64 = 0
+    let start: u64 = 0
+    let initial = vm.heap.cells[id].text.len()
+    while pos < input.len() {
+        let width = encoded_span(input, pos, enc)
+        if width != 0 { pos += width; continue }
+        for byte in input[start..pos] { out.push(byte) }
+        let end = pos + broken_span(input, pos, enc)
+        if block != .Nil {
+            let bad = encoded_value(mut vm.heap, input[pos..end], enc)
+            let value = call_block(mut vm, block, [bad])
+            if vm.signal.kind != .Normal { return .Nil }
+            fixed = scrub_replacement(mut vm, value, enc)
+        } else if start == 0 {
+            if arg != .Nil { fixed = scrub_replacement(mut vm, arg, enc) }
+            else if enc == .Utf8 { fixed = [239, 191, 189] }
+            else if wide_encoding(enc) { append_wide(mut fixed, enc, 0xfffd) }
+            else { fixed = [63] }
+        }
+        if vm.signal.kind != .Normal { return .Nil }
+        if vm.heap.cells[id].text.len() != initial || vm.heap.cells[id].encoding != enc {
+            return problem(mut vm, "RuntimeError", "string modified")
+        }
+        for byte in fixed { out.push(byte) }
+        pos = end
+        start = pos
+    }
+    if start == 0 { return if change { .String(id) } else { string_copy(mut vm.heap, id) } }
+    for byte in input[start..] { out.push(byte) }
+    if !change { return encoded_value(mut vm.heap, out, enc) }
+    if vm.heap.cells[id].frozen {
+        let source = inspect_string(vm.heap.cells[id])
+        return problem(mut vm, "FrozenError", "can't modify frozen String: $source")
+    }
+    replace_bytes(mut vm.heap.cells[id], out, enc)
+    .String(id)
+}

@@ -62,10 +62,10 @@ test "closure shares a closed local after the declaring method returns" {
 
 test "numeric and string conversions" {
     check_ruby("""
-        p "  -17px".to_i, 255.to_s(16), 9.gcd(12), -8.div(3)
+        p "  -17px".to_i, 255.to_s(16), 9.gcd(12), -8.div(3), - 8.div(3)
         p "xyz".upcase.reverse, "a b".split, "hi!".chars.join("-")
         p (Math.sqrt(2) * 100).round
-        """, "-17\n\"ff\"\n3\n-2\n\"ZYX\"\n[\"a\", \"b\"]\n\"h-i-!\"\n141\n")?
+        """, "-17\n\"ff\"\n3\n-3\n-2\n\"ZYX\"\n[\"a\", \"b\"]\n\"h-i-!\"\n141\n")?
 }
 
 test "hash default block, nested array mutation, splats and optional args" {

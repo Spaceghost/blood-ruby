@@ -1,0 +1,121 @@
+namespace blood_ruby
+
+// Integer#chr and String#<< take Unicode scalar values in Unicode
+// encodings. A legacy multibyte codepoint is its packed byte sequence.
+priv fn codepoint_bytes(code: i64, enc: Charset) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    if code < 0 || code > 0xffffffff { return bytes }
+    let n = code.to_u32()
+    if wide_encoding(enc) || enc == .Utf8 {
+        if n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff) { return bytes }
+        if enc == .Utf8 { let _ = bytes.push_scalar(n) }
+        else { append_wide(mut bytes, enc, n) }
+    } else {
+        if n > 0xffffff { bytes.push((n >> 24).to_u8()) }
+        if n > 0xffff { bytes.push(((n >> 16) & 255).to_u8()) }
+        if n > 255 { bytes.push(((n >> 8) & 255).to_u8()) }
+        bytes.push((n & 255).to_u8())
+        if encoded_span(bytes, 0, enc) != bytes.len() { return [] }
+    }
+    bytes
+}
+
+priv fn integer_chr(mut vm: Vm, code: i64, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() > 1 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)")
+    }
+    if code < 0 || code > 0xffffffff { return problem(mut vm, "RangeError", "$code out of char range") }
+    let enc = Charset.Ascii
+    if !args.is_empty() {
+        let arg = args[0]
+        if !(arg is .String(_)) && class_of(vm, arg) != vm.encoding_class {
+            arg = implicit_string(mut vm, arg)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        let .Some(requested) = charset(vm, arg) else { return problem(mut vm, "ArgumentError", "unknown encoding name") }
+        enc = requested
+    } else if code >= 256 {
+        let .Some(default_enc) = vm.internal else { return problem(mut vm, "RangeError", "$code out of char range") }
+        enc = default_enc
+    } else if code >= 128 { enc = .Binary }
+    let bytes = codepoint_bytes(code, enc)
+    if bytes.is_empty() { return problem(mut vm, "RangeError", "$code out of char range") }
+    encoded_value(mut vm.heap, bytes, enc)
+}
+
+priv fn push_codepoint(mut vm: Vm, id: u64, code: i64) -> Value {
+    let enc = vm.heap.cells[id].encoding
+    if code < 0 || code > 0xffffffff { return problem(mut vm, "RangeError", "$code out of char range") }
+    if enc == .Utf8 && !vm.heap.cells[id].octets {
+        if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) {
+            return problem(mut vm, "RangeError", "$code out of char range")
+        }
+        vm.heap.cells[id].text.push_scalar(code.to_u32())
+        return .String(id)
+    }
+    if enc is .Binary | .Latin1 | .Windows1252 | .Ascii {
+        if code > 255 { return problem(mut vm, "RangeError", "$code out of char range") }
+        if code >= 128 {
+            if enc == .Ascii { vm.heap.cells[id].encoding = .Binary }
+            vm.heap.cells[id].octets = true
+        }
+        vm.heap.cells[id].text.push_scalar(code.to_u32())
+        return .String(id)
+    }
+    let bytes = codepoint_bytes(code, enc)
+    if bytes.is_empty() { return problem(mut vm, "RangeError", "$code out of char range") }
+    if bytes.len() > 1 || bytes[0] >= 128 { vm.heap.cells[id].octets = true }
+    for byte in bytes { vm.heap.cells[id].text.push_scalar(byte.to_u32()) }
+    .String(id)
+}
+
+// Variadic appends see the initial receiver even when it occurs twice.
+// Commit after every conversion succeeds so errors leave the input intact.
+priv fn concat_arguments(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+    if args.is_empty() { return .String(id) }
+    if args.len() == 1 { return operator_value(mut vm, .Shl, .String(id), args[0]) }
+    let copy = string_copy(mut vm.heap, id)
+    vm.roots.push(copy)
+    for arg in args {
+        let _ = operator_value(mut vm, .Shl, copy, arg)
+        if vm.signal.kind != .Normal { break }
+    }
+    let _ = vm.roots.pop() ?? .Nil
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+    let tmp = cell_id(copy)
+    vm.heap.cells[id].text = vm.heap.cells[tmp].text.clone()
+    vm.heap.cells[id].encoding = vm.heap.cells[tmp].encoding
+    vm.heap.cells[id].octets = vm.heap.cells[tmp].octets
+    .String(id)
+}
+
+priv fn append_raw(mut vm: Vm, id: u64, args: [Value]) -> Value {
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+    if args.is_empty() { return .String(id) }
+    let enc = vm.heap.cells[id].encoding
+    let suffix: Vec<u8> = []
+    for arg in args {
+        match arg {
+            .String(i) => append_bytes(mut suffix, vm.heap.cells[i].text, vm.heap.cells[i].octets),
+            .Int(n) => suffix.push((n & 255).to_u8()),
+            .Big(i) => suffix.push((vm.heap.cells[i].large.to_u64_wrapping() & 255).to_u8()),
+            _ => { return problem(mut vm, "TypeError", "wrong argument type ${class_name(vm, arg)} (expected String or Integer)") },
+        }
+    }
+    if enc != .Utf8 {
+        for byte in suffix {
+            if byte >= 128 || wide_encoding(enc) { vm.heap.cells[id].octets = true }
+            vm.heap.cells[id].text.push_scalar(byte.to_u32())
+        }
+    } else if !vm.heap.cells[id].octets && (try std.text.from_utf8_slice(suffix)) is .Ok(text) {
+        vm.heap.cells[id].text.push(text)
+    } else {
+        // A new continuation byte can repair a previous partial character.
+        let bytes = string_bytes(vm.heap.cells[id])
+        for byte in suffix { bytes.push(byte) }
+        replace_bytes(mut vm.heap.cells[id], bytes, enc)
+    }
+    .String(id)
+}

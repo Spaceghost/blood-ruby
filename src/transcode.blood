@@ -8,7 +8,7 @@ priv fn encoded_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
         .Gb18030 => gb_span(bytes, at),
         .Utf16Be | .Utf16Le | .Utf32Be | .Utf32Le => wide_span(bytes, at, enc),
         .Ascii => if bytes[at] < 128 { 1 } else { 0 },
-        .Latin1 | .Binary => 1,
+        .Latin1 | .Windows1252 | .Binary => 1,
         _ => japanese_span(bytes, at, enc),
     }
 }
@@ -32,6 +32,7 @@ priv fn replace_option(vm: Vm, options: Value, key: str) -> bool {
 
 priv fn decode_scalar(vm: Vm, enc: Charset, table: u64, span: [u8]) -> u32 {
     if wide_encoding(enc) { return wide_scalar(span, 0, enc) }
+    if enc == .Windows1252 { return cp1252_scalar(span[0]) }
     if span[0] < 128 || enc == .Latin1 { return span[0].to_u32() }
     if enc == .Gb18030 { return gb_scalar(vm.gb, span) }
     if enc == .Utf8 {
@@ -71,7 +72,7 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
             if width == 0 {
                 if !replace_invalid { return problem(mut vm, "Encoding::InvalidByteSequenceError", "invalid byte sequence in ${encoding_name(enc)}") }
                 text.push(replacement)
-                at += std.num.min(input.len()-at, minimum_width(enc))
+                at += broken_span(input, at, enc)
                 continue
             }
             let scalar = decode_scalar(vm, enc, source_table, input[at..at+width])
@@ -106,6 +107,13 @@ priv fn append_scalar(vm: Vm, mut bytes: Vec<u8>, enc: Charset, table: u64, c: u
     if c < 128 || (c < 256 && enc == .Latin1) {
         bytes.push(c.to_u8())
         return true
+    }
+    if enc == .Windows1252 {
+        if c >= 160 && c < 256 { bytes.push(c.to_u8()); return true }
+        for byte in 128..160 {
+            if cp1252_scalar(byte.to_u8()) == c { bytes.push(byte.to_u8()); return true }
+        }
+        return false
     }
     if table == NO_SLOT || c > 65535 { return false }
     let entry = vm.japanese[table].reverse[c.to_u64()]

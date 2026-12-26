@@ -1,12 +1,13 @@
 namespace blood_ruby
 
 @derive(Copy, Eq)
-priv enum Charset { Utf8, Ascii, Binary, Gb18030, Latin1, EucJp, ShiftJis, Windows31J, Utf16Be, Utf16Le, Utf32Be, Utf32Le }
+priv enum Charset { Utf8, Ascii, Binary, Gb18030, Latin1, Windows1252, EucJp, ShiftJis, Windows31J, Utf16Be, Utf16Le, Utf32Be, Utf32Le }
 
 priv fn encoding_key(enc: Charset) -> str {
     match enc {
         .Utf8 => "Encoding::UTF_8", .Ascii => "Encoding::US_ASCII", .Binary => "Encoding::ASCII_8BIT",
         .Gb18030 => "Encoding::GB18030", .Latin1 => "Encoding::ISO_8859_1", .EucJp => "Encoding::EUC_JP",
+        .Windows1252 => "Encoding::Windows_1252",
         .ShiftJis => "Encoding::SHIFT_JIS", .Windows31J => "Encoding::Windows_31J",
         .Utf16Be => "Encoding::UTF_16BE", .Utf16Le => "Encoding::UTF_16LE",
         .Utf32Be => "Encoding::UTF_32BE", .Utf32Le => "Encoding::UTF_32LE",
@@ -16,7 +17,8 @@ priv fn encoding_key(enc: Charset) -> str {
 priv fn encoding_name(enc: Charset) -> str {
     match enc {
         .Utf8 => "UTF-8", .Ascii => "US-ASCII", .Binary => "ASCII-8BIT", .Gb18030 => "GB18030",
-        .Latin1 => "ISO-8859-1", .EucJp => "EUC-JP", .ShiftJis => "Shift_JIS", .Windows31J => "Windows-31J",
+        .Latin1 => "ISO-8859-1", .Windows1252 => "Windows-1252",
+        .EucJp => "EUC-JP", .ShiftJis => "Shift_JIS", .Windows31J => "Windows-31J",
         .Utf16Be => "UTF-16BE", .Utf16Le => "UTF-16LE", .Utf32Be => "UTF-32BE", .Utf32Le => "UTF-32LE",
     }
 }
@@ -28,7 +30,7 @@ priv fn init_encodings(mut vm: Vm, error: u64) {
     let _ = create_class(mut vm, "Encoding::CompatibilityError", parent, false)
     let _ = create_class(mut vm, "Encoding::InvalidByteSequenceError", parent, false)
     let _ = create_class(mut vm, "Encoding::UndefinedConversionError", parent, false)
-    let names: Vec<Charset> = [.Utf8, .Ascii, .Binary, .Gb18030, .Latin1, .EucJp, .ShiftJis, .Windows31J,
+    let names: Vec<Charset> = [.Utf8, .Ascii, .Binary, .Gb18030, .Latin1, .Windows1252, .EucJp, .ShiftJis, .Windows31J,
                                 .Utf16Be, .Utf16Le, .Utf32Be, .Utf32Le]
     for enc in names {
         let value = Value.Object(alloc(mut vm.heap, Cell { klass: cls, encoding: enc, text: encoding_name(enc), frozen: true }))
@@ -36,6 +38,10 @@ priv fn init_encodings(mut vm: Vm, error: u64) {
         if enc == .Binary { vm.constants.insert("Encoding::BINARY", value) }
         if enc == .Ascii { vm.constants.insert("Encoding::ASCII", value) }
         if enc == .Latin1 { vm.constants.insert("Encoding::ISO8859_1", value) }
+        if enc == .Windows1252 {
+            vm.constants.insert("Encoding::WINDOWS_1252", value)
+            vm.constants.insert("Encoding::CP1252", value)
+        }
         if enc == .EucJp {
             vm.constants.insert("Encoding::EUCJP", value)
             vm.constants.insert("Encoding::EucJP", value)
@@ -63,6 +69,7 @@ priv fn charset(vm: Vm, arg: Value) -> Option<Charset> {
         if name == "GB18030" { return .Some(.Gb18030) }
         if name is "EUC-JP" | "EUCJP" { return .Some(.EucJp) }
         if name is "ISO-8859-1" | "ISO8859-1" { return .Some(.Latin1) }
+        if name is "WINDOWS-1252" | "CP1252" { return .Some(.Windows1252) }
         if name == "SHIFT-JIS" { return .Some(.ShiftJis) }
         if name is "WINDOWS-31J" | "SJIS" | "CP932" | "PCK" | "CSWINDOWS31J" { return .Some(.Windows31J) }
         if name is "ASCII-8BIT" | "BINARY" { return .Some(.Binary) }
@@ -193,7 +200,7 @@ priv fn bytes_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
     let first = arg_at(args, 0)
     if name == "encoding" { return vm.constants.lookup(encoding_key(enc)) ?? .Nil }
     if name == "valid_encoding?" {
-        if !vm.heap.cells[id].octets || enc is .Binary | .Latin1 { return .True }
+        if !vm.heap.cells[id].octets || enc is .Binary | .Latin1 | .Windows1252 { return .True }
         return boolean(encoded_bytes_valid(string_bytes(vm.heap.cells[id]), enc))
     }
     if name == "ascii_only?" { return boolean(!wide_encoding(enc) && vm.heap.cells[id].text.is_ascii()) }
@@ -249,8 +256,18 @@ priv fn bytes_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
 priv fn concat_bytes(mut vm: Vm, i: u64, j: u64, in_place: bool) -> Value {
     let enc = vm.heap.cells[i].encoding
     let other = vm.heap.cells[j].encoding
+    // In a non-UTF-8 buffer, ASCII text and expanded octets agree below
+    // 128. Appending either representation preserves the byte mapping.
+    // Capture the suffix first for self-concatenation.
+    if in_place && enc == other && enc != .Utf8 {
+        let suffix = vm.heap.cells[j].text.clone()
+        let octets = vm.heap.cells[i].octets || vm.heap.cells[j].octets
+        vm.heap.cells[i].text.push(suffix)
+        vm.heap.cells[i].octets = octets
+        return .String(i)
+    }
     if enc != other && (wide_encoding(enc) || wide_encoding(other)) {
-        if vm.heap.cells[i].text.is_empty() { enc = other }
+        if vm.heap.cells[i].text.is_empty() && !vm.heap.cells[j].text.is_empty() { enc = other }
         else if !vm.heap.cells[j].text.is_empty() {
             return problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings")
         }
@@ -266,16 +283,11 @@ priv fn concat_bytes(mut vm: Vm, i: u64, j: u64, in_place: bool) -> Value {
     replace_bytes(mut vm.heap.cells[i], bytes, enc)
     .String(i)
 }
-// In a partially malformed UTF-8 string Ruby still groups the well-formed
-// subsequences. Only a bad leading or continuation byte takes a slot alone.
+
+// A malformed leading byte occupies one slot. Avoid allocating a temporary
+// string for every scalar while computing byte and character offsets.
 priv fn utf8_span(bytes: [u8], pos: u64) -> u64 {
-    let lead = bytes[pos]
-    if lead < 128 { return 1 }
-    if lead < 194 || lead > 244 { return 0 }
-    let width: u64 = if lead < 224 { 2 } else if lead < 240 { 3 } else { 4 }
-    if bytes.len() - pos < width { return 0 }
-    if (try std.text.from_utf8_slice(bytes[pos..pos+width])) is .Ok(_) { return width }
-    0
+    std.bytes.utf8_step(bytes, pos) ?? 0
 }
 
 priv fn octet_indices(bytes: [u8], enc: Charset) -> Vec<u64> {

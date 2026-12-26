@@ -16,7 +16,7 @@ script = <<~'RUBY'
 RUBY
 Dir.mktmpdir("blood-ruby-codecs") do |tmp|
   input, raw, forward, reverse = %w[input raw forward reverse].map { |file| File.join(tmp, file) }
-  %w[EUC-JP Shift_JIS Windows-31J ISO-8859-1].each do |enc|
+  %w[EUC-JP Shift_JIS Windows-31J ISO-8859-1 Windows-1252].each do |enc|
     text = +""
     (0..65535).each do |code|
       next if (0xd800..0xdfff).cover?(code)
@@ -29,7 +29,7 @@ Dir.mktmpdir("blood-ruby-codecs") do |tmp|
       text << char
     end
     bytes = (0..127).to_a.pack("C*")
-    if enc == "ISO-8859-1"
+    if enc == "ISO-8859-1" || enc == "Windows-1252"
       bytes << (128..255).to_a.pack("C*")
     else
       slots(enc).each { |octets| bytes << octets.pack("C*") }
