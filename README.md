@@ -45,6 +45,16 @@ programs only. Native execution has no resource limits or security sandbox.
 
 ## Compare the runtimes
 
+[Read the four-way report](results/README.md) or
+[explore the measurements](https://spacegho.st/blood-ruby#compare).
+The sample includes startup, recursion, integer and floating-point loops,
+a sieve, collection operations, method dispatch, strings and allocation.
+
+The reference builds use [CRuby 4.1.0](https://github.com/ruby/ruby/tree/v4_1_0)
+without YJIT or ZJIT, [mruby 4.1.1](https://github.com/mruby/mruby/tree/4.1.1)
+and [tenderlove's ZRuby at f728c1b](https://github.com/tenderlove/zruby/tree/f728c1bbe372e0f99dffe3aac6ebe43a14ad0d77)
+in ReleaseFast mode. The harness does not substitute one runtime for another.
+
 `make runtimes` builds pinned CRuby, mruby and tenderlove's ZRuby in
 `~/.cache/blood-ruby/runtimes`. It downloads and verifies the sources and
 the matching Zig toolchain. See `tools/build-runtimes.sh` for versions.

@@ -1,0 +1,288 @@
+{
+  "versions": {
+    "blood-ruby": "blood-ruby 0.1.0 (Blood Ruby interpreter)",
+    "cruby": "ruby 4.1.0 (2026-12-25 revision 149c31e378) +PRISM [x86_64-linux]",
+    "mruby": "mruby 4.1.1 (2026-12-10)",
+    "zruby": "zruby 0.0.0 (2026-12-22T23:28:22-08:00 HEAD f728c1b) [x86_64-linux]"
+  },
+  "executables_sha256": {
+    "blood-ruby": "d79d2572d27db22964df8941c660fc269aaed6569e2a6eea9d467eccd6febd9a",
+    "cruby": "5d199b5c5fc660a0926e5f66ba62db9c93e81be3c171eaedd0b189bfdc33aebd",
+    "mruby": "eb866c7ab5b5985b46f6c69fa7b82309d327eec24b7c2371d4eb15f659ee074a",
+    "zruby": "c0bd186f46d3c2955197a88b71983edac284deaa640ed404fdb5fddfd1a08777"
+  },
+  "timeout_seconds": 3.0,
+  "suites": {
+    "literal": {
+      "cases": 153,
+      "passed": {
+        "blood-ruby": 153,
+        "cruby": 153,
+        "mruby": 149,
+        "zruby": 150
+      },
+      "failures": {
+        "120": {
+          "mruby": "mismatch",
+          "zruby": "error"
+        },
+        "121": {
+          "mruby": "mismatch",
+          "zruby": "error"
+        },
+        "122": {
+          "mruby": "mismatch"
+        },
+        "178": {
+          "zruby": "error"
+        },
+        "248": {
+          "mruby": "error"
+        }
+      }
+    },
+    "attr": {
+      "cases": 3,
+      "passed": {
+        "blood-ruby": 3,
+        "cruby": 3,
+        "mruby": 3,
+        "zruby": 3
+      },
+      "failures": {}
+    },
+    "class": {
+      "cases": 46,
+      "passed": {
+        "blood-ruby": 46,
+        "cruby": 46,
+        "mruby": 46,
+        "zruby": 46
+      },
+      "failures": {}
+    },
+    "method": {
+      "cases": 247,
+      "passed": {
+        "blood-ruby": 247,
+        "cruby": 247,
+        "mruby": 232,
+        "zruby": 247
+      },
+      "failures": {
+        "233": {
+          "mruby": "error"
+        },
+        "241": {
+          "mruby": "error"
+        },
+        "247": {
+          "mruby": "error"
+        },
+        "267": {
+          "mruby": "error"
+        },
+        "273": {
+          "mruby": "error"
+        },
+        "388": {
+          "mruby": "mismatch"
+        },
+        "893": {
+          "mruby": "mismatch"
+        },
+        "944": {
+          "mruby": "mismatch"
+        },
+        "1236": {
+          "mruby": "error"
+        },
+        "1242": {
+          "mruby": "error"
+        },
+        "1254": {
+          "mruby": "error"
+        },
+        "1297": {
+          "mruby": "mismatch"
+        },
+        "1438": {
+          "mruby": "mismatch"
+        },
+        "1444": {
+          "mruby": "mismatch"
+        },
+        "1450": {
+          "mruby": "mismatch"
+        }
+      }
+    },
+    "block": {
+      "cases": 54,
+      "passed": {
+        "blood-ruby": 54,
+        "cruby": 54,
+        "mruby": 52,
+        "zruby": 54
+      },
+      "failures": {
+        "470": {
+          "mruby": "error"
+        },
+        "510": {
+          "mruby": "error"
+        }
+      }
+    },
+    "proc": {
+      "cases": 37,
+      "passed": {
+        "blood-ruby": 37,
+        "cruby": 37,
+        "mruby": 29,
+        "zruby": 37
+      },
+      "failures": {
+        "182": {
+          "mruby": "mismatch"
+        },
+        "250": {
+          "mruby": "mismatch"
+        },
+        "385": {
+          "mruby": "error"
+        },
+        "409": {
+          "mruby": "error"
+        },
+        "430": {
+          "mruby": "mismatch"
+        },
+        "446": {
+          "mruby": "error"
+        },
+        "454": {
+          "mruby": "error"
+        },
+        "461": {
+          "mruby": "error"
+        }
+      }
+    },
+    "flow": {
+      "cases": 49,
+      "passed": {
+        "blood-ruby": 49,
+        "cruby": 49,
+        "mruby": 40,
+        "zruby": 49
+      },
+      "failures": {
+        "259": {
+          "mruby": "error"
+        },
+        "279": {
+          "mruby": "mismatch"
+        },
+        "287": {
+          "mruby": "mismatch"
+        },
+        "297": {
+          "mruby": "mismatch"
+        },
+        "305": {
+          "mruby": "mismatch"
+        },
+        "315": {
+          "mruby": "mismatch"
+        },
+        "323": {
+          "mruby": "mismatch"
+        },
+        "333": {
+          "mruby": "mismatch"
+        },
+        "343": {
+          "mruby": "error"
+        }
+      }
+    },
+    "exception": {
+      "cases": 33,
+      "passed": {
+        "blood-ruby": 32,
+        "cruby": 33,
+        "mruby": 28,
+        "zruby": 33
+      },
+      "failures": {
+        "61": {
+          "mruby": "mismatch"
+        },
+        "68": {
+          "mruby": "mismatch"
+        },
+        "78": {
+          "mruby": "mismatch"
+        },
+        "95": {
+          "mruby": "mismatch"
+        },
+        "388": {
+          "blood-ruby": "error",
+          "mruby": "error"
+        }
+      }
+    },
+    "jump": {
+      "cases": 24,
+      "passed": {
+        "blood-ruby": 24,
+        "cruby": 24,
+        "mruby": 24,
+        "zruby": 24
+      },
+      "failures": {}
+    },
+    "massign": {
+      "cases": 34,
+      "passed": {
+        "blood-ruby": 33,
+        "cruby": 34,
+        "mruby": 31,
+        "zruby": 33
+      },
+      "failures": {
+        "2": {
+          "mruby": "mismatch"
+        },
+        "8": {
+          "mruby": "error",
+          "zruby": "error"
+        },
+        "165": {
+          "blood-ruby": "error",
+          "mruby": "error"
+        }
+      }
+    }
+  },
+  "totals": {
+    "blood-ruby": {
+      "pass": 678,
+      "error": 2
+    },
+    "cruby": {
+      "pass": 680
+    },
+    "mruby": {
+      "pass": 634,
+      "mismatch": 25,
+      "error": 21
+    },
+    "zruby": {
+      "pass": 676,
+      "error": 4
+    }
+  }
+}
