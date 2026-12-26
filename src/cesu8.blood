@@ -1,0 +1,43 @@
+namespace blood_ruby
+
+// CESU-8 uses UTF-8 for the BMP and two three-byte UTF-16 surrogate
+// encodings for a supplementary scalar. Never store a surrogate in str.
+priv fn cesu_pair_prefix(bytes: [u8], at: u64) -> u64 {
+    if bytes[at] != 237 { return 0 }
+    let n = bytes.len()-at
+    if n < 2 || bytes[at+1] < 160 || bytes[at+1] >= 176 { return 0 }
+    if n < 3 || bytes[at+2] & 192 != 128 { return 2 }
+    if n < 4 || bytes[at+3] != 237 { return 3 }
+    if n < 5 || bytes[at+4] < 176 || bytes[at+4] >= 192 { return 4 }
+    if n < 6 || bytes[at+5] & 192 != 128 { return 5 }
+    6
+}
+
+priv fn cesu_span(bytes: [u8], at: u64) -> u64 {
+    if bytes[at] >= 240 { return 0 }
+    if bytes[at] == 237 && cesu_pair_prefix(bytes, at) == 6 { return 6 }
+    utf8_span(bytes, at)
+}
+
+priv fn cesu_scalar(span: [u8]) -> u32 {
+    if span.len() == 6 {
+        let hi = ((span[1] & 15).to_u32() << 6) | (span[2] & 63).to_u32()
+        let lo = ((span[4] & 15).to_u32() << 6) | (span[5] & 63).to_u32()
+        return 0x10000+(hi << 10)+lo
+    }
+    if span.len() == 1 { return span[0].to_u32() }
+    let value = if span.len() == 2 { (span[0] & 31).to_u32() } else { (span[0] & 15).to_u32() }
+    for i in 1..span.len() { value = (value << 6) | (span[i] & 63).to_u32() }
+    value
+}
+
+priv fn append_cesu(mut bytes: Vec<u8>, c: u32) {
+    if c < 0x10000 { let _ = bytes.push_scalar(c); return }
+    let value = c-0x10000
+    bytes.push(237)
+    bytes.push(160+(value >> 16).to_u8())
+    bytes.push(128+((value >> 10) & 63).to_u8())
+    bytes.push(237)
+    bytes.push(176+((value >> 6) & 15).to_u8())
+    bytes.push(128+(value & 63).to_u8())
+}

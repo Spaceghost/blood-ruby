@@ -5,7 +5,12 @@ namespace blood_ruby
 priv fn broken_span(input: [u8], pos: u64, enc: Charset) -> u64 {
     let left = input.len() - pos
     let lead = input[pos]
-    if enc == .Utf8 {
+    if enc == .Cesu8 {
+        if lead >= 240 { return 1 }
+        let prefix = cesu_pair_prefix(input, pos)
+        if prefix != 0 { return prefix }
+    }
+    if enc is .Utf8 | .Cesu8 {
         return std.bytes.utf8_step(input, pos) catch {
             std.Malformed { at } => std.num.max(1, at-pos),
         }

@@ -43,7 +43,7 @@ priv fn case_text(mut vm: Vm, id: u64, op: CaseMap, ascii: bool, turkic: bool) -
         let _ = problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding with this operation: ${encoding_name(enc)}")
         return ""
     }
-    let unicode = enc == .Utf8 || wide_encoding(enc)
+    let unicode = (enc is .Utf8 | .Cesu8) || wide_encoding(enc)
     let simple = ascii || !(unicode || enc == .Latin1 || enc == .Windows1252)
     let local = turkic && unicode
     let plain = !vm.heap.cells[id].octets
@@ -78,7 +78,7 @@ priv fn case_text(mut vm: Vm, id: u64, op: CaseMap, ascii: bool, turkic: bool) -
         }
         if size == 1 && bytes[pos] < 128 {
             result.push(ascii_case(bytes[pos].to_u32(), mode).to_u8())
-        } else if wide_encoding(enc) || (!simple && (enc is .Latin1 | .Windows1252)) {
+        } else if enc == .Cesu8 || wide_encoding(enc) || (!simple && (enc is .Latin1 | .Windows1252)) {
             let c = decode_scalar(vm, enc, NO_SLOT, bytes[pos..pos+size])
             let mapped = ""
             map_scalar(vm.case_table, mut mapped, c, mode, simple, local)

@@ -2,7 +2,7 @@ namespace blood_ruby
 
 // Non-ASCII-compatible Unicode encodings always retain their octets, even
 // for an all-zero high byte. The byte order is part of the encoding.
-priv fn dummy_encoding(enc: Charset) -> bool { enc is .Utf16 | .Utf32 }
+priv fn dummy_encoding(enc: Charset) -> bool { enc is .Utf16 | .Utf32 | .Utf7 | .Iso2022Jp | .Cp50221 }
 
 priv fn ascii_compatible(enc: Charset) -> bool { !wide_encoding(enc) && !dummy_encoding(enc) }
 

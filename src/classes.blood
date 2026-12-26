@@ -125,7 +125,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
             vm.classes.push(Klass { name: "", parent: 0, is_module: k == 14, uninitialized: true })
             return initialize_class(mut vm, id, args, block)
         },
-        "Regexp" => { return regexp_new(mut vm, args) },
+        "Regexp" => { return regexp_constructor(mut vm, args) },
         "Array" => { return array_new(mut vm, args, block) },
         "Hash" => {
             if args.len() > 1 || (args.len() > 0 && block != .Nil) { return wrong_count(mut vm, args.len(), 0) }
@@ -310,14 +310,15 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         let text = vm.classes[k].name.clone()
         return string_value(mut vm.heap, text)
     }
-    if k == vm.regexp_class && name == "union" { return regexp_combine(mut vm, args) }
-    if k == vm.regexp_class && (name == "escape" || name == "quote") {
+    if name == "compile" && inherits(vm, k, vm.regexp_class) { return construct(mut vm, k, args, block) }
+    if name == "union" && inherits(vm, k, vm.regexp_class) { return regexp_combine(mut vm, args) }
+    if (name is "escape" | "quote") && inherits(vm, k, vm.regexp_class) {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
         let quoted = quote_pattern(vm.heap.cells[id].text)
         return string_like(mut vm.heap, id, quoted)
     }
-    if k == vm.regexp_class && name == "last_match" {
+    if name == "last_match" && inherits(vm, k, vm.regexp_class) {
         if args.len() == 0 { return vm.last_match }
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         if vm.last_match is .Object(i) { return match_method(mut vm, i, "[]", args) }

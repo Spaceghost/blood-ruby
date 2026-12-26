@@ -145,11 +145,20 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         let k = vm.heap.cells[i].klass
         return struct_method(mut vm, recv, k, name, args, block)
     }
+    if recv is .Object(i) && !vm.heap.cells[i].regexp &&
+       (name is "source" | "options" | "encoding" | "fixed_encoding?" | "casefold?") &&
+       inherits(vm, vm.heap.cells[i].klass, vm.regexp_class) {
+        return problem(mut vm, "TypeError", "uninitialized Regexp")
+    }
     if is_regexp(vm, recv) {
         let id = cell_id(recv)
+        if name == "encoding" { return vm.constants.lookup(encoding_key(vm.heap.cells[id].encoding)) ?? .Nil }
+        if name == "fixed_encoding?" { return boolean(vm.heap.cells[id].home & 16 != 0) }
         if name == "source" {
             let text = vm.heap.cells[id].text.clone()
-            return string_value(mut vm.heap, text)
+            let encoding = vm.heap.cells[id].encoding
+            let octets = vm.heap.cells[id].octets
+            return .String(alloc(mut vm.heap, Cell { text, encoding, octets }))
         }
         if name == "names" || name == "named_captures" {
             let index = vm.heap.cells[id].meta
@@ -181,6 +190,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         "trace_var" | "untrace_var" => { return variable_trace(mut vm, name, args, block) },
         "class" => { return .Class(class_of(vm, recv)) },
         "to_s" | "inspect" => {
+            if name == "to_s" && recv is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class { return vm.heap.cells[i].extra }
             if name == "to_s" && recv is .String(i) {
                 if vm.heap.cells[i].klass != 0 { return string_copy(mut vm.heap, i) }
                 return recv
@@ -295,7 +305,8 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         return user_enumerate(mut vm, recv, name, args, block)
     }
     if recv is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class {
-        if name == "name" { return string_value(mut vm.heap, vm.heap.cells[i].text.clone()) }
+        if name == "name" { return vm.heap.cells[i].extra }
+        if name == "names" { return encoding_catalog(mut vm, name, .Some(vm.heap.cells[i].encoding)) }
         if name == "ascii_compatible?" { return boolean(ascii_compatible(vm.heap.cells[i].encoding)) }
         if name == "dummy?" { return boolean(dummy_encoding(vm.heap.cells[i].encoding)) }
     }

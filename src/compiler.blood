@@ -439,6 +439,14 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
             }
             simple(mut b, .Float, dst, v.to_bits(), ln)
         },
+        .Regexp => {
+            // Check a /o literal before evaluating any interpolation.
+            let cache = (nodes[n.a].k is .String | .Octets) || n.text.contains("o")
+            let skip = if cache { branch(mut b, .CachedRegexp, dst, ln) } else { 0 }
+            generate(mut b, mut prog, nodes, n.a, dst)?
+            emit(mut b, .Regexp, dst, regexp_literal_options(n.text), if cache { 1 } else { 0 }, 0, ln)
+            if cache { patch(mut b, skip) }
+        },
         .Octets => {
             let name = intern(mut prog, n.text)
             literal_instruction(mut b, .Octets, dst, name, ln, n.unicode)

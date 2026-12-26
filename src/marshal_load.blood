@@ -35,7 +35,7 @@ priv fn load_fields(mut vm: Vm, mut r: MarshalReader, obj: Value, depth: u64) ne
         let name = load_name(mut vm, mut r, depth)
         let value = load_value(mut vm, mut r, depth)
         if vm.signal.kind != .Normal { return }
-        if (name == "E" || name == "encoding") && obj is .String(_) {
+        if (name == "E" || name == "encoding") && (obj is .String(_) || is_regexp(vm, obj)) {
             let enc = Charset.Binary
             if name == "E" { enc = if truth(value) { .Utf8 } else { .Ascii } }
             else if charset(vm, value) is .Some(encoding) { enc = encoding }
@@ -45,7 +45,12 @@ priv fn load_fields(mut vm: Vm, mut r: MarshalReader, obj: Value, depth: u64) ne
                 return
             }
             let bytes = string_bytes(vm.heap.cells[id])
-            replace_bytes(mut vm.heap.cells[id], bytes, enc)
+            if is_regexp(vm, obj) {
+                let source = encoded_value(mut vm.heap, bytes, enc)
+                let options = vm.heap.cells[id].home
+                let .Object(pattern) = regexp_build(mut vm, cell_id(source), options) else { return }
+                copy_pattern(mut vm.heap, id, pattern)
+            } else { replace_bytes(mut vm.heap.cells[id], bytes, enc) }
         } else if obj is .Range(_) && name == "begin" { vm.heap.cells[id].items[0] = value }
         else if obj is .Range(_) && name == "end" { vm.heap.cells[id].items[1] = value }
         else if obj is .Range(_) && name == "excl" { vm.heap.cells[id].flag = truth(value) }
@@ -137,10 +142,10 @@ priv fn load_record(mut vm: Vm, mut r: MarshalReader, index: u64, tag: u8, subcl
             return value
         }
         if tag == '/' {
-            let pattern = load_text(mut vm, mut r)
+            let pattern = load_blob(mut vm, mut r)
             let flags = load_byte(mut vm, mut r)
             if vm.signal.kind != .Normal { return .Nil }
-            let source = string_value(mut vm.heap, pattern)
+            let source = encoded_value(mut vm.heap, pattern, .Binary)
             let regexp = regexp_new(mut vm, [source, .Int(flags.to_i64())])
             if regexp is .Object(id) { vm.heap.cells[id].klass = k }
             return regexp

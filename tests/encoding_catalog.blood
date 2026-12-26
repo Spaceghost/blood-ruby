@@ -1,0 +1,42 @@
+namespace blood_ruby
+
+test "Encoding.compatible? negotiates strings, symbols, regexps and encoding objects in order" {
+    check_ruby(r##"
+        pairs = [
+          ["ABC".b,"λ"], [Encoding::UTF_8,"ABC".b], ["ABC".b,Encoding::UTF_8],
+          ["あ".to_sym,/abc/], [:x,/test/s], [:x,/test/e], [:x,"λ"],
+          ["".force_encoding("UTF-7"),"abc"], [Encoding::UTF_7, "".b],
+          ["1".encode("UTF-16LE"), "a".b], [nil,"a"]
+        ]
+        p pairs.map { |a,b| Encoding.compatible?(a,b)&.name }
+        p Encoding.aliases["BINARY"], Encoding.find("cp65001") == Encoding::UTF_8
+        p Encoding::UTF_8.name.frozen?,Encoding::UTF_8.name.encoding.name
+        "##, "[\"UTF-8\", \"ASCII-8BIT\", \"UTF-8\", \"UTF-8\", \"Windows-31J\", \"EUC-JP\", \"UTF-8\", \"UTF-8\", \"UTF-7\", nil, nil]\n\"ASCII-8BIT\"\ntrue\ntrue\n\"US-ASCII\"\n")?
+}
+
+test "CESU-8 counts a surrogate pair as a scalar and groups truncated input" {
+    check_ruby(r##"
+        s = "A💎".encode("CESU-8")
+        p s.bytes, s.size, s.codepoints
+        p s.encode("UTF-8"), s.reverse.encode("UTF-8")
+        p 0x1f48e.chr("CESU-8").ord
+        p "𐐀".encode("CESU-8").downcase.encode("UTF-8")
+        bad = "\xed\xa0\x80\xed\xb0".b.force_encoding("CESU-8")
+        p bad.valid_encoding?, bad.scrub.bytes, bad.encode("UTF-8",invalid: :replace)
+        "##, "[65, 237, 160, 189, 237, 178, 142]\n2\n[65, 128142]\n\"A💎\"\n\"💎A\"\n128142\n\"𐐨\"\nfalse\n[63]\n\"�\"\n")?
+}
+
+test "ISO-2022-JP and CP50221 preserve state and distinguish extension rows" {
+    check_ruby(r##"
+        p "日本A".encode("ISO-2022-JP").bytes
+        p "髙ｶﾞ".encode("CP50221").encode("UTF-8")
+        p "\e(I1\e(B".b.force_encoding("CP50221").encode("UTF-8")
+        p "\e$@|Q".b.force_encoding("CP50221").encode("UTF-8",invalid: :replace)
+        p "\e$B|Q".b.force_encoding("CP50221").encode("UTF-8")
+        begin
+          "abc".encode("UTF-7")
+        rescue =>e
+          p e.class
+        end
+        "##, "[27, 36, 66, 70, 124, 75, 92, 27, 40, 66, 65]\n\"髙ｶﾞ\"\n\"ｱ\"\n\"��\"\n\"隝\"\nEncoding::ConverterNotFoundError\n")?
+}

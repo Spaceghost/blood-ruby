@@ -71,8 +71,11 @@ fixtures = <<~'RUBY'
         [:symbols, [symbols, symbols.dup, :E, :encoding, shared, shared]],
         [:cycle, cycle], [:defaults, defaults], [:subtypes, [pairs, token, token]],
         [:classes, [Packet, Wire, String, Wire, Packet]], [:packet, Packet.new],
+        [:shared_encoding, ["日本".encode("EUC-JP"), "語".encode("EUC-JP"), /a/e, shared, shared]],
         [:record, Entry.new(:name, shared)], [:range, [1..7, 8...10, (3..), (..2)]],
         [:regexp, /x\d+/im], [:rational, Rational(-3, 11)],
+        [:patterns, [/a/u, /a/n, /a/s, /a/e, /é/, /\u{00e9}/, /\xFF/n,
+                     Regexp.new("あ".encode("EUC-JP")), Regexp.new("\xff".b)]],
         [:hooks, [custom, custom, Payload.new, shared, shared]]
       ]
     end

@@ -6,6 +6,7 @@ priv struct MarshalWriter {
     count: u64 = 0
     symbols: Map<str, u64> = Map.new()
     encoded_symbols: Map<u64, u64> = Map.new()
+    charsets: Map<str, u64> = Map.new()
     objects: Map<u64, u64> = Map.new()
     classes: Map<u64, u64> = Map.new()
     floats: Map<u64, u64> = Map.new()
@@ -91,8 +92,17 @@ priv fn dump_charset(mut w: MarshalWriter, enc: Charset) {
         return
     }
     dump_symbol(mut w, "encoding")
+    // Canonical encoding names occupy ordinary object slots. Repeated
+    // occurrences across strings, symbols and regexps use object links.
+    let label = encoding_name(enc)
+    if w.charsets.lookup(label) is .Some(slot) {
+        w.data.push('@')
+        dump_long(mut w, slot.to_i64())
+        return
+    }
     w.data.push('"')
-    dump_text(mut w, encoding_name(enc))
+    dump_text(mut w, label)
+    w.charsets.insert(label, w.count)
     w.count += 1
 }
 
@@ -336,8 +346,7 @@ priv fn dump_object(mut vm: Vm, mut w: MarshalWriter, obj: Value, depth: u64) ne
         return
     }
     let enc = Charset.Binary
-    if obj is .String(_) { enc = vm.heap.cells[id].encoding }
-    if vm.heap.cells[id].regexp { enc = if vm.heap.cells[id].text.is_ascii() { .Ascii } else { .Utf8 } }
+    if obj is .String(_) || vm.heap.cells[id].regexp { enc = vm.heap.cells[id].encoding }
     if enc != .Binary || !vm.heap.cells[id].fields.is_empty() { w.data.push('I') }
     dump_extensions(mut vm, mut w, id)
     if vm.signal.kind != .Normal { return }
@@ -374,10 +383,9 @@ priv fn dump_object(mut vm: Vm, mut w: MarshalWriter, obj: Value, depth: u64) ne
         append_bytes(mut w.data, vm.heap.cells[id].text, vm.heap.cells[id].octets)
     } else {
         w.data.push('/')
-        dump_text(mut w, vm.heap.cells[id].text)
-        let flags = vm.heap.cells[id].home.to_u8()
-        if enc == .Utf8 { flags |= 16 }
-        w.data.push(flags)
+        dump_long(mut w, bytesize(vm.heap.cells[id]).to_i64())
+        append_bytes(mut w.data, vm.heap.cells[id].text, vm.heap.cells[id].octets)
+        w.data.push(vm.heap.cells[id].home.to_u8())
     }
     dump_attributes(mut vm, mut w, id, enc, depth)
 }

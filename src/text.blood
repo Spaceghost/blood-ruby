@@ -128,7 +128,8 @@ priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -
             let span = bytes[indices[i-1]..indices[i]]
             if points {
                 let value: i64 = 0
-                if wide_encoding(enc) { value = wide_scalar(span, 0, enc).to_i64() }
+                if enc == .Cesu8 { value = cesu_scalar(span).to_i64() }
+                else if wide_encoding(enc) { value = wide_scalar(span, 0, enc).to_i64() }
                 else { for byte in span { value = value*256 + byte.to_i64() } }
                 items.push(.Int(value))
             } else { items.push(encoded_value(mut vm.heap, span, enc)) }
@@ -303,6 +304,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         let n = if bytes.is_empty() { 0 } else { encoded_span(bytes, 0, enc) }
         if name == "chr" { return encoded_value(mut vm.heap, bytes[..std.num.min(std.num.max(n, minimum_width(enc)), bytes.len())], enc) }
         if n == 0 { return problem(mut vm, "ArgumentError", "invalid byte sequence in ${encoding_name(enc)}") }
+        if enc == .Cesu8 { return .Int(cesu_scalar(bytes[..n]).to_i64()) }
         if wide_encoding(enc) { return .Int(wide_scalar(bytes, 0, enc).to_i64()) }
         let value: i64 = 0
         for i in 0..n { value = value*256 + bytes[i].to_i64() }

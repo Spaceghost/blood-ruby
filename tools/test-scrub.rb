@@ -26,7 +26,7 @@ inputs = [rng.bytes(8192)]
 edges = [0, 127, 128, 143, 144, 159, 160, 191, 192, 194, 223, 224, 237, 239, 240, 244, 245, 255]
 inputs << edges.product(edges, edges).flatten.pack("C*")
 encodings = %w[UTF-8 UTF-16LE UTF-16BE UTF-32LE UTF-32BE US-ASCII ASCII-8BIT
-               ISO-8859-1 Windows-1252 EUC-JP Shift_JIS Windows-31J GB18030]
+               ISO-8859-1 Windows-1252 EUC-JP Shift_JIS Windows-31J GB18030 CESU-8]
 Dir.mktmpdir("blood-ruby-scrub") do |dir|
   path, clean, changed, trace = %w[input clean changed trace].map { |name| File.join(dir, name) }
   encodings.each do |enc|

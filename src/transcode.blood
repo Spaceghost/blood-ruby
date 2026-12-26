@@ -1,14 +1,15 @@
 namespace blood_ruby
 
-priv fn multibyte(enc: Charset) -> bool { enc is .Utf8 | .Gb18030 || japanese_encoding(enc) || wide_encoding(enc) }
+priv fn multibyte(enc: Charset) -> bool { enc is .Utf8 | .Cesu8 | .Gb18030 || japanese_encoding(enc) || wide_encoding(enc) }
 
 priv fn encoded_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
     match enc {
         .Utf8 => utf8_span(bytes, at),
+        .Cesu8 => cesu_span(bytes, at),
         .Gb18030 => gb_span(bytes, at),
         .Utf16Be | .Utf16Le | .Utf32Be | .Utf32Le => wide_span(bytes, at, enc),
         .Ascii => if bytes[at] < 128 { 1 } else { 0 },
-        .Latin1 | .Windows1252 | .Binary | .Utf16 | .Utf32 => 1,
+        .Latin1 | .Windows1252 | .Binary | .Utf16 | .Utf32 | .Utf7 | .Iso2022Jp | .Cp50221 => 1,
         _ => japanese_span(bytes, at, enc),
     }
 }
@@ -31,6 +32,7 @@ priv fn replace_option(vm: Vm, options: Value, key: str) -> bool {
 }
 
 priv fn decode_scalar(vm: Vm, enc: Charset, table: u64, span: [u8]) -> u32 {
+    if enc == .Cesu8 { return cesu_scalar(span) }
     if wide_encoding(enc) { return wide_scalar(span, 0, enc) }
     if enc == .Windows1252 { return cp1252_scalar(span[0]) }
     if span[0] < 128 || enc == .Latin1 { return span[0].to_u32() }
@@ -50,27 +52,35 @@ priv fn decode_scalar(vm: Vm, enc: Charset, table: u64, span: [u8]) -> u32 {
 // unmapped characters have distinct exceptions and replacement options.
 // No mutation is visible until the entire input has been converted.
 priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charset, options: Value, change: bool) -> Value {
+    if enc == .Utf7 || target == .Utf7 {
+        return problem(mut vm, "Encoding::ConverterNotFoundError", "code converter not found (${encoding_name(enc)} to ${encoding_name(target)})")
+    }
     if (enc == .Gb18030 || target == .Gb18030) && !init_gb(mut vm.gb) {
         return problem(mut vm, "EncodingError", "invalid GB18030 mapping")
     }
-    let source_table = if japanese_encoding(enc) { japanese_table(mut vm.japanese, enc) } else { NO_SLOT }
-    let output_table = if japanese_encoding(target) { japanese_table(mut vm.japanese, target) } else { NO_SLOT }
-    if (japanese_encoding(enc) && source_table == NO_SLOT) || (japanese_encoding(target) && output_table == NO_SLOT) {
+    let from = japanese_encoding(enc) || iso2022_encoding(enc)
+    let to = japanese_encoding(target) || iso2022_encoding(target)
+    let source_table = if from { conversion_table(mut vm.japanese, enc) } else { NO_SLOT }
+    let output_table = if to { conversion_table(mut vm.japanese, target) } else { NO_SLOT }
+    if (from && source_table == NO_SLOT) || (to && output_table == NO_SLOT) {
         return problem(mut vm, "EncodingError", "invalid Japanese mapping")
     }
     let replacement = if pack_option(vm, options, "replace") is .String(s) { vm.heap.cells[s].text.clone() }
-                      else if target == .Utf8 || !ascii_compatible(target) { "�" } else { "?" }
+                      else if target == .Utf8 || (target is .Utf16 | .Utf32) || wide_encoding(target) { "�" } else { "?" }
     let replace_invalid = replace_option(vm, options, "invalid")
     let replace_unknown = replace_option(vm, options, "undef")
     let text = ""
-    if enc == .Utf8 && (try std.text.from_utf8_slice(input)) is .Ok(valid) {
+    if iso2022_encoding(enc) {
+        text = decode_iso2022jp(mut vm, input, source_table, replace_invalid, replace_unknown, replacement)
+        if vm.signal.kind != .Normal { return .Nil }
+    } else if enc == .Utf8 && (try std.text.from_utf8_slice(input)) is .Ok(valid) {
         text = valid
     } else {
         let at: u64 = 0
         let source = enc
         // Ruby treats UTF-16 and UTF-32 as opaque bytes until conversion.
         // Only the decoder consumes a BOM, in either byte order.
-        while at < input.len() && dummy_encoding(source) {
+        while at < input.len() && (source is .Utf16 | .Utf32) {
             let width: u64 = if source == .Utf16 { 2 } else { 4 }
             if byte_order(input[at..], source) is .Some(actual) {
                 source = actual
@@ -98,10 +108,13 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
     }
     let bytes: Vec<u8> = []
     if target == .Utf8 { append_bytes(mut bytes, text, false) }
-    else if dummy_encoding(target) {
+    else if target is .Utf16 | .Utf32 {
         let output = if target == .Utf16 { Charset.Utf16Be } else { Charset.Utf32Be }
         if !text.is_empty() { append_wide(mut bytes, output, 0xfeff) }
         for c in text.chars() { append_wide(mut bytes, output, c) }
+    }
+    else if iso2022_encoding(target) {
+        if !encode_iso2022jp(mut vm, mut bytes, text, output_table, replace_unknown, replacement) { return .Nil }
     }
     else if target == .Gb18030 { bytes = gb_encoded(vm.gb, text) }
     else {
@@ -121,6 +134,7 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
 }
 
 priv fn append_scalar(vm: Vm, mut bytes: Vec<u8>, enc: Charset, table: u64, c: u32) -> bool {
+    if enc == .Cesu8 { append_cesu(mut bytes, c); return true }
     if wide_encoding(enc) { append_wide(mut bytes, enc, c); return true }
     if c < 128 || (c < 256 && enc == .Latin1) {
         bytes.push(c.to_u8())

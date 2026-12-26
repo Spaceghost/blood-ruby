@@ -12,21 +12,73 @@ priv fn regexp_flags(options: u64) -> str {
     flags
 }
 
-// Ruby's ^ and $ are line anchors. Its /m option makes dot match newlines.
-priv fn regexp_new(mut vm: Vm, args: [Value]) -> Value {
-    if args.len() == 0 || args.len() > 2 { return wrong_count(mut vm, args.len(), 1) }
-    if is_regexp(vm, args[0]) { return duplicate(mut vm, args[0], false) }
-    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
-    let text = vm.heap.cells[id].text.clone()
+// Literal flags are parsed separately from Regexp.new's public option
+// strings. The high bits select a source encoding and never reach #options.
+priv fn regexp_literal_options(flags: str) -> u64 {
     let options: u64 = 0
-    let opt = arg_at(args, 1)
-    if opt is .String(i) {
+    for c in flags.chars() {
+        match c {
+            'i' => options |= 1, 'x' => options |= 2, 'm' => options |= 4,
+            'n' => options |= 32, 'u' => options |= 256+16,
+            'e' => options |= 512+16, 's' => options |= 1024+16,
+            _ => {},
+        }
+    }
+    options
+}
+
+priv fn regexp_constructor(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() || args.len() > 2 { return wrong_count(mut vm, args.len(), 1) }
+    let option = arg_at(args, 1)
+    if is_regexp(vm, args[0]) {
+        if args.len() == 2 {
+            let msg = string_value(mut vm.heap, "warning: flags ignored")
+            let _ = print_args(mut vm, .Nil, "warn", [msg])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        return duplicate(mut vm, args[0], false)
+    }
+    let bits = 0u64
+    if option is .String(i) {
         let flags = vm.heap.cells[i].text
-        if flags.contains("i") { options |= 1 }
-        if flags.contains("x") { options |= 2 }
-        if flags.contains("m") { options |= 4 }
-    } else if opt is .Int(bits) { options = bits.to_u64() & 7 }
-    else if truth(opt) { options = 1 }
+        for c in flags.chars() {
+            if !(c is 'i' | 'm' | 'x') {
+                return problem(mut vm, "ArgumentError", "unknown regexp option: $flags")
+            }
+        }
+        bits = regexp_literal_options(flags)
+    } else if option is .Int(n) { bits = n.to_u64() & 55 }
+    else if truth(option) {
+        if option != .True && vm.code.symbols.lookup("$$VERBOSE") is .Some(key) && vm.globals.lookup(key) == .Some(.True) {
+            let msg = string_value(mut vm.heap, "warning: expected true or false as ignorecase")
+            let _ = print_args(mut vm, .Nil, "warn", [msg])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        bits = 1
+    }
+    let .String(id) = implicit_string(mut vm, args[0]) else { return .Nil }
+    regexp_build(mut vm, id, bits)
+}
+
+priv fn regexp_new(mut vm: Vm, args: [Value]) -> Value {
+    let .String(id) = arg_at(args, 0) else { return problem(mut vm, "TypeError", "expected a String") }
+    regexp_build(mut vm, id, int_or(arg_at(args, 1), 0).to_u64() & 55)
+}
+
+// Ruby's ^ and $ are line anchors. Its /m option makes dot match newlines.
+priv fn regexp_build(mut vm: Vm, id: u64, bits: u64) -> Value {
+    let text = vm.heap.cells[id].text.clone()
+    let options = bits & 55
+    let enc = if bits & 256 != 0 { Charset.Utf8 }
+              else if bits & 512 != 0 { Charset.EucJp }
+              else if bits & 1024 != 0 { Charset.Windows31J }
+              else { vm.heap.cells[id].encoding }
+    let escaped = regexp_escapes(mut vm, text, mut enc, mut options)
+    if vm.signal.kind != .Normal { return .Nil }
+    if !text.is_ascii() || !ascii_compatible(enc) { options |= 16 }
+    if options & 16 == 0 { enc = .Ascii }
+    else if options & 32 != 0 { enc = .Binary }
+    let octets = vm.heap.cells[id].octets
     let key = "$options:$text"
     let index = vm.patterns.lookup(key) ?? NO_SLOT
     if index == NO_SLOT {
@@ -37,7 +89,7 @@ priv fn regexp_new(mut vm: Vm, args: [Value]) -> Value {
         expr.push(")")
         let calls: Vec<Subcall> = []
         let names: Vec<str> = []
-        let .Some(normal) = named_pattern(text, options & 2 != 0, mut names) else {
+        let .Some(normal) = named_pattern(escaped, options & 2 != 0, mut names) else {
             return problem(mut vm, "RegexpError", "invalid capture group name or numbered reference with named groups")
         }
         let .Some(body) = lower_subcalls(normal, mut calls) else {
@@ -45,13 +97,18 @@ priv fn regexp_new(mut vm: Vm, args: [Value]) -> Value {
         }
         expr.push(matcher_options(body))
         let engine = compile_pattern(expr) catch {
-            regex.Refused { why, .. } => { return problem(mut vm, "RegexpError", why.clone()) }
+            regex.Refused { why, .. } => {
+                if why.contains("unclosed") && text.contains("[") {
+                    return problem(mut vm, "RegexpError", "premature end of char-class: /$text/")
+                }
+                return problem(mut vm, "RegexpError", why.clone())
+            }
         }
         index = vm.matchers.len()
         vm.matchers.push(Pattern { engine, names, calls })
         vm.patterns.insert(key, index)
     }
-    .Object(alloc(mut vm.heap, Cell { klass: vm.regexp_class, regexp: true, text, meta: index, home: options }))
+    .Object(alloc(mut vm.heap, Cell { klass: vm.regexp_class, regexp: true, text, meta: index, home: options, encoding: enc, octets }))
 }
 
 // Matcher programs are shared across identical patterns. Drop unused ones
@@ -495,13 +552,19 @@ priv fn matcher_options(text: str) -> str {
     out.push(text[start..])
     out
 }
-priv fn initialize_regexp(mut vm: Vm, obj: Value, args: [Value]) -> Value {
+priv fn initialize_regexp(mut vm: Vm, obj: Value, args: [Value]) -> Value needs { RubyRuntime } {
     let id = cell_id(obj)
     if vm.heap.cells[id].regexp { return problem(mut vm, "TypeError", "already initialized regexp") }
-    let .Object(pattern) = regexp_new(mut vm, args) else { return .Nil }
-    vm.heap.cells[id].text = vm.heap.cells[pattern].text.clone()
-    vm.heap.cells[id].meta = vm.heap.cells[pattern].meta
-    vm.heap.cells[id].home = vm.heap.cells[pattern].home
-    vm.heap.cells[id].regexp = true
+    let .Object(pattern) = regexp_constructor(mut vm, args) else { return .Nil }
+    copy_pattern(mut vm.heap, id, pattern)
     obj
+}
+
+priv fn copy_pattern(mut h: Heap, id: u64, pattern: u64) {
+    h.cells[id].text = h.cells[pattern].text.clone()
+    h.cells[id].encoding = h.cells[pattern].encoding
+    h.cells[id].octets = h.cells[pattern].octets
+    h.cells[id].meta = h.cells[pattern].meta
+    h.cells[id].home = h.cells[pattern].home
+    h.cells[id].regexp = true
 }

@@ -6,9 +6,10 @@ priv fn codepoint_bytes(code: i64, enc: Charset) -> Vec<u8> {
     let bytes: Vec<u8> = []
     if code < 0 || code > 0xffffffff { return bytes }
     let n = code.to_u32()
-    if wide_encoding(enc) || enc == .Utf8 {
+    if wide_encoding(enc) || (enc is .Utf8 | .Cesu8) {
         if n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff) { return bytes }
         if enc == .Utf8 { let _ = bytes.push_scalar(n) }
+        else if enc == .Cesu8 { append_cesu(mut bytes, n) }
         else { append_wide(mut bytes, enc, n) }
     } else {
         if n > 0xffffff { bytes.push((n >> 24).to_u8()) }

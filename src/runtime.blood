@@ -126,6 +126,7 @@ priv struct Vm {
     random_class: u64 = NO_SLOT
     default_random: Value = .Nil
     literals: Map<u64, Value> = Map.new()
+    regexp_literals: Map<u64, Value> = Map.new()
     fiber_class: u64 = 0
     fiber: Value = .Nil
     fiber_level: u64 = 0
@@ -282,6 +283,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("Regexp::IGNORECASE", .Int(1))
     vm.constants.insert("Regexp::EXTENDED", .Int(2))
     vm.constants.insert("Regexp::MULTILINE", .Int(4))
+    vm.constants.insert("Regexp::FIXEDENCODING", .Int(16))
+    vm.constants.insert("Regexp::NOENCODING", .Int(32))
     init_encodings(mut vm, std_error)
     init_fibers(mut vm, std_error)
     init_random(mut vm)
@@ -457,6 +460,7 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     mark(mut work, vm.fiber)
     mark(mut work, vm.default_random)
     vm.literals.for_each { _k, v => mark(mut work, v) }
+    vm.regexp_literals.for_each { _k, v => mark(mut work, v) }
     mark_stack(mut work, vm.regs, vm.frames, vm.handlers)
     for v in vm.roots { mark(mut work, v) }
     for v in vm.catches { mark(mut work, v) }

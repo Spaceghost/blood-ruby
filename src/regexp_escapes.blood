@@ -1,0 +1,86 @@
+namespace blood_ruby
+
+priv fn bad_regexp_escape(mut vm: Vm, pattern: str, message: str) -> str {
+    let _ = problem(mut vm, "RegexpError", "$message: /$pattern/")
+    ""
+}
+
+priv fn regexp_unicode(text: str, mut at: u64, mut out: str, mut high: bool) -> str {
+    let list = byte_at(text, at) == '{'
+    if list { at += 1 }
+    let any = false
+    loop {
+        if list {
+            while at < text.len() && ascii_space(text.byte(at)) { at += 1 }
+            if any && byte_at(text, at) == '}' { at += 1; return "" }
+        }
+        let first = at
+        let scalar: u64 = 0
+        while at < text.len() && digit_value(text.byte(at)) < 16 {
+            if !list && at-first == 4 { break }
+            if at-first == 6 { return "invalid Unicode range" }
+            scalar = 16*scalar + digit_value(text.byte(at)).to_u64()
+            at += 1
+        }
+        if !list && at-first != 4 { return "invalid Unicode escape" }
+        if at == first { return "invalid Unicode list" }
+        if scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff) { return "invalid Unicode range" }
+        if scalar > 127 { high = true }
+        out.push("\\u{")
+        out.push(text[first..at])
+        out.push("}")
+        any = true
+        if !list { return "" }
+    }
+}
+
+// Keep the source verbatim for #source, inspection and Marshal. Only the
+// internal matcher sees the normalized escapes. Skip escaped backslashes.
+priv fn regexp_escapes(mut vm: Vm, text: str, mut enc: Charset, mut options: u64) -> str {
+    if !text.contains("\\") { return text.clone() }
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) != '\\' { i += 1; continue }
+        let slash = i
+        if i+1 == text.len() { return bad_regexp_escape(mut vm, text, "too short escape sequence") }
+        let code = text.byte(i+1)
+        i += 2
+        if code == 'u' {
+            let high = false
+            out.push(text[start..slash])
+            let error = regexp_unicode(text, mut i, mut out, mut high)
+            if !error.is_empty() { return bad_regexp_escape(mut vm, text, error) }
+            if high {
+                if options & 32 != 0 { return bad_regexp_escape(mut vm, text, "incompatible character encoding") }
+                options |= 16
+                enc = .Utf8
+            }
+            start = i
+        } else if code == 'x' {
+            let a = digit_value(byte_at(text, i))
+            if a >= 16 { return bad_regexp_escape(mut vm, text, "invalid hex escape") }
+            i += 1
+            if digit_value(byte_at(text, i)) < 16 {
+                if a >= 8 { options |= 16 }
+                i += 1
+            } else {
+                out.push(text[start..slash])
+                out.push("\\x0")
+                out.push_scalar(text.byte(i-1).to_u32())
+                start = i
+            }
+        } else if (code == 'p' || code == 'P') && byte_at(text, i) == '{' {
+            options |= 16
+        } else if code >= '2' && code <= '3' && digit_value(byte_at(text, i)) < 8 && digit_value(byte_at(text, i+1)) < 8 {
+            options |= 16
+        } else if code == 'N' {
+            out.push(text[start..slash])
+            out.push("N")
+            start = i
+        }
+    }
+    out.push(text[start..])
+    out
+}

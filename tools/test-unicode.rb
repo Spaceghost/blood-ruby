@@ -6,7 +6,7 @@ require "tmpdir"
 
 exe = File.expand_path(ARGV.fetch(0, "bin/blood-ruby"))
 encodings = ARGV.drop(1)
-encodings = %w[GB18030 UTF-16LE UTF-16BE UTF-32LE UTF-32BE] if encodings.empty?
+encodings = %w[GB18030 CESU-8 UTF-16LE UTF-16BE UTF-32LE UTF-32BE] if encodings.empty?
 Dir.mktmpdir("blood-ruby-unicode") do |tmp|
   input = File.join(tmp, "utf8")
   output = File.join(tmp, "encoded")

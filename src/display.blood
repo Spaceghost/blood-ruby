@@ -91,6 +91,8 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
         .Object(i) => {
             if vm.heap.cells[i].klass == vm.encoding_class {
                 let name = vm.heap.cells[i].text
+                if inspect && vm.heap.cells[i].encoding == .Binary { return "#<Encoding:BINARY (ASCII-8BIT)>" }
+                if inspect && dummy_encoding(vm.heap.cells[i].encoding) { return "#<Encoding:$name (dummy)>" }
                 if inspect { return "#<Encoding:$name>" }
                 return name.clone()
             }

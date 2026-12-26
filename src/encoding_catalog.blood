@@ -1,0 +1,88 @@
+namespace blood_ruby
+
+// Encoding names and aliases are ASCII and immutable in Ruby. The
+// containers holding them must be fresh on every call.
+priv fn encoding_label(mut h: Heap, move name: str) -> Value {
+    .String(alloc(mut h, Cell { text: name, encoding: .Ascii, frozen: true }))
+}
+
+priv fn encoding_aliases(vm: Vm, enc: Charset) -> Vec<str> {
+    let names: Vec<str> = match enc {
+        .Ascii => ["ASCII", "ANSI_X3.4-1968", "646"],
+        .Binary => ["BINARY"],
+        .Utf8 => ["CP65001", "locale"],
+        .Utf7 => ["CP65000"],
+        .Iso2022Jp => ["ISO2022-JP"],
+        .Utf16Be => ["UCS-2BE"],
+        .Utf32Be => ["UCS-4BE"],
+        .Utf32Le => ["UCS-4LE"],
+        .EucJp => ["eucJP"],
+        .Latin1 => ["ISO8859-1"],
+        .Windows1252 => ["CP1252"],
+        .Windows31J => ["CP932", "csWindows31J", "SJIS", "PCK"],
+        _ => [],
+    }
+    if vm.external == enc { names.push("external") }
+    if vm.internal == .Some(enc) { names.push("internal") }
+    if vm.external == enc { names.push("filesystem") }
+    names
+}
+
+priv fn encoding_catalog(mut vm: Vm, name: str, only: Option<Charset>) -> Value {
+    let aliases = name == "aliases"
+    let names: Vec<Value> = []
+    let table = if aliases { alloc(mut vm.heap, Cell {}) } else { NO_SLOT }
+    for enc in supported_encodings() {
+        if only is .Some(one) && enc != one { continue }
+        let .Some(.Object(id)) = vm.constants.lookup(encoding_key(enc)) else { continue }
+        let canonical = vm.heap.cells[id].extra
+        if !aliases { names.push(canonical) }
+        let other = encoding_aliases(vm, enc)
+        for spelling in other {
+            let key = encoding_label(mut vm.heap, spelling.clone())
+            if aliases { dict_put(mut vm.heap, table, key, canonical) }
+            else { names.push(key) }
+        }
+    }
+    if aliases { return .Hash(table) }
+    if name == "name_list" && vm.internal.is_none() {
+        names.push(encoding_label(mut vm.heap, "internal"))
+    }
+    array_value(mut vm.heap, names)
+}
+
+priv fn object_charset(vm: Vm, value: Value) -> Option<Charset> {
+    if value is .String(i) { return .Some(vm.heap.cells[i].encoding) }
+    if value is .Object(i) && (vm.heap.cells[i].klass == vm.encoding_class || vm.heap.cells[i].regexp) {
+        return .Some(vm.heap.cells[i].encoding)
+    }
+    if value is .Symbol(k) {
+        if vm.symbol_names.lookup(k) is .Some(.String(i)) { return .Some(vm.heap.cells[i].encoding) }
+        return .Some(if vm.code.names[k].is_ascii() { .Ascii } else { .Utf8 })
+    }
+    .None
+}
+
+// The empty string and seven-bit cases are ordered. The right-hand
+// encoding is preferred for an ASCII-only string paired with a non-string.
+// No Ruby callbacks or transcoding are involved in negotiation.
+priv fn compatible_charset(vm: Vm, a: Value, b: Value) -> Option<Charset> {
+    let .Some(x) = object_charset(vm, a) else { return .None }
+    let .Some(y) = object_charset(vm, b) else { return .None }
+    if x == y { return .Some(x) }
+    if b is .String(j) {
+        if vm.heap.cells[j].text.is_empty() { return .Some(x) }
+        if a is .String(i) && vm.heap.cells[i].text.is_empty() {
+            if ascii_compatible(x) && ascii_compatible(y) && vm.heap.cells[j].text.is_ascii() { return .Some(x) }
+            return .Some(y)
+        }
+    }
+    if !ascii_compatible(x) || !ascii_compatible(y) { return .None }
+    if !(a is .String(_)) && x == .Ascii { return .Some(y) }
+    if !(b is .String(_)) && y == .Ascii { return .Some(x) }
+    if b is .String(j) && vm.heap.cells[j].text.is_ascii() {
+        return .Some(if a is .String(_) { x } else { y })
+    }
+    if a is .String(i) && vm.heap.cells[i].text.is_ascii() { return .Some(y) }
+    .None
+}

@@ -142,6 +142,23 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             },
             .Float => vm.regs[x] = .Float(std.f64.from_bits(y)),
             .Text | .Octets => vm.regs[x] = load_literal(mut vm, ins),
+            .CachedRegexp => {
+                // y points past the matching Regexp instruction. The function
+                // and continuation together identify one literal expression.
+                if vm.regexp_literals.lookup((f.fun << 32) | y) is .Some(saved) {
+                    vm.regs[x] = saved
+                    pc = y
+                }
+            },
+            .Regexp => {
+                let source = cell_id(vm.regs[x])
+                let value = regexp_build(mut vm, source, y)
+                if value is .Object(id) {
+                    vm.heap.cells[id].frozen = true
+                    if z != 0 { vm.regexp_literals.insert((f.fun << 32) | pc, value) }
+                }
+                vm.regs[x] = value
+            },
             .Symbol => vm.regs[x] = .Symbol(y),
             .Receiver => vm.regs[x] = f.receiver,
             .Move => vm.regs[x] = vm.regs[base + y],

@@ -42,7 +42,7 @@ priv fn implicit_conversion(mut vm: Vm, obj: Value, name: str, target: str) -> V
         return value
     }
     let source = class_name(vm, obj)
-    problem(mut vm, "TypeError", "can't convert $source to $target ($source#$name gives ${class_name(vm,value)})")
+    problem(mut vm, "TypeError", "can't convert $source into $target ($source#$name gives ${class_name(vm,value)})")
 }
 
 priv fn implicit_string(mut vm: Vm, obj: Value) -> Value needs { RubyRuntime } {

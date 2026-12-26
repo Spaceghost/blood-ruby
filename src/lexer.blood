@@ -164,7 +164,7 @@ priv fn quoted(mut l: Scanner, s: str, mode: u8, space: bool, depth: u64) fails 
                 if pattern {
                     let start = l.pos
                     while letter(byte_at(s, l.pos)) {
-                        if !(s.byte(l.pos) is 'i' | 'm' | 'x' | 'o' | 'u' | 'n') { fail lex_error(l, "unsupported regexp flag") }
+                        if !(s.byte(l.pos) is 'i' | 'm' | 'x' | 'o' | 'u' | 'n' | 'e' | 's') { fail lex_error(l, "unsupported regexp flag") }
                         l.pos += 1
                     }
                     l.tokens.push(Token { kind: .Flags, s: s[start..l.pos].clone(), line, col, space: false })

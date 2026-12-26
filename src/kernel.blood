@@ -89,7 +89,12 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if obj == .Class(7) && name == "all_symbols" { return true }
     if obj == .Class(vm.file_class) && name == "for_fd" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
-    if is_regexp(vm, obj) && (name is "source" | "options" | "casefold?" | "match" | "match?" | "names" | "named_captures") { return true }
+    if obj is .Class(k) && (name is "compile" | "escape" | "quote" | "last_match" | "union") &&
+       inherits(vm, k, vm.regexp_class) { return true }
+    if obj == .Class(vm.encoding_class) && (name is "aliases" | "compatible?" | "name_list" | "list" |
+       "locale_charmap" | "default_external" | "default_external=" | "default_internal" | "default_internal=" | "find") { return true }
+    if obj is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class && (name is "name" | "names" | "ascii_compatible?" | "dummy?") { return true }
+    if is_regexp(vm, obj) && (name is "encoding" | "fixed_encoding?" | "source" | "options" | "casefold?" | "match" | "match?" | "names" | "named_captures") { return true }
     if obj is .Hash(_) && (name is "default" | "default=" | "default_proc" | "default_proc=" | "compact" | "compact!" | "slice" | "except" | "fetch_values" | "values_at") { return true }
     if (name is "rand" | "srand") && obj == (vm.constants.lookup("Kernel") ?? Value.Nil) { return true }
     if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }

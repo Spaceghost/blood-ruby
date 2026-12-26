@@ -265,12 +265,10 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     }
     if t == .Regexp {
         p.pos += 1
-        let a = add_node(mut p, Node { k: .Const, text: "Regexp", line })
         let value = string_literal(mut p)?
         if kind(p) != .Flags { fail unexpected(p, "regexp terminator") }
         let text = token_text(mut p)
-        let flags = add_node(mut p, Node { k: .String, text, line })
-        return add_node(mut p, Node { k: .Send, text: "new", a, line, list: [value, flags] })
+        return add_node(mut p, Node { k: .Regexp, text, a: value, line })
     }
     if t == .Ivar || t == .Global { return variable(mut p)? }
     if accept(mut p, "(") {

@@ -1,0 +1,147 @@
+namespace blood_ruby
+
+@derive(Copy, Eq)
+priv enum JisMode { Roman, Double, Kana }
+
+priv fn iso2022_encoding(enc: Charset) -> bool { enc is .Iso2022Jp | .Cp50221 }
+
+priv fn conversion_table(mut tables: Vec<JapaneseTable>, enc: Charset) -> u64 {
+    if enc == .Iso2022Jp { return japanese_table(mut tables, .EucJp) }
+    if enc != .Cp50221 { return japanese_table(mut tables, enc) }
+    for i in 0..tables.len() { if tables[i].enc == enc { return i } }
+    let windows = japanese_table(mut tables, .Windows31J)
+    if windows == NO_SLOT { return NO_SLOT }
+    // Use the EUC-JP layout. CP50221 chooses the first available JIS
+    // position for duplicates instead of CP932's preferred extension rows.
+    let forward = Vec.filled(94+94*94, 0u32)
+    let reverse = Vec.filled(65536, 0u32)
+    for i in 0..63+94*94 {
+        let scalar = tables[windows].forward[i]
+        let slot = if i < 63 { i } else { i+31 }
+        forward[slot] = scalar
+        if scalar != 0 && reverse[scalar.to_u64()] == 0 {
+            reverse[scalar.to_u64()] = (slot+1).to_u32()
+        }
+    }
+    tables.push(JapaneseTable { enc, forward, reverse })
+    tables.len()-1
+}
+
+priv fn jis_row(c: u8, windows: bool, extensions: bool) -> bool {
+    if !windows { return c >= 33 && c <= 126 }
+    if extensions && (c == 45 || (c >= 121 && c <= 124)) { return true }
+    (c >= 33 && c <= 40) || (c >= 48 && c <= 116)
+}
+
+// ISO-2022-JP is a Ruby dummy encoding. Its shift state matters only while
+// transcoding. The two-byte JIS X 0208 rows also occur in our EUC-JP table.
+priv fn decode_iso2022jp(mut vm: Vm, input: [u8], table: u64, invalid: bool, undef: bool, replacement: str) -> str {
+    let text = ""
+    let windows = vm.japanese[table].enc == .Cp50221
+    let name = if windows { "CP50221" } else { "ISO-2022-JP" }
+    let jis = JisMode.Roman
+    let extensions = false
+    let i: u64 = 0
+    while i < input.len() {
+        let c = input[i]
+        i += 1
+        if c == 27 {
+            if i < input.len() && (input[i] is '(' | '$') {
+                let prefix = input[i]
+                i += 1
+                if i < input.len() && ((prefix == '(' && (input[i] is 'B' | 'J')) ||
+                   (prefix == '$' && (input[i] is 'B' | '@'))) {
+                    // ESC $ @ predates the vendor extension rows.
+                    extensions = input[i] == 'B'
+                    jis = if prefix == '$' { .Double } else { .Roman }
+                    i += 1
+                    continue
+                }
+                if windows && prefix == '(' && i < input.len() && input[i] == 'I' {
+                    jis = .Kana
+                    i += 1
+                    continue
+                }
+            }
+        } else if windows && (c == 14 || c == 15) {
+            jis = if c == 14 { .Kana } else { .Roman }
+            continue
+        } else if windows && jis != .Double && c >= 161 && c <= 223 {
+            text.push_scalar(0xff61+c.to_u32()-161)
+            continue
+        } else if jis == .Kana {
+            if c >= 33 && c <= 95 { text.push_scalar(0xff61+c.to_u32()-33); continue }
+        } else if jis == .Roman {
+            if c < 128 && c != 14 && c != 15 { text.push_scalar(c.to_u32()); continue }
+        } else if jis_row(c, windows, extensions) && i < input.len() && input[i] >= 33 && input[i] <= 126 {
+            let slot = 94+(c.to_u64()-33)*94+input[i].to_u64()-33
+            i += 1
+            let scalar = vm.japanese[table].forward[slot]
+            if scalar != 0 { text.push_scalar(scalar); continue }
+            if !undef {
+                let _ = problem(mut vm, "Encoding::UndefinedConversionError", "undefined $name character")
+                return ""
+            }
+            text.push(replacement)
+            continue
+        }
+        // The first non-member of a broken escape or pair is reconsidered
+        // as the start of the next character, in the current shift state.
+        if !invalid {
+            let _ = problem(mut vm, "Encoding::InvalidByteSequenceError", "invalid byte sequence in $name")
+            return ""
+        }
+        text.push(replacement)
+    }
+    text
+}
+
+priv fn iso2022_shift(mut bytes: Vec<u8>, mut jis: JisMode, to_jis: JisMode) {
+    if to_jis == jis { return }
+    bytes.push(27)
+    bytes.push(if to_jis == .Double { '$' } else { '(' })
+    bytes.push(if to_jis == .Kana { 'I' } else { 'B' })
+    jis = to_jis
+}
+
+priv fn iso2022_char(table: JapaneseTable, mut bytes: Vec<u8>, mut jis: JisMode, c: u32) -> bool {
+    if c < 128 {
+        if c is 14 | 15 | 27 { return false }
+        iso2022_shift(mut bytes, mut jis, .Roman)
+        bytes.push(c.to_u8())
+        return true
+    }
+    if c > 65535 { return false }
+    let entry = table.reverse[c.to_u64()].to_u64()
+    if table.enc == .Cp50221 && entry >= 1 && entry <= 63 {
+        iso2022_shift(mut bytes, mut jis, .Kana)
+        bytes.push(32+entry.to_u8())
+        return true
+    }
+    if entry <= 94 || entry > 94+94*94 { return false }
+    iso2022_shift(mut bytes, mut jis, .Double)
+    let pair = entry-95
+    bytes.push(33+(pair/94).to_u8())
+    bytes.push(33+(pair%94).to_u8())
+    true
+}
+
+priv fn encode_iso2022jp(mut vm: Vm, mut bytes: Vec<u8>, text: str, table: u64, undef: bool, replacement: str) -> bool {
+    let jis = JisMode.Roman
+    let name = if vm.japanese[table].enc == .Cp50221 { "CP50221" } else { "ISO-2022-JP" }
+    for c in text.chars() {
+        if iso2022_char(vm.japanese[table], mut bytes, mut jis, c) { continue }
+        if !undef {
+            let _ = problem(mut vm, "Encoding::UndefinedConversionError", "cannot represent character in $name")
+            return false
+        }
+        for r in replacement.chars() {
+            if !iso2022_char(vm.japanese[table], mut bytes, mut jis, r) {
+                let _ = problem(mut vm, "Encoding::UndefinedConversionError", "cannot encode replacement string")
+                return false
+            }
+        }
+    }
+    iso2022_shift(mut bytes, mut jis, .Roman)
+    true
+}

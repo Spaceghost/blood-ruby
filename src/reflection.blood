@@ -31,7 +31,8 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              == eql? hash [] begin end offset bytebegin byteend byteoffset to_a captures deconstruct deconstruct_keys
              named_captures names size length match match_length regexp string pre_match post_match values_at
         """,
-        "Regexp" => " == eql? hash source casefold? options match match? names named_captures ",
+        "Encoding" => " to_s name names ascii_compatible? dummy? ",
+        "Regexp" => " == eql? hash source encoding fixed_encoding? casefold? options match match? names named_captures ",
         "Kernel" => """
              to_s class inspect nil? object_id dup clone respond_to? freeze frozen? instance_variable_get
              instance_variable_set instance_variable_defined? instance_variables tap then extend send
@@ -291,6 +292,9 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
         if a.owner != b.owner || a.kind != b.kind || a.closure != b.closure { return false }
         if a.id == b.id { return true }
         if a.kind == .Native && native_identity(vm, recv, vm.code.names[a.id]) == native_identity(vm, recv, vm.code.names[b.id]) { return true }
+        if a.kind == .Native && a.owner == vm.encoding_class {
+            return (vm.code.names[a.id] is "to_s" | "name") && (vm.code.names[b.id] is "to_s" | "name")
+        }
         if a.kind == .Native && a.owner == 14 {
             let x_name = vm.code.names[a.id]
             let y_name = vm.code.names[b.id]

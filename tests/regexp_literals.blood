@@ -1,0 +1,78 @@
+namespace blood_ruby
+
+test "regexp literal identity, interpolation and once-only evaluation survive GC" {
+    check_ruby(r##"
+        def rx
+          /alpha/
+        end
+        r = rx
+        GC.start
+        p [rx.equal?(r),r.equal?(/alpha/),r.frozen?]
+        def dynamic(word)
+          /#{word}/
+        end
+        p [dynamic("abc").equal?(dynamic("abc")),dynamic("abc").frozen?]
+        def once(word, calls)
+          /#{calls << word;word}/o
+        end
+        calls=[]
+        p once("one",calls).source
+        GC.start
+        p once("two",calls).source,calls
+        p /xyz/.source.encoding.name
+        "##, "[true, false, true]\n[false, true]\n\"one\"\n\"one\"\n[\"one\"]\n\"US-ASCII\"\n")?
+}
+
+test "regexp flags, encodings, Unicode escapes and constructor validation" {
+    check_ruby(r##"
+        [/foo/,/foo/u,/foo/n,/foo/e,/foo/s, /あ/, /\u0061/,/\u{3042}/, /\xc2\xa1/n,Regexp.new("a".b,16),Regexp.new("あ".encode("EUC-JP"))].each do |r|
+          p [r.encoding.name,r.fixed_encoding?,r.options,r.source.encoding.name]
+        end
+        p [/\u{3042}/.match?("あ"), /\u{41 42}/.match?("AB")]
+        p Regexp.compile("hi","im").options
+        begin
+          Regexp.new("hi","u")
+        rescue =>e
+          p [e.class,e.message]
+        end
+        p [/abc/ == /abc/n, /abc/.hash == /abc/n.hash, /abc/e == /abc/s, /abc/u == /abc/n]
+        "##, "[\"US-ASCII\", false, 0, \"US-ASCII\"]\n[\"UTF-8\", true, 16, \"UTF-8\"]\n[\"US-ASCII\", false, 32, \"US-ASCII\"]\n[\"EUC-JP\", true, 16, \"EUC-JP\"]\n[\"Windows-31J\", true, 16, \"Windows-31J\"]\n[\"UTF-8\", true, 16, \"UTF-8\"]\n[\"US-ASCII\", false, 0, \"US-ASCII\"]\n[\"UTF-8\", true, 16, \"UTF-8\"]\n[\"ASCII-8BIT\", true, 48, \"ASCII-8BIT\"]\n[\"ASCII-8BIT\", true, 16, \"ASCII-8BIT\"]\n[\"EUC-JP\", true, 16, \"EUC-JP\"]\n[true, true]\n5\n[ArgumentError, \"unknown regexp option: u\"]\n[true, true, false, false]\n")?
+}
+
+test "regexp construction coerces patterns and literal code bypasses Regexp.new" {
+    check_ruby(r##"
+        class Pattern
+          def to_str
+            "a.*b"
+          end
+        end
+        p Regexp.new(Pattern.new).match?("acb")
+        class Regexp
+          def self.new(s,*args)
+            raise "literal dispatched new"
+          end
+        end
+        p /abc/i.match?("ABC")
+        "##, "true\ntrue\n")?
+}
+
+test "Regexp subclasses inherit class methods and compile initializes a subclass" {
+    check_ruby(r##"
+        class CustomPattern < Regexp
+          attr_reader :args
+          def initialize(*args)
+            super
+            @args = args
+          end
+        end
+        r = CustomPattern.compile("snow","i")
+        p [r.class, r.args, r.match?("Snow"), r.source, r.encoding.name]
+        p [CustomPattern.respond_to?(:compile), CustomPattern.escape("a+b"), CustomPattern.union("cat","dog").class]
+        p CustomPattern.last_match[0] if r =~ "Snow"
+        begin
+          p CustomPattern.allocate.options
+        rescue => e
+          p [e.class,e.message]
+        end
+        "##, "[CustomPattern, [\"snow\", \"i\"], true, \"snow\", \"US-ASCII\"]\n[true, \"a\\\\+b\", Regexp]\n\"Snow\"\n[TypeError, \"uninitialized Regexp\"]\n")?
+}
