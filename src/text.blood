@@ -210,6 +210,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             }
         }
     }
+    if name is "ljust" | "rjust" | "center" { return justify(mut vm, id, name, args) }
     if name == "insert" || name == "slice!" { return splice_string(mut vm, id, name, args) }
     if name == "unpack" || name == "unpack1" { return unpack_string(mut vm, id, args, name == "unpack1") }
     if is_regexp(vm, first) && (name == "split" || name == "scan" || name == "sub" || name == "sub!" ||
@@ -221,10 +222,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         return bytes_method(mut vm, id, name, args)
     }
     if name == "length" || name == "size" {
-        if vm.heap.cells[id].octets && (vm.heap.cells[id].encoding is .Utf8 | .Gb18030) {
-            return .Int(octet_indices(string_bytes(vm.heap.cells[id]), vm.heap.cells[id].encoding).len().to_i64() - 1)
-        }
-        return .Int(vm.heap.cells[id].text.char_count().to_i64())
+        return .Int(string_width(vm.heap.cells[id]).to_i64())
     }
     if name == "empty?" { return boolean(vm.heap.cells[id].text.is_empty()) }
     if name is "tr" | "tr!" | "tr_s" | "tr_s!" | "squeeze" | "squeeze!" | "delete" | "delete!" | "count" {

@@ -615,3 +615,20 @@ test "Proc duplication and anonymous forwarding preserve keyword calls" {
         p [c.frozen?, c[k], c["k".dup], c.compare_by_identity?, Hash.ruby2_keywords_hash?(c)]
         "##, "true\ntrue\n14\n[[1, 2], \"Ada\"]\n[false, 10, 4, true, true]\n")?
 }
+
+test "String justification counts multibyte characters and preserves raw octets" {
+    check_ruby(r##"
+        s = "💎"
+        p [s.ljust(4,"ab"),s.rjust(4,"ūø"),s.center(6,"xy")]
+        p [s.rjust(1).equal?(s), s.center(-1), "%Y".ljust(4)]
+        p "\xFF".b.center(5,"\xFE".b).bytes
+        p "\xFF".center(5,"中").bytes
+        p "x".center(4,"中".encode("GB18030")).bytes
+        p "07".rjust(4,"0")
+        begin
+          "xx".ljust(1,"")
+        rescue => e
+          p e.class
+        end
+        "##, "[\"💎aba\", \"ūøū💎\", \"xy💎xyx\"]\n[false, \"💎\", \"%Y  \"]\n[254, 254, 255, 254, 254]\n[228, 184, 173, 228, 184, 173, 255, 228, 184, 173, 228, 184, 173]\n[214, 208, 120, 214, 208, 214, 208]\n\"0007\"\nArgumentError\n")?
+}

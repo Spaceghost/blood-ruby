@@ -1,0 +1,73 @@
+namespace blood_ruby
+
+priv fn text_padding(pattern: str, size: u64, width: u64) -> str {
+    if width == 0 { return "" }
+    let suffix = char_pos(pattern, width % size)
+    let out = std.text.repeat(pattern, width / size)
+    out.push(pattern[..suffix])
+    out
+}
+
+priv fn string_width(cell: Cell) -> u64 {
+    if cell.octets && (cell.encoding is .Utf8 | .Gb18030) {
+        return octet_indices(string_bytes(cell), cell.encoding).len() - 1
+    }
+    cell.text.char_count()
+}
+
+priv fn justify(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() || args.len() > 2 { return wrong_count(mut vm, args.len(), 1) }
+    let number = implicit_int(mut vm, args[0])
+    if vm.signal.kind != .Normal { return .Nil }
+    let .Int(width) = number else { return too_large(mut vm) }
+    let enc = vm.heap.cells[id].encoding
+    let pad = Cell { text: " ", encoding: enc }
+    if args.len() == 2 {
+        let .String(i) = implicit_string(mut vm, args[1]) else { return .Nil }
+        pad = Cell { text: vm.heap.cells[i].text.clone(), octets: vm.heap.cells[i].octets, encoding: vm.heap.cells[i].encoding }
+        enc = vm.heap.cells[id].encoding
+        if pad.text.is_empty() { return problem(mut vm, "ArgumentError", "zero width padding") }
+        if enc != pad.encoding && !pad.text.is_ascii() {
+            if !vm.heap.cells[id].text.is_ascii() {
+                return problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings")
+            }
+            enc = pad.encoding
+        }
+    }
+    let cell = vm.heap.cells[id]
+    let len = string_width(cell)
+    if width <= len.to_i64() { return string_copy(mut vm.heap, id) }
+    let count = width.to_u64() - len
+    let left = if name == "rjust" { count } else if name == "center" { count / 2 } else { 0 }
+    let right = count - left
+    let size = string_width(pad)
+    if count > 268435456 || count / size > 268435456 / pad.text.len() { return too_large(mut vm) }
+    // Restart the padding pattern on the right. Never cut a multibyte
+    // character when an encoded string is represented as raw octets.
+    if pad.octets && (pad.encoding is .Utf8 | .Gb18030) {
+        let bytes = string_bytes(pad)
+        let offsets = octet_indices(bytes, pad.encoding)
+        let body = string_bytes(cell)
+        let out: Vec<u8> = []
+        for part in 0..2 {
+            let side = if part == 0 { left } else { right }
+            for _ in 0..side/size { for b in bytes { out.push(b) } }
+            for i in 0..offsets[side % size] { out.push(bytes[i]) }
+            if part == 0 {
+                for b in body { out.push(b) }
+            }
+        }
+        return encoded_value(mut vm.heap, out, enc)
+    }
+    let prefix = text_padding(pad.text, size, left)
+    let suffix = text_padding(pad.text, size, right)
+    if cell.octets || pad.octets {
+        let out: Vec<u8> = []
+        append_bytes(mut out, prefix, pad.octets)
+        append_bytes(mut out, cell.text, cell.octets)
+        append_bytes(mut out, suffix, pad.octets)
+        return encoded_value(mut vm.heap, out, enc)
+    }
+    let text = "$prefix${cell.text}$suffix"
+    .String(alloc(mut vm.heap, Cell { text, encoding: enc }))
+}
