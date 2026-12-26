@@ -8,7 +8,7 @@ Both builds execute the same register bytecode. No installed Ruby is needed to r
 
 ## Build
 
-Install [Blood 0.0.21](https://github.com/anomalyco/blood/releases/tag/v0.0.21)
+Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
 and make sure `blood` is on PATH. Run these commands from the project root.
 
 ```sh
@@ -91,7 +91,7 @@ a sieve, collection operations, method dispatch, strings and allocation.
 
 The reference builds use [CRuby 4.1.0](https://github.com/ruby/ruby/tree/v4_1_0)
 without YJIT or ZJIT, [mruby 4.1.1](https://github.com/mruby/mruby/tree/4.1.1)
-and [tenderlove's ZRuby at f728c1b](https://github.com/tenderlove/zruby/tree/f728c1bbe372e0f99dffe3aac6ebe43a14ad0d77)
+and [tenderlove's ZRuby from main at c3964b6](https://github.com/tenderlove/zruby/tree/c3964b6d3c1f2d22d7dd8dcc1d66915a681ba26d)
 in ReleaseFast mode. The harness does not substitute one runtime for another.
 
 `make runtimes` builds pinned CRuby, mruby and tenderlove's ZRuby in

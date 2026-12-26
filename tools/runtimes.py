@@ -7,11 +7,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get("BLOOD_RUBY_CACHE", Path.home() / ".cache/blood-ruby/runtimes"))
+ZRUBY_REVISION = Path(__file__).with_name("zruby-revision").read_text().strip()
 RUNTIMES = {
     "blood-ruby": ROOT / "bin/blood-ruby",
     "cruby": CACHE / "ruby/bin/ruby",
     "mruby": CACHE / "mruby-4.1.1/bin/mruby",
-    "zruby": CACHE / "zruby/zig-out/bin/zruby",
+    "zruby": CACHE / f"zruby-{ZRUBY_REVISION}/zig-out/bin/zruby",
 }
 
 

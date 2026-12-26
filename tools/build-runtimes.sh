@@ -3,6 +3,8 @@
 set -euo pipefail
 root=${BLOOD_RUBY_CACHE:-"$HOME/.cache/blood-ruby/runtimes"}
 jobs=${JOBS:-3}
+revision=$(<"$(dirname "$0")/zruby-revision")
+[[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid ZRuby revision' >&2; exit 1; }
 [[ $(uname -sm) == "Linux x86_64" ]] || { echo 'These pins target Linux x86-64' >&2; exit 1; }
 mkdir -p "$root"
 cd "$root"
@@ -67,12 +69,19 @@ if [[ ! -x zig-ci/zig ]]; then
     tar -xf zig-ci.tar.xz --strip-components=1 -C zig-ci
 fi
 [[ $(zig version) == '0.18.0-dev.1813+f034c7617' ]] || { echo 'Wrong Zig version' >&2; exit 1; }
-if [[ ! -d zruby ]]; then
-    git clone --depth 1 --branch 'v2026-12-23-1540+f728c1b' https://github.com/tenderlove/zruby.git zruby
+# Isolate each main revision, including its Zig cache and pinned submodules.
+work="zruby-$revision"
+if [[ ! -d "$work/.git" ]]; then
+    git init -q "$work"
+    git -C "$work" remote add origin https://github.com/tenderlove/zruby.git
 fi
-cd zruby
-[[ $(git rev-parse HEAD) == f728c1bbe372e0f99dffe3aac6ebe43a14ad0d77 ]] ||
-    { echo 'Unexpected ZRuby revision. Choose an empty BLOOD_RUBY_CACHE.' >&2; exit 1; }
+cd "$work"
+if ! git rev-parse --verify --quiet HEAD >/dev/null; then
+    git fetch --depth 1 origin "$revision"
+    git checkout -q --detach "$revision"
+fi
+[[ $(git rev-parse HEAD) == "$revision" ]] ||
+    { echo "Unexpected ZRuby revision in $PWD" >&2; exit 1; }
 if [[ ! -x zig-out/bin/zruby ]]; then
     git submodule update --init --depth 1 prism rbs test/cruby
     zig build --fetch

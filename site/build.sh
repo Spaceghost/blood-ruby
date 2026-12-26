@@ -17,7 +17,7 @@ src_metadata=$(mktemp -d)
 trap 'rm -r "$src_metadata"' EXIT
 sed 's|(site/public/blood-ruby.png)|(https://spacegho.st/blood-ruby/blood-ruby.png)|' README.md > "$src_metadata/README.md"
 sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
-         bench/*.rb bench/expected.json results/*.json results/README.md tools/*.sh tools/*.py tools/*.rb
+         bench/*.rb bench/expected.json results/*.json results/README.md tools/*.sh tools/*.py tools/*.rb tools/zruby-revision tools/release gem/RELEASE.md
          gem/*.gemspec gem/README.md gem/examples/*.rb gem/lib/*.rb gem/lib/bloodshot/*.rb gem/test/*.rb gem/exe/*)
 tar "${opts[@]}" --transform='s,^,blood-ruby/,' -cf - "${sources[@]}" -C "$src_metadata" README.md | gzip -n > "$dir/files/blood-ruby-src.tar.gz"
 ./site/build-gem.sh

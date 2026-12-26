@@ -2,5 +2,5 @@ Package {
     name: "blood_ruby"
     version: "0.1.0"
     entry: "blood_ruby.main"
-    deps: [Dep { name: "regex", source: .Blood }]
+    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "tar", source: .Blood }, Dep { name: "yaml", source: .Blood }]
 }

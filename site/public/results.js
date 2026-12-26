@@ -1,9 +1,6 @@
 // Read the same raw observations used for the repository report.
 const labels = {
-  'blood-ruby': ['blood-ruby', '0.1.0'],
-  cruby: ['CRuby', '4.1.0'],
-  mruby: ['mruby', '4.1.1'],
-  zruby: ['ZRuby', 'f728c1b']
+  'blood-ruby': 'blood-ruby', cruby: 'CRuby', mruby: 'mruby', zruby: 'ZRuby'
 }
 const work = {
   startup: 'Start a fresh process, parse a script, print 42 and exit.',
@@ -49,14 +46,17 @@ async function charts() {
     })
     const max = tests ? maxTests : Math.max(...stats)
     $('runtimes').replaceChildren()
-    Object.values(labels).forEach(([name,version],i)=>{
+    Object.entries(labels).forEach(([id,name],i)=>{
+      const version = (tests ? checks : data).versions[id]
+      const revision = id==='zruby' && version.match(/\b([\da-f]{7,40})\)/i)
       const row = document.createElement('div')
       const label = document.createElement('span')
       const sub = document.createElement('small')
       const value = document.createElement('span')
       const bar = document.createElement('progress')
       label.textContent = name
-      sub.textContent = version
+      sub.textContent = revision ? revision[1].slice(0,7) : version.split(' ')[1]
+      sub.title = version
       label.append(sub)
       value.textContent = tests ? stats[i]+' / '+maxTests : stats[i].toFixed(memory ? 2 : 3)
       bar.max = max || 1
@@ -69,14 +69,14 @@ async function charts() {
       memory ? 'Median peak memory · MiB · lower is better' :
       (repeated?'Median per repetition':'Median per process')+' · ms · lower is better'
     $('desc').textContent = tests ? 'Top-level assert_equal cases with literal strings. Output and exit status must match CRuby.' :
-      repeated && workload==='startup' ? 'Start once and print 42 ten times. This row shares startup across all ten repetitions.' : work[workload]
+      repeated && workload==='startup' ? 'Start once and print 42 '+data.repeat+' times. This row shares startup across all repetitions.' : work[workload]
     $('program').textContent = tests ? 'View extractor ↗' : 'View '+workload+'.rb ↗'
     $('program').href = repo+'/blob/main/'+(tests?'tools/bootstrap_cases.rb':'bench/'+workload+'.rb')
     const note = tests ? 'These '+total+' bootstrap cases guided development. This selection covers ten files and excludes most library behavior. It cannot establish full Ruby compatibility.' :
       memory ? 'Median of '+data.rss_runs+' separate GNU time runs. Includes the VM, libraries, code and heap.' :
       'Median of '+data.runs+' fresh processes with '+(repeated?data.repeat+' repetitions in each, divided by '+data.repeat+'.':'one execution each.')+
       ' Includes launch, parsing, output and exit. No JIT.'
-    $('method').textContent = note+(tests?'':' Linux · Intel i7-9700K · '+data.utc.slice(0,10)+' UTC.')
+    $('method').textContent = note+(tests?'':' '+data.os+' · '+data.cpu_model+' · '+data.utc.slice(0,10)+' UTC.')
   }
   function choose(next) {
     metric = next
