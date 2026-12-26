@@ -79,6 +79,7 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     if n.k == .Def || n.k == .Block {
         for arg in n.list {
             if nodes[arg].c != 0 { declare_pattern(mut b, nodes, nodes[arg].c, true) }
+            if nodes[arg].a != 0 { gather(mut b, nodes, nodes[arg].a, 0)? }
         }
     }
     b.fun.unpack = (b.fun.positional + b.fun.post > 1) || (b.fun.rest != NO_SLOT && b.fun.positional + b.fun.post > 0) ||
@@ -201,7 +202,8 @@ priv fn gen_assign(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node,
         copy_reg(mut b, dst, dst + 1, n.line)
         return
     }
-    let member = target.k == .Send
+    let member = target.k is .Send | .SafeSend
+    let safe_skip = NO_SLOT
     if member && target.text == "[]" && n.text == "=" {
         for arg in target.list {
             if nodes[arg].k != .Splat { continue }
@@ -222,6 +224,7 @@ priv fn gen_assign(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node,
             fail syntax(target, "invalid assignment target")
         }
         generate(mut b, mut prog, nodes, target.a, dst)?
+        if target.k == .SafeSend { safe_skip = branch(mut b, .IfNil, dst, n.line) }
         for i in 0..target.list.len() {
             generate(mut b, mut prog, nodes, target.list[i], dst + i + 1)?
         }
@@ -261,6 +264,7 @@ priv fn gen_assign(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node,
     }
     if skip != NO_SLOT { patch(mut b, skip) }
     if member { copy_reg(mut b, dst, val, n.line) }
+    if safe_skip != NO_SLOT { patch(mut b, safe_skip) }
 }
 
 priv fn gen_if(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
@@ -329,8 +333,10 @@ priv fn gen_protected(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: No
             hits.push(branch(mut b, .If, dst + 1, arm.line))
         } else {
             for val in arm.list {
-                generate(mut b, mut prog, nodes, val, dst + 1)?
-                emit(mut b, .RescueMatch, dst + 1, dst + 1, dst, 0, arm.line)
+                let splat = nodes[val].k == .Splat
+                let source = if splat { nodes[val].a } else { val }
+                generate(mut b, mut prog, nodes, source, dst + 1)?
+                emit(mut b, .RescueMatch, dst + 1, dst + 1, dst, if splat { 1 } else { 0 }, arm.line)
                 hits.push(branch(mut b, .If, dst + 1, arm.line))
             }
         }
@@ -466,10 +472,7 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
         },
         .Binary => gen_binary(mut b, mut prog, nodes, n, dst)?,
         .Assign => gen_assign(mut b, mut prog, nodes, n, dst)?,
-        .Parallel => {
-            generate(mut b, mut prog, nodes, n.a, dst)?
-            gen_pattern(mut b, mut prog, nodes, id, dst, dst + 1)?
-        },
+        .Parallel => gen_parallel(mut b, mut prog, nodes, id, dst)?,
         .Send | .SafeSend | .Yield | .Super => gen_call(mut b, mut prog, nodes, n, dst)?,
         .If => gen_if(mut b, mut prog, nodes, n, dst)?,
         .Case => gen_case(mut b, mut prog, nodes, n, dst)?,
@@ -524,7 +527,45 @@ test "compile nested scopes with closure captures" {
     assert p.functions[0].is_block
     assert p.functions[0].code[0].op == .Up
 }
+// Evaluate the receivers and indices of ALL writers before the RHS, in
+// source order. Keep them alive while expressions on the right run, then
+// destructure, preserving the original assignment value and the writer order.
+priv fn prepare_writers(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, at: u64, mut slots: Map<u64, u64>) -> u64 fails { Syntax } {
+    let next = at
+    for sub in nodes[id].list {
+        let target = nodes[sub]
+        if target.k == .Parallel {
+            next = prepare_writers(mut b, mut prog, nodes, sub, next, mut slots)?
+        } else if target.k == .Send {
+            if target.a == 0 || target.b != 0 || (target.text != "[]" && !target.list.is_empty()) {
+                fail syntax(target, "invalid assignment target")
+            }
+            slots.insert(sub, next)
+            generate(mut b, mut prog, nodes, target.a, next)?
+            for arg in target.list {
+                next += 1
+                generate(mut b, mut prog, nodes, arg, next)?
+            }
+            next += 2
+        }
+    }
+    next
+}
+
+priv fn gen_parallel(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, dst: u64) fails { Syntax } {
+    let slots: Map<u64, u64> = Map.new()
+    let rhs = prepare_writers(mut b, mut prog, nodes, id, dst, mut slots)?
+    generate(mut b, mut prog, nodes, nodes[id].a, rhs)?
+    store_pattern(mut b, mut prog, nodes, id, rhs, rhs + 1, slots)?
+    copy_reg(mut b, dst, rhs, nodes[id].line)
+}
+
 priv fn gen_pattern(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, src: u64, scratch: u64) fails { Syntax } {
+    let slots: Map<u64, u64> = Map.new()
+    store_pattern(mut b, mut prog, nodes, id, src, scratch, slots)?
+}
+
+priv fn store_pattern(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, src: u64, scratch: u64, slots: Map<u64, u64>) fails { Syntax } {
     let pattern = nodes[id]
     reserve_slots(mut b, scratch + 1)
     for i in 0..pattern.list.len() {
@@ -539,7 +580,13 @@ priv fn gen_pattern(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64
             let back = if tail { pattern.list.len() - i } else { 0 }
             emit(mut b, .Destructure, scratch, src, pos, back, target.line)
             if target.k == .Parallel {
-                gen_pattern(mut b, mut prog, nodes, pattern.list[i], scratch, scratch + 1)?
+                store_pattern(mut b, mut prog, nodes, pattern.list[i], scratch, scratch + 1, slots)?
+            } else if slots.lookup(pattern.list[i]) is .Some(base) {
+                let writer = intern(mut prog, "${target.text}=")
+                let count = target.list.len() + 1
+                copy_reg(mut b, base + count, scratch, target.line)
+                let mode: u64 = if nodes[target.a].k == .Receiver { 0 } else { EXPLICIT_CALL }
+                emit(mut b, .Call, base, writer, count, mode, target.line)
             } else { write_var(mut b, mut prog, target, scratch)? }
         }
     }

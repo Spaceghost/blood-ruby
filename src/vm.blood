@@ -353,7 +353,20 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs } {
             .Rescue => vm.regs[x] = vm.exception,
             .RescueMatch => {
                 let pattern = vm.regs[base + y]
-                if !(pattern is .Class(_)) {
+                if ins.w != 0 && pattern is .Array(list) {
+                    let hit = false
+                    let err = vm.regs[base + z]
+                    for value in vm.heap.cells[list].items {
+                        if !(value is .Class(_)) {
+                            let _ = problem(mut vm, "TypeError", "class or module required for rescue clause")
+                            break
+                        }
+                        if case_equal(vm, value, err) { hit = true; break }
+                    }
+                    vm.regs[x] = boolean(hit)
+                } else if ins.w != 0 && pattern == .Nil {
+                    vm.regs[x] = .False
+                } else if !(pattern is .Class(_)) {
                     let _ = problem(mut vm, "TypeError", "class or module required for rescue clause")
                 } else { vm.regs[x] = boolean(case_equal(vm, pattern, vm.regs[base + z])) }
             },

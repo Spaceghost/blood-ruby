@@ -43,6 +43,12 @@ priv fn format_float(f: f64) -> str {
 }
 
 priv fn symbol_text(s: str) -> str {
+    match s {
+        "+" | "-" | "*" | "/" | "%" | "**" | "+@" | "-@" | "<<" | ">>" |
+        "&" | "|" | "^" | "!" | "~" | "==" | "===" | "!=" | "=~" | "!~" |
+        "<" | ">" | "<=" | ">=" | "<=>" | "[]" | "[]=" | "`" => { return s.clone() },
+        _ => (),
+    }
     if s.is_empty() || !letter(s.byte(0)) { return quoted_text(s) }
     for i in 1..s.len() {
         if !ident(s.byte(i)) && !(i + 1 == s.len() && (s.byte(i) is '?' | '!' | '=')) {
@@ -84,8 +90,10 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
             "#<${class_name(vm, v)}>"
         },
         .Range(i) => {
-            let lo = format_value(vm, vm.heap.cells[i].items[0], inspect, mut path)
-            let hi = format_value(vm, vm.heap.cells[i].items[1], inspect, mut path)
+            let a = vm.heap.cells[i].items[0]
+            let b = vm.heap.cells[i].items[1]
+            let lo = if a == .Nil && b != .Nil { "" } else { format_value(vm, a, inspect, mut path) }
+            let hi = if b == .Nil && a != .Nil { "" } else { format_value(vm, b, inspect, mut path) }
             if vm.heap.cells[i].flag { "$lo...$hi" } else { "$lo..$hi" }
         },
         .Array(i) | .Hash(i) => {

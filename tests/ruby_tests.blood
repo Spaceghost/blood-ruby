@@ -213,3 +213,58 @@ test "nested classes retain lexical constants ahead of superclass lookup" {
         puts f.shot, f.outside
     """, "studio\ntop\nparent\ntop\n")?
 }
+
+test "Rails expressions preserve modifier rescue, assignment precedence and setter symbols" {
+    check_ruby(r##"
+=begin prose
+words like ' and end here do not start a string
+=end
+a = 2 / 0 rescue 41
+p a, (false && v = 10), v
+p (true && x = 6 + 1), x
+p :private_notes=, :[]=, :-@
+p({ignore: %w(tasks generators)}[:ignore])
+p (false ? /first/ : /second/).match?("second")
+f = -> it { it * 2 }
+p f.call(4)
+"##, "41\nfalse\nnil\n7\n7\n:private_notes=\n:[]=\n:-@\n[\"tasks\", \"generators\"]\ntrue\n8\n")?
+}
+
+test "beginless and endless ranges support slicing membership and inspection" {
+    check_ruby(r##"
+        p [0,1,2,3][..-2], "déjà"[2..], (1..).cover?(9), (...3).cover?(3)
+        p (..2), (3..), [0,1,2][...2], [0,1,2][4..]
+        p ((2..).last rescue :open), ((..3).first rescue :open)
+    "##, "[0, 1, 2]\n\"jà\"\ntrue\nfalse\n..2\n3..\n[0, 1]\nnil\n:open\n:open\n")?
+}
+
+test "parallel writers save receivers and subscripts before evaluating a right hand side" {
+    check_ruby(r##"
+        class Ticket
+          attr_accessor :subject
+        end
+        $order = []
+        def step(n, value)
+          $order << n
+          value
+        end
+        a = [1, 2]
+        t = Ticket.new
+        step(1, t).subject, a[step(2, 0)] = step(3, a.last), step(4, "changed")
+        p $order, a, t.subject
+        t = nil
+        t&.subject = step(5, nil)
+        p $order
+        def index_with(default = (omitted = true))
+          p default, omitted
+        end
+        index_with(4)
+        index_with
+        begin
+          raise "boom"
+        rescue *[NameError, RuntimeError] => e
+          puts e.message
+        end
+        puts "\u{52 61 69 6c 73 1F4A7}"
+    "##, "[1, 2, 3, 4]\n[\"changed\", 2]\n2\n[1, 2, 3, 4]\n4\nnil\ntrue\ntrue\nboom\nRails💧\n")?
+}

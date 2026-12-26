@@ -26,6 +26,7 @@ priv struct Parser {
     pos: u64 = 0
     nodes: Vec<Node> = []
     depth: u64 = 0
+    block_default: u64 = 0
 }
 
 priv fn add_node(mut p: Parser, move n: Node) -> u64 {
@@ -141,7 +142,18 @@ priv fn statement(mut p: Parser) -> u64 fails { Syntax } {
         p.nodes[id].a = rhs
         return modifier(mut p, id)?
     }
+    let start = p.pos
+    let size = p.nodes.len()
     let id = expression(mut p, 0, true)?
+    if at(p, ",") && (p.nodes[id].k is .Send | .Const) {
+        p.pos = start
+        p.nodes.truncate(size)
+        let targets = pattern_list(mut p, "=", 0)?
+        expect(mut p, "=")?
+        let values = comma_values(mut p)?
+        p.nodes[targets].a = values
+        return modifier(mut p, targets)?
+    }
     if p.nodes[id].k == .Assign && accept(mut p, ",") {
         let line = p.nodes[id].line
         let values: Vec<u64> = [p.nodes[id].b]
@@ -186,7 +198,16 @@ priv fn pattern_list(mut p: Parser, close: str, depth: u64) -> u64 fails { Synta
             expect(mut p, ")")?
             list.push(sub)
         } else {
-            list.push(variable(mut p)?)
+            if (kind(p) is .Word | .Global | .Ivar) && (at_offset(p, 1, ",") || at_offset(p, 1, close)) {
+                list.push(variable(mut p)?)
+            } else {
+                let object = primary(mut p, false)?
+                let dest = postfix(mut p, object, false)?
+                if !(p.nodes[dest].k is .Name | .Ivar | .Global | .Const | .Send) {
+                    fail unexpected(p, "assignment target")
+                }
+                list.push(dest)
+            }
         }
         if !accept(mut p, ",") { break }
         newlines(mut p)
@@ -219,6 +240,7 @@ priv fn modifier(mut p: Parser, body: u64) -> u64 fails { Syntax } {
     let line = here(p)
     if at(p, "if") || at(p, "unless") || at(p, "while") || at(p, "until") {
         let text = token_text(mut p)
+        newlines(mut p)
         let cond = expression(mut p, 1, true)?
         let k: Form = if text == "while" || text == "until" { .While } else { .If }
         return add_node(mut p, Node { k, text, line, a: cond, b: body })
@@ -257,7 +279,7 @@ priv fn command_arg(p: Parser) -> bool {
             !at(p, "or") && !at(p, "in")
     }
     if kind(p) is .Text | .Head | .Regexp | .Integer | .Real | .Ivar | .Global { return true }
-    if at(p, "[") || at(p, "(") || at(p, "!") || at(p, "~") || at(p, "->") { return true }
+    if at(p, "[") || at(p, "(") || at(p, "!") || at(p, "~") || at(p, "->") || at(p, "::") { return true }
     if at(p, "-") || at(p, "+") || at(p, ":") || at(p, "*") || at(p, "&") {
         return !p.tokens[p.pos + 1].space && p.tokens[p.pos + 1].kind != .Newline
     }
@@ -271,6 +293,7 @@ priv fn label(p: Parser) -> bool {
 priv fn argument(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     let line = here(p)
     if accept(mut p, "**") {
+        if kind(p) == .Newline { newlines(mut p) }
         let a = if at(p, ")") || at(p, ",") { add_node(mut p, Node { k: .Name, line, text: "<keywords>" }) }
                 else { expression(mut p, 3, allow_do)? }
         return add_node(mut p, Node { k: .KwSplat, line, a })
@@ -278,6 +301,7 @@ priv fn argument(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     if at(p, "*") || at(p, "&") {
         let k: Form = if at(p, "*") { .Splat } else { .BlockArg }
         p.pos += 1
+        if kind(p) == .Newline { newlines(mut p) }
         let a = if at(p, ")") || at(p, ",") {
             let text = if k == .Splat { "<rest>" } else { "<block>" }
             add_node(mut p, Node { k: .Name, line, text })
@@ -295,7 +319,7 @@ priv fn argument(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
         if !accept(mut p, "=>") { return key }
     }
     newlines(mut p)
-    let value = if named && (at(p, ",") || at(p, ")") || at(p, "}")) {
+    let value = if named && (at(p, ",") || at(p, ")") || at(p, "}") || at(p, "]")) {
         let text = p.nodes[key].text.clone()
         add_node(mut p, Node { k: if is_const(text) { .Const } else { .Name }, line, text })
     } else { expression(mut p, 3, allow_do)? }
@@ -309,7 +333,7 @@ priv fn arguments(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
     let line = here(p)
     if delimited { newlines(mut p) }
     while !delimited || !at(p, close) {
-        if close == ")" && accept(mut p, "...") {
+        if close == ")" && at_offset(p, 1, ")") && accept(mut p, "...") {
             let rest = add_node(mut p, Node { k: .Name, line, text: "<rest>" })
             let blk = add_node(mut p, Node { k: .Name, line, text: "<block>" })
             list.push(add_node(mut p, Node { k: .Splat, line, a: rest }))
@@ -351,7 +375,7 @@ priv fn method_name(mut p: Parser) -> str fails { Syntax } {
         expect(mut p, "]")?
         return "[]"
     }
-    if kind(p) == .Word || precedence(p) >= 9 || at(p, "!") || at(p, "~") || at(p, "`") {
+    if kind(p) == .Word || precedence(p) >= 9 || at(p, "!") || at(p, "~") || at(p, "-@") || at(p, "+@") || at(p, "`") {
         return token_text(mut p)
     }
     fail unexpected(p, "method name")
@@ -373,7 +397,7 @@ priv fn postfix(mut p: Parser, start: u64, allow_do: bool) -> u64 fails { Syntax
             let sep = token_text(mut p)
             newlines(mut p)
             let text = if at(p, "(") { "call" } else { method_name(mut p)? }
-            if sep == "::" && is_const(text) {
+            if sep == "::" && is_const(text) && !at(p, "(") {
                 lhs = add_node(mut p, Node { k: .Const, line, text, a: lhs })
             } else {
                 let k: Form = if sep == "&." { .SafeSend } else { .Send }
@@ -402,7 +426,8 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
     let left = postfix(mut p, first, allow_do)?
     loop {
         let bp = precedence(p)
-        if bp == 0 || bp < min_bp { break }
+        if p.depth == p.block_default && at(p, "|") { break }
+        if bp == 0 || (bp < min_bp && !(bp == 4 && (p.nodes[left].k is .Name | .Ivar | .Global | .Const | .Send))) { break }
         let line = here(p)
         let text = token_text(mut p)
         newlines(mut p)
@@ -414,10 +439,21 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
             left = add_node(mut p, Node { k: .If, line, a: left, b: yes, c: no })
         } else {
             let next_bp = if bp == 4 || bp == 17 { bp } else { bp + 1 }
-            let right = if bp == 4 && at(p, "*") { comma_values(mut p)? } else { expression(mut p, next_bp, allow_do)? }
+            let right = if bp == 4 && at(p, "*") { comma_values(mut p)? }
+                        else if bp == 6 && (at(p, ")") || at(p, "]") || at(p, ",") || at(p, "}") ||
+                                             separator(p) || body_end(p) || kind(p) == .Eof) {
+                            add_node(mut p, Node { k: .Nil, line })
+                        } else { expression(mut p, next_bp, allow_do)? }
             let k: Form = if bp == 4 { .Assign } else if bp == 6 { .Range } else { .Binary }
             left = add_node(mut p, Node { k, line, text, a: left, b: right })
         }
+    }
+    if min_bp <= 4 && accept(mut p, "rescue") {
+        let line = here(p)
+        newlines(mut p)
+        let fallback = expression(mut p, 3, allow_do)?
+        let arm = add_node(mut p, Node { k: .Rescue, line, a: fallback })
+        left = add_node(mut p, Node { k: .Begin, line, a: left, list: [arm] })
     }
     if min_bp == 0 { left = modifier(mut p, left)? }
     p.depth -= 1

@@ -15,10 +15,10 @@ priv fn interval(h: Heap, key: Value, length: Value, len: u64) -> Option<(u64, u
     if key is .Range(id) {
         let a = h.cells[id].items[0]
         let b = h.cells[id].items[1]
-        if a is .Int(lo) && b is .Int(hi) {
-            let start = offset(len, lo)
+        if (a is .Int(_) | .Nil) && (b is .Int(_) | .Nil) {
+            let start = if a is .Int(lo) { offset(len, lo) } else { 0 }
             if start > len { return .None }
-            let stop = offset(len, hi)
+            let stop = if b is .Int(hi) { offset(len, hi) } else { len }
             if stop == NO_SLOT { stop = 0 }
             else if stop < len && !h.cells[id].flag { stop += 1 }
             return .Some((start, std.num.max(start, std.num.min(stop, len))))

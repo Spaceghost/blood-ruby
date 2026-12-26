@@ -115,11 +115,14 @@ priv fn range_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
     let hi = vm.heap.cells[id].items[1]
     let exclusive = vm.heap.cells[id].flag
     match name {
+        "first" if lo == .Nil => problem(mut vm, "RangeError", "cannot get the first element of beginless range"),
+        "last" if hi == .Nil => problem(mut vm, "RangeError", "cannot get the last element of endless range"),
         "begin" | "first" => lo,
         "end" | "last" => hi,
         "exclude_end?" => boolean(exclusive),
         "include?" | "cover?" | "member?" => boolean(in_range(vm.heap, id, arg_at(args, 0))),
         "size" => {
+            if lo == .Nil || (lo is .Int(_) && hi == .Nil) { return .Float(std.f64.INFINITY) }
             if lo is .Int(a) && hi is .Int(b) { return .Int(integer_iter(a, b, 1, exclusive).count.to_i64()) }
             .Nil
         },

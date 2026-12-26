@@ -18,7 +18,7 @@ priv fn interpolation(mut p: Parser) -> u64 fails { Syntax } {
 priv fn parse_if(mut p: Parser) -> u64 fails { Syntax } {
     let line = here(p)
     let text = token_text(mut p)
-    let cond = expression(mut p, 1, false)?
+    let cond = expression(mut p, 1, true)?
     header_end(mut p, "then")?
     let yes = statement_list(mut p)?
     let no: u64 = 0
@@ -84,7 +84,10 @@ priv fn protected_body(mut p: Parser) -> u64 fails { Syntax } {
         let at_line = here(p)
         if !separator(p) && !at(p, "=>") && !at(p, "then") {
             loop {
-                kinds.push(expression(mut p, 5, false)?)
+                if accept(mut p, "*") {
+                    let a = expression(mut p, 5, false)?
+                    kinds.push(add_node(mut p, Node { k: .Splat, line: at_line, a }))
+                } else { kinds.push(expression(mut p, 5, false)?) }
                 if !accept(mut p, ",") { break }
             }
         }
@@ -96,6 +99,14 @@ priv fn protected_body(mut p: Parser) -> u64 fails { Syntax } {
     let other: u64 = if accept(mut p, "else") { statement_list(mut p)? } else { 0 }
     let always: u64 = if accept(mut p, "ensure") { statement_list(mut p)? } else { 0 }
     add_node(mut p, Node { k: .Begin, line, list: arms, a: body, b: other, c: always })
+}
+
+priv fn param_default(mut p: Parser, close: str) -> u64 fails { Syntax } {
+    let old = p.block_default
+    if close == "|" { p.block_default = p.depth + 1 }
+    let id = expression(mut p, 3, false)?
+    p.block_default = old
+    id
 }
 
 priv fn params(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
@@ -124,10 +135,10 @@ priv fn params(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
         let default_id: u64 = 0
         if mode == 0 && accept(mut p, ":") {
             mode = 3
-            if !at(p, ",") && !at(p, close) && !separator(p) { default_id = expression(mut p, 3, false)? }
+            if !at(p, ",") && !at(p, close) && !separator(p) { default_id = param_default(mut p, close)? }
         } else if accept(mut p, "=") {
             if mode != 0 { fail unexpected(p, "a parameter without default") }
-            default_id = expression(mut p, 3, false)?
+            default_id = param_default(mut p, close)?
         }
         list.push(add_node(mut p, Node { k: .Param, text, line, a: default_id, b: mode }))
         if !accept(mut p, ",") { break }
@@ -274,17 +285,26 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
         let text = "::${token_text(mut p)}"
         return add_node(mut p, Node { k: .Const, text, line })
     }
+    if at(p, "..") || at(p, "...") {
+        let text = token_text(mut p)
+        let nil = add_node(mut p, Node { k: .Nil, line })
+        let b = expression(mut p, 7, allow_do)?
+        return add_node(mut p, Node { k: .Range, line, text, a: nil, b })
+    }
     if accept(mut p, ":") {
         if kind(p) == .Head {
             let value = interpolation(mut p)?
             return add_node(mut p, Node { k: .Send, text: "to_sym", line, a: value })
         }
-        let text = if kind(p) is .Text | .Global | .Ivar { token_text(mut p) } else { method_name(mut p)? }
+        let literal = kind(p) is .Text | .Global | .Ivar
+        let text = if literal { token_text(mut p) } else { method_name(mut p)? }
+        if !literal && !p.tokens[p.pos].space && accept(mut p, "=") { text.push("=") }
         return add_node(mut p, Node { k: .Symbol, line, text })
     }
     if accept(mut p, "->") {
         let args: Vec<u64> = []
         if accept(mut p, "(") { args = params(mut p, ")")? }
+        else if !at(p, "{") && !at(p, "do") { args = params(mut p, "")? }
         let block = parse_block(mut p)?
         p.nodes[block].list = args
         return add_node(mut p, Node { k: .Send, line, text: "lambda", b: block })
@@ -329,7 +349,7 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     if at(p, "return") || at(p, "break") || at(p, "next") {
         let k: Form = if at(p, "return") { .Return } else if at(p, "break") { .Break } else { .Next }
         p.pos += 1
-        let a: u64 = if command_arg(p) || at(p, "(") { comma_values(mut p)? } else { 0 }
+        let a: u64 = if command_arg(p) || at(p, "(") || at(p, "{") { comma_values(mut p)? } else { 0 }
         return add_node(mut p, Node { k, line, a })
     }
     let text = token_text(mut p)

@@ -46,8 +46,8 @@ priv fn compare_values(h: Heap, a: Value, b: Value, depth: u64) -> i64 {
 }
 
 priv fn in_range(h: Heap, range: u64, v: Value) -> bool {
-    let lo = compare_values(h, h.cells[range].items[0], v, 0)
-    let hi = compare_values(h, v, h.cells[range].items[1], 0)
+    let lo: i64 = if h.cells[range].items[0] == .Nil { -1 } else { compare_values(h, h.cells[range].items[0], v, 0) }
+    let hi: i64 = if h.cells[range].items[1] == .Nil { -1 } else { compare_values(h, v, h.cells[range].items[1], 0) }
     lo <= 0 && (hi < 0 || (hi == 0 && !h.cells[range].flag))
 }
 
