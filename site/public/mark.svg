@@ -1,1 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 72"><path fill="#ed2040" d="M32 0 61 37 56 57 40 71H22L6 57 2 37Z"/><path fill="#ff6271" d="m32 0-9 32L2 37Z"/><path fill="#950b21" d="m32 0 9 32 20 5Z"/><path fill="#ff4259" d="m23 32 18 0 6 15-15 15-15-15Z"/><path fill="#9b0926" d="M2 37 17 47 32 62 22 71 6 57Z"/><path fill="#5b0119" d="m61 37-14 10-15 15 8 9 16-14Z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <title>blood-ruby</title>
+  <path fill="#f52342" d="M48 1 80 39 90 56 82 78 64 94H32L14 78 6 56 16 39Z"/>
+  <path fill="#ff6873" d="M48 1 33 42 6 56 16 39Z"/>
+  <path fill="#ffb4b0" d="M16 39 48 1 26 35 6 56Z"/>
+  <path fill="#c40a2e" d="M48 1 80 39 90 56 63 42Z"/>
+  <path fill="#ff3f55" d="m48 1 15 41H33Z"/>
+  <path fill="#ff1740" d="m33 42 30 0-15 38Z"/>
+  <path fill="#ff747b" d="m33 42-27 14 18 4Z"/>
+  <path fill="#fff0e0" d="m33 42-9 18-3-11Z"/>
+  <path fill="#ac072c" d="m33 42-9 18 24 20Z"/>
+  <path fill="#830124" d="M63 42 72 60 48 80Z"/>
+  <path fill="#f2183c" d="M63 42 90 56 72 60Z"/>
+  <path fill="#ae062b" d="M6 56 24 60 32 94 14 78Z"/>
+  <path fill="#d0062f" d="M90 56 72 60 64 94 82 78Z"/>
+  <path fill="#ff415c" d="M72 60 48 80 64 94Z"/>
+  <path fill="#7d0526" d="m32 94 16-14 16 14Z"/>
+</svg>

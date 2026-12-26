@@ -164,7 +164,9 @@ function mount(gl) {
   gl.uniform4fv(gl.getUniformLocation(program, 'planes[0]'), planes)
   const loc = gl.getUniformLocation(program,'world')
   const lamp = gl.getUniformLocation(program,'light')
-  let angle = .09, tilt = .38, lean = -.32, spin = 0, then = 0, frame, drag, visible = true
+  let angle = Number(canvas.dataset.angle ?? .09), tilt = Number(canvas.dataset.tilt ?? .38)
+  const lean = Number(canvas.dataset.lean ?? -.32)
+  let spin = 0, then = 0, frame, drag, visible = true
   let playing = !motion.matches, active = false
   let timer
   const toggle = stage.querySelector('.motion')
@@ -199,7 +201,7 @@ function mount(gl) {
     if (playing && !drag) redraw()
   }
   const size = () => {
-    const n = Math.min(960, Math.round(canvas.clientWidth*Math.min(devicePixelRatio,1.5)))
+    const n = Math.min(Number(canvas.dataset.limit || 960), Math.round(canvas.clientWidth*Math.min(devicePixelRatio,1.5)))
     if (!n) return
     canvas.width = canvas.height = n
     gl.viewport(0,0,n,n)

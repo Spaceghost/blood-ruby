@@ -3,10 +3,10 @@
 The same Cloudflare Worker serves both
 [spacegho.st/blood-ruby](https://spacegho.st/blood-ruby) and
 [spacegho.st/blood.rb](https://spacegho.st/blood.rb).
-The canonical URL is `/blood-ruby`. The four existing route patterns are
-`spacegho.st/blood-ruby`, `spacegho.st/blood-ruby/*`,
-`spacegho.st/blood.rb` and `spacegho.st/blood.rb/*`.
-Keep these routes separate from the apex site.
+The canonical URL is `/blood-ruby`. The two route patterns are
+`spacegho.st/blood-ruby*` and `spacegho.st/blood.rb*`. The trailing wildcards
+also match links with query parameters. The Worker checks the path boundary
+and passes other names through to the existing origin.
 
 ## Local preview and checks
 
@@ -29,6 +29,11 @@ and run `npm test --prefix site`. The test runs real programs through WASI,
 checks errors and timeout handling, and exercises the charts and responsive
 layout. Set `POSTER=public/ruby.webp` to regenerate the static fallback from
 the WebGL shader. Font licenses are in `public/fonts`.
+
+With `CHROME` set, `npm run identity --prefix site` renders the social posters,
+multi-resolution favicon and home screen icons directly from the shader, SVG
+marks and typefaces. After release, `node site/test-links.mjs` verifies both
+paths with X and Open Graph user agents and checks each asset byte for byte.
 
 ## Release
 

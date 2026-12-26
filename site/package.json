@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "identity": "node identity.mjs",
     "build": "./build.sh",
     "test": "node test-browser.mjs",
     "deploy": "node deploy.mjs"

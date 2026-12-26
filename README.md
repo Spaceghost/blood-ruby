@@ -1,5 +1,7 @@
 # blood-ruby
 
+[![blood-ruby, a Ruby interpreter written in Blood](site/public/twitter.jpg)](https://spacegho.st/blood-ruby)
+
 An experimental Ruby interpreter written in [Blood](https://blood-lang.org/).
 [Try it in the browser](https://spacegho.st/blood-ruby#play) or use the native CLI.
 Both builds execute the same register bytecode. No installed Ruby is needed to run them.

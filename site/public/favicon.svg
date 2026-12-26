@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>blood-ruby</title>
+  <path fill="#ff2748" d="m16 0 11 13 4 6-3 8-6 5H10l-6-5-3-8 4-6Z"/>
+  <path fill="#ff8f91" d="M16 0 11 14 1 19 5 13Z"/>
+  <path fill="#be002a" d="m16 0 11 13 4 6-10-5Z"/>
+  <path fill="#fff1e1" d="m11 14-4 8-2-5Z"/>
+  <path fill="#aa0028" d="m11 14-4 8 9 5Zm10 0 5 7-10 6Z"/>
+  <path fill="#800122" d="m1 19 6 3 3 10-6-5Zm30 0-5 2-4 11 6-5Z"/>
+  <path fill="#ff6273" d="m16 27 10-6-4 11Z"/>
+</svg>
