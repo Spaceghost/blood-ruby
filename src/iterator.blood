@@ -87,6 +87,9 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         if block == .Nil { return recv }
         return each_source(mut vm, recv, args, block)
     }
+    if name == "each_with_index" && recv is .Object(i) && vm.heap.cells[i].klass == vm.enum_class && !args.is_empty() {
+        return wrong_count(mut vm, args.len(), 0)
+    }
     let windows = name is "each_slice" | "each_cons"
     let width = if windows { window_size(mut vm, name, args) } else { 0 }
     if vm.signal.kind != .Normal { return .Nil }
@@ -141,8 +144,12 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         }
         return recv
     }
+    // Enumerator exposes the wrapped iterator's result. Enumerable
+    // returns the receiver even if #each itself returns a different object.
+    if name == "with_index" || (name == "each_with_index" && recv is .Object(i) && vm.heap.cells[i].klass == vm.enum_class) {
+        return result
+    }
     if name == "each_with_index" { return recv }
-    if name == "with_index" { return result }
     if streamed || name == "to_h" || name == "to_a" || name == "entries" { return out }
     vm.roots.push(out)
     enumerate(mut vm, out, name, args, block)
