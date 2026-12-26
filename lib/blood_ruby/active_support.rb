@@ -85,9 +85,6 @@ module BloodRuby
         require "active_support/core_ext/string/strip" if methods.include?(:strip_heredoc)
         require "active_support/core_ext/erb/util" if methods.include?(:xml_name_escape)
         require "active_support/core_ext/string/output_safety" if methods.include?(:json_escape)
-        ::ActiveSupport::Inflector.inflections(:en) { |rules| @english = rules }
-        # Rails 8.1 uses a dedicated English instance ahead of locale fallbacks.
-        @direct_english = ::ActiveSupport::Inflector::Inflections.instance_variable_defined?(:@__en_instance__)
         select_methods(::ActiveSupport::Inflector.singleton_class, FastMethods, Naming, methods)
         select_methods(String, FastStrings, Inflector::StringMethods, methods)
         select_methods(defined?(::ERB::Util) && ::ERB::Util.singleton_class, FastXML, Inflector::XMLMethods, methods)
@@ -113,15 +110,15 @@ module BloodRuby
         enabled?(:camelize)
       end
 
-      # Rails 7.2 and 8.0 search thread-local I18n fallbacks for every
-      # lookup. The public :en rule object wins whenever English is first.
-      # Read the live table on every call as clear can replace the hash.
+      # Ask Rails for the current rules. Locale fallback is thread-local,
+      # and a reload can replace even the English rules object.
       def default_acronyms?
-        @english.acronyms.empty? && (@direct_english || ::I18n.fallbacks[:en].first == :en)
+        ::ActiveSupport::Inflector.inflections.acronyms.empty?
       end
 
       def default_humans?
-        @english.humans.empty? && default_acronyms?
+        rules = ::ActiveSupport::Inflector.inflections
+        rules.humans.empty? && rules.acronyms.empty?
       end
 
       private

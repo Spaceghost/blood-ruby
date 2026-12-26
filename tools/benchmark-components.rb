@@ -92,11 +92,19 @@ jobs.to_a.shuffle(random: Random.new(Integer(ENV.fetch("ORDER_SEED", "7157")))).
   rows[key] = { inputs: inputs.size, inputs_sha256: before, outputs_sha256: expected,
                 operations: inputs.size * repeats, ns: ns, allocations: allocations }
 end
+packages = %w[blood-ruby-inflector blood-ruby-activesupport].filter_map { |name| Gem.loaded_specs[name] }
+paths = JSON.parse(ENV.fetch("COMPONENT_FILES", "{}"))
+installed = packages.to_h do |spec|
+  files = paths.fetch(spec.file_name, []).to_h do |name|
+    [name, Digest::SHA256.file(File.join(spec.full_gem_path, name)).hexdigest]
+  end
+  [spec.file_name, files]
+end
 data = {
   ruby: RUBY_DESCRIPTION, engine: RUBY_ENGINE, active_support: ActiveSupport::VERSION::STRING,
   mode: mode, warmup: warm, calls: calls, rounds: rounds,
   enabled: mode == "stock" ? [] : BloodRuby::ActiveSupport::METHODS.select { |m| BloodRuby::ActiveSupport.enabled?(m) },
-  gems: %w[blood-ruby-inflector blood-ruby-activesupport].filter_map { |name| Gem.loaded_specs[name]&.file_name },
+  gems: packages.map(&:file_name), installed: installed,
   jobs: rows
 }
 File.write(output, JSON.pretty_generate(data) + "\n")

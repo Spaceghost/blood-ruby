@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from statistics import median
 import subprocess
+import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,19 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
+def packaged_files(path):
+    # RubyGems may keep an old cache archive after a forced local install.
+    # Compare the files in the active installation with each package payload.
+    with tarfile.open(path) as gem, tarfile.open(fileobj=gem.extractfile("data.tar.gz"), mode="r:gz") as data:
+        results = {}
+        for entry in data:
+            check(entry.isfile() and not Path(entry.name).is_absolute() and ".." not in Path(entry.name).parts,
+                  "Invalid component path")
+            results[entry.name] = sha256(data.extractfile(entry).read()).hexdigest()
+        check(results, "Empty component package")
+        return results
+
+
 def run(args):
     check(args.pairs >= 2 and args.pairs % 2 == 0, "Use an even number of pairs")
     check(min(args.warmup, args.calls, args.rounds) > 0, "All counts must be positive")
@@ -40,6 +54,8 @@ def run(args):
                AS_VERSION=args.version)
     check(not any(env.get(k) for k in ("BLOOD_RUBY_INFLECTOR_LIB", "RUBYOPT", "RUBYLIB")),
           "Use installed gems in a clean environment")
+    files = {p.name: packaged_files(p) for p in (ROOT / "pkg/components").glob("blood-ruby-*.gem")}
+    env["COMPONENT_FILES"] = json.dumps({name: list(entries) for name, entries in files.items()})
     with tempfile.TemporaryDirectory() as directory:
         for index in range(args.pairs):
             env["ORDER_SEED"] = str(7157 + index)
@@ -50,6 +66,8 @@ def run(args):
                                 str(args.redmine.resolve()), mode, str(path)], env=env, check=True, cwd=ROOT)
                 sample = json.loads(path.read_text())
                 check(sample["mode"] == mode and sample["active_support"] == args.version, "Unexpected mode or Rails")
+                expected = {name: files[name] for name in sample["gems"]}
+                check(sample.pop("installed") == expected, "Installed component differs from the release package")
                 runs.append(sample)
     packages = next(x["gems"] for x in runs if x["mode"] != "stock")
     check(len(packages) == 2, "Expected both installed component gems")

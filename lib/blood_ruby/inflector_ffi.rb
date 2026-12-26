@@ -145,7 +145,28 @@ module BloodRuby
                    else n
                    end
         return if capacity > 0x7fff_ffff
-        buffer = output_buffer(capacity)
+        result = with_buffer(operation, s, n, capacity, a, b)
+        result.freeze if result && operation == :bru_strip_heredoc && word.frozen?
+        result
+      end
+
+      # Pick a buffer owner once at load time. TruffleRuby requires
+      # explicit release. Keep that lifetime local to its FFI calls.
+      if RUBY_ENGINE == "truffleruby"
+        def with_buffer(operation, s, n, capacity, a, b)
+          buffer = FFI::MemoryPointer.new(:uint8, capacity.zero? ? 1 : capacity, false)
+          convert(operation, s, n, capacity, a, b, buffer)
+        ensure
+          buffer.free if buffer
+        end
+      else
+        def with_buffer(operation, s, n, capacity, a, b)
+          buffer = FFI::Buffer.new_out(:uint8, capacity.zero? ? 1 : capacity)
+          convert(operation, s, n, capacity, a, b, buffer)
+        end
+      end
+
+      def convert(operation, s, n, capacity, a, b, buffer)
         size = case operation
                when :bru_underscore then Native.bru_underscore(s, n, buffer, capacity)
                when :bru_camelize then Native.bru_camelize(s, n, buffer, capacity, a)
@@ -158,29 +179,15 @@ module BloodRuby
                when :bru_squish then Native.bru_squish(s, n, buffer, capacity)
                when :bru_strip_heredoc then Native.bru_strip_heredoc(s, n, buffer, capacity)
                end
-        if operation == :bru_json_escape && size > capacity &&
-            size <= 0x7fff_ffff && size <= n * 6 && Native.bru_last_trap_code.zero?
-          capacity = size
-          previous = buffer
-          buffer = output_buffer(capacity)
-          previous.free if RUBY_ENGINE == "truffleruby"
-          size = Native.bru_json_escape(s, n, buffer, capacity)
+        return unless Native.bru_last_trap_code.zero? && size >= 0
+        if size > capacity
+          # JSON expansion can outgrow the initial buffer. The immutable
+          # snapshot makes the reported length exact on the second pass.
+          return unless operation == :bru_json_escape && capacity == n + 128 &&
+                        size <= 0x7fff_ffff && size <= n * 6
+          return with_buffer(operation, s, n, size, a, b)
         end
-        return unless Native.bru_last_trap_code.zero? && size.between?(0, capacity)
-        result = buffer.get_bytes(0, size).force_encoding(s.encoding)
-        result.freeze if operation == :bru_strip_heredoc && word.frozen?
-        result
-      ensure
-        buffer.free if RUBY_ENGINE == "truffleruby" && buffer
-      end
-
-      def output_buffer(capacity)
-        size = capacity.zero? ? 1 : capacity
-        if RUBY_ENGINE == "truffleruby"
-          FFI::MemoryPointer.new(:uint8, size, false)
-        else
-          FFI::Buffer.new_out(:uint8, size)
-        end
+        buffer.get_bytes(0, size).force_encoding(s.encoding)
       end
     end
 
