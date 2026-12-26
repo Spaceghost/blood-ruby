@@ -1,6 +1,5 @@
 // Render the site identity from the same optics, type and mark as the page.
 import { chromium } from 'playwright-core'
-import { fileURLToPath } from 'node:url'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 
 const root = new URL('public/',import.meta.url)
@@ -202,7 +201,9 @@ try {
   const page = await browser.newPage({viewport:{width:1280,height:1280},reducedMotion:'reduce'})
   page.on('pageerror',e=>console.error(e.message))
   await page.setContent('<figure class="specimen"><canvas id="crystal" style="width:1240px;height:1240px" data-limit="1240" data-angle="0.04" data-tilt="0.37" data-lean="-0.38"></canvas><button class="motion"></button></figure>')
-  await page.addScriptTag({path:fileURLToPath(asset('gem.js')),type:'module'})
+  const optics = await readFile(asset('optics.js'),'utf8')
+  const viewer = await readFile(asset('gem.js'),'utf8')
+  await page.addScriptTag({content:optics+'\n'+viewer.replace(/^import .*\n/,''),type:'module'})
   await page.waitForSelector('#crystal.ready')
   await setup(page)
   // Alternate digital studies stay separate from the public print cards.
