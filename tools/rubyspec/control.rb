@@ -4,6 +4,12 @@
 # Validate the event stream against these known outcomes before each run.
 describe "RubySpec runner control" do
   it("passes") { 2.should == 2 }
+  it "exposes the engine's signed integer boundaries" do
+    bits = RUBY_ENGINE == "blood-ruby" ? 63 : 62
+    fixnum_max.should == (1 << bits) - 1
+    fixnum_min.should == -(1 << bits)
+    (fixnum_max + 1).should == -fixnum_min
+  end
   it("fails") { 2.should == 3 }
   it("detects a negative expectation") { 2.should_not == 2 }
   it("uses predicate matchers") { "abc".should.start_with?("a") }

@@ -6,6 +6,19 @@ require "mspec"
 require "mspec/utils/script"
 require "json"
 
+# MSpec's numeric helper raises for engines absent from its built-in list.
+# Blood Ruby uses a full signed i64 before promoting to arbitrary precision.
+# Preserve the actual engine name, version guards and all example bodies.
+if RUBY_ENGINE == "blood-ruby"
+  def fixnum_max
+    (2**63) - 1
+  end
+
+  def fixnum_min
+    -(2**63)
+  end
+end
+
 class BloodRubySpecReport
   def initialize
     @rows = []

@@ -6,9 +6,9 @@
 require "json"
 require "tmpdir"
 
-CONTROL = %w[pass fail fail pass fail fail pass pass fail pass fail error fail skip pass pass
+CONTROL = %w[pass pass fail fail pass fail fail pass pass fail pass fail error fail skip pass pass
              pass fail skip error].freeze
-CONTROL_COUNTS = ([1] * 11 + [0, 0, 0, 1, 1, 2, 2, 0, 1]).freeze
+CONTROL_COUNTS = ([1, 3] + [1] * 10 + [0, 0, 0, 1, 1, 2, 2, 0, 1]).freeze
 PREFIX = "BLOOD_RUBYSPEC_RESULT "
 TIMEOUT = Integer(ENV.fetch("SPEC_TIMEOUT"))
 JOBS = Integer(ENV.fetch("SPEC_JOBS"))

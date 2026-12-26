@@ -8,6 +8,12 @@ Both engines load the same unmodified files. The reference is CRuby 3.4.13 on
 Linux because Blood Ruby currently targets Ruby 3.4. The separate [speed
 comparison](../../results/README.md) uses a newer CRuby.
 
+MSpec raises an error for unknown engines in its `fixnum_min` and
+`fixnum_max` helpers. The runner supplies Blood Ruby's signed 64-bit limits
+for these two helpers, with a control that checks the boundary on each engine.
+Version and engine guards still see the actual runtime. When comparing saved
+runs, rerun both binaries with the same harness revision.
+
 ## Start small
 
 Use Linux x86-64, rootless Podman, curl and Python 3.12 or later. A host
@@ -55,7 +61,7 @@ jq -r 'select(.[0]=="blood-ruby") | .[1] as $path | .[2].examples[]? |
   and skips. A pass requires MSpec's pass event, a positive expectation count,
   and successful teardown and mock verification.
 - Before either engine can contribute results, it must produce the expected
-  outcomes and expectation counts for all 20 [control examples](control.rb).
+  outcomes and expectation counts for all 21 [control examples](control.rb).
   The controls include deliberate failures, an exception after a passing
   example, a missing mock call and version guards. They never count as specs.
 - Each file runs in a fresh child process with a fresh working directory and
