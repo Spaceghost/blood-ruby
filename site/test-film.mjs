@@ -52,6 +52,13 @@ try{
     const cues=Array.from(v.textTracks[0].cues)
     return [cues[0].startTime,cues.at(-1).endTime,cues.every((c,i)=>!i||cues[i-1].endTime===c.startTime)]
   }),[0,40,true])
+  if(new URL(base).hostname==='spacegho.st'){
+    const src=new URL('files/blood-ruby-0.2.0.mp4',base.replace(/\/?$/,'/')).href
+    const range=await page.request.get(src,{headers:{Range:'bytes=51672-53671'}})
+    assert.equal(range.status(),206)
+    assert.equal(range.headers()['content-range'],'bytes 51672-53671/22705488')
+    assert.equal((await range.body()).length,2000)
+  }
   assert.deepEqual(errors,[])
   assert(videos.length)
   console.log('Verified six chapter seeks, 11 cues and 40 seconds of 1080p video',base,videos)

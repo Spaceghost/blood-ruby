@@ -40,7 +40,9 @@ for gem, expected in rails["gems"].items():
         check(digest(path.read_bytes()) == expected, str(path))
 movie_hash, movie = (root / "site/film.sha256").read_text().split()
 check(digest((files / movie).read_bytes()) == movie_hash, movie)
-check((files / movie).stat().st_size < 25 * 1024 * 1024, "movie size")
+size = (files / movie).stat().st_size
+check(size < 25 * 1024 * 1024, "movie size")
+check(f"'/files/{movie}':{size}" in (root / "site/worker.js").read_text(), "Worker movie size")
 for name in ["film/announcement.vtt", "film/poster.jpg", "live.html", "reel.js", "sections.js", "film.js"]:
     check((dist / name).read_bytes() == (root / "site/public" / name).read_bytes(), name)
 listed = set()
