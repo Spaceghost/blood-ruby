@@ -632,3 +632,121 @@ test "String justification counts multibyte characters and preserves raw octets"
         end
         "##, "[\"💎aba\", \"ūøū💎\", \"xy💎xyx\"]\n[false, \"💎\", \"%Y  \"]\n[254, 254, 255, 254, 254]\n[228, 184, 173, 228, 184, 173, 255, 228, 184, 173, 228, 184, 173]\n[214, 208, 120, 214, 208, 214, 208]\n\"0007\"\nArgumentError\n")?
 }
+
+test "singleton lexical constants precede enclosing class constants" {
+    check_ruby(r##"
+        module Example
+          C = :outer
+          class << self
+            O = C
+            C = :inner
+            def inner; [C, O, defined?(C),defined?(O)]; end
+          end
+          def self.outer; C; end
+        end
+        p [Example.outer,Example.inner,Example::C, Example.singleton_class::C]
+        "##, "[:outer, [:inner, :outer, \"constant\", \"constant\"], :outer, :inner]\n")?
+}
+
+test "constants in singleton methods and explicit singleton class receivers" {
+    check_ruby(r##"
+        class Parent
+          PARENT = :orig
+          class << self
+            EIGEN = :parent
+          end
+        end
+        class Child < Parent
+          CONST = :child
+          class << self
+            def here
+              [CONST,EIGEN,defined?(PARENT),defined?(EIGEN)]
+            end
+          end
+          def self.there; [PARENT,defined?(EIGEN)]; end
+        end
+        p [Child.here,Child.there,Child.singleton_class::EIGEN]
+        "##, "[[:child, :parent, nil, \"constant\"], [:orig, nil], :parent]\n")?
+}
+
+test "extended constructors reach Class#new on inherited receivers" {
+    check_ruby(r##"
+        module Build
+          def new(*args, &block)
+            $events << [self, defined?(super)]
+            super(*args, &block)
+          ensure
+            $events << :done
+          end
+        end
+        class Widget
+          extend Build
+          attr_reader :value
+          def initialize(arg); @value = yield(arg); end
+        end
+        class Memo < Widget; end
+        $events = []
+        p Widget.new(3) { |x| x + 1 }.value
+        p Memo.new(4) { |x| x + 2 }.value
+        p $events
+        "##, "4\n6\n[[Widget, \"super\"], :done, [Memo, \"super\"], :done]\n")?
+}
+
+test "Process methods are callable Method objects" {
+    check_ruby(r##"
+        c = Process.method(:clock_gettime)
+        p [c.owner == Process.singleton_class, c.name, c.receiver == Process, c.source_location, Process.respond_to?(:clock_gettime)]
+        p [c.call(Process::CLOCK_MONOTONIC).class, c.call(Process::CLOCK_REALTIME, :microsecond).class]
+        p Process.method(:pid)[] == Process.pid
+        "##, "[true, :clock_gettime, true, nil, true]\n[Float, Integer]\ntrue\n")?
+}
+
+test "Module.nesting includes the singleton only for singleton class bodies" {
+    check_ruby(r##"
+        module Box
+          class Inner
+            class << self
+              def scopes; Module.nesting; end
+            end
+            def self.outer; Module.nesting; end
+          end
+        end
+        p Box::Inner.scopes
+        p Box::Inner.outer
+        "##, "[#<Class:Box::Inner>, Box::Inner, Box]\n[Box::Inner, Box]\n")?
+}
+
+test "StringScanner captures, byte lengths and rewind" {
+    check_ruby(r##"
+        require "strscan"
+        s = StringScanner.new("🎲 foo=20px")
+        p [s.getch, s.pos, s.charpos, s.rest_size]
+        p [s.skip(/\s+/), s.check(/(?<word>\w+)=/), s.pos, s[:word], s.matched]
+        p [s.scan_until(/(\d+)/), s[1], s.matched_size, s.pre_match, s.post_match, s.pos]
+        p [s.unscan.pos, s.matched?, s.skip_until(/=/), s.scan_integer, s.peek_byte, s.scan_byte]
+        p [s.get_byte,s.eos?,s.rest,s.pos]
+        "##, "[\"🎲\", 4, 1, 9]\n[1, \"foo=\", 5, \"foo\", \"foo=\"]\n[\"foo=20\", \"20\", 2, \"🎲 foo=\", \"px\", 11]\n[5, false, 4, 20, 112, 112]\n[\"x\", true, \"\", 13]\n")?
+}
+
+test "StringScanner anchors and EUC-JP character positions" {
+    check_ruby(r##"
+        require "strscan"
+        [false, true].each do |fixed|
+          s = StringScanner.new("abc123", fixed_anchor: fixed)
+          s.pos = 3
+          p [s.check(/\A\d+/), s.scan(/(?<=c)\d+/),s.pos,s.matched?]
+        end
+        s = StringScanner.new("αβγ".encode("EUC-JP"))
+        p [s.getch.bytes, s.pos, s.charpos, s.getch.bytes, s.pos]
+        "##, "[\"123\", nil, 3, false]\n[nil, \"123\", 6, true]\n[[166, 193], 2, 1, [166, 194], 4]\n")?
+}
+
+test "grep, symbol order and binary split preserve values" {
+    check_ruby(r##"
+        p [1,2,"x",3,:y].grep(Integer) { |n| n*n }
+        p [:xyz,:abc,:ghi,:bcd].grep(/^[gb]/).sort
+        p [1,2,3,10,20].grep_v(2..10)
+        p ["N42","S15"].grep(/(\d+)/) { |m| [m,$1] }
+        p "vaся\0z".b.split("\0").map { |v| [v.bytes,v.encoding.name] }
+        "##, "[1, 4, 9]\n[:bcd, :ghi]\n[1, 20]\n[[\"N42\", \"42\"], [\"S15\", \"15\"]]\n[[[118, 97, 209, 129, 209, 143], \"ASCII-8BIT\"], [[122], \"ASCII-8BIT\"]]\n")?
+}

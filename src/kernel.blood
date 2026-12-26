@@ -62,6 +62,8 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     }
     if obj is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) { return true }
     if obj == .Class(vm.file_class) && name == "for_fd" { return true }
+    if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
+    if is_regexp(vm, obj) && (name is "source" | "options" | "casefold?" | "match" | "match?" | "names" | "named_captures") { return true }
     if obj is .Hash(_) && (name is "default" | "default=" | "default_proc" | "default_proc=" | "compact" | "compact!" | "slice" | "except" | "fetch_values" | "values_at") { return true }
     if (name is "rand" | "srand") && obj == (vm.constants.lookup("Kernel") ?? Value.Nil) { return true }
     if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }
@@ -100,6 +102,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "call" | "arity" | "lambda?" | "ruby2_keywords" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_r" => numeric(obj) || (obj is .String(_) | .Nil),
+        "to_int" => numeric(obj),
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
         "encoding" | "valid_encoding?" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "grapheme_clusters" | "each_grapheme_cluster" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),

@@ -27,7 +27,7 @@ priv fn splice_string(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value ne
     let dest = replacement_encoding(vm.heap.cells[id])
     let enc = dest.enc
     let bytes = string_bytes(vm.heap.cells[id])
-    let wide = (enc is .Utf8 | .Gb18030) && !dest.ascii
+    let wide = multibyte(enc) && !dest.ascii
     let indices: Vec<u64> = if wide { octet_indices(bytes, enc) } else { [] }
     let len = if wide { indices.len() - 1 } else { bytes.len() }
     let lo: u64 = 0
@@ -46,8 +46,8 @@ priv fn splice_string(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value ne
             if cut { return .Nil }
             return problem(mut vm, "IndexError", "index $num out of regexp")
         }
-        lo = vm.heap.cells[match_id].bins[2*group]
-        hi = vm.heap.cells[match_id].bins[2*group+1]
+        lo = capture_position(vm.heap, match_id, 2*group, false)
+        hi = capture_position(vm.heap, match_id, 2*group+1, false)
         if hi > len { return problem(mut vm, "ArgumentError", "invalid byte sequence") }
     } else if key is .String(j) {
         let needle = vm.heap.cells[j].text

@@ -43,6 +43,7 @@ priv struct Cell {
     frozen: bool = false
     marked: bool = false
     regexp: bool = false
+    matched: bool = false
     // A call-site **hash and a positional hash marked by ruby2_keywords
     // have different lifetimes. Only splatting promotes the latter.
     keywords: bool = false
@@ -163,6 +164,17 @@ priv fn equal_pair(h: Heap, a: Value, b: Value, depth: u64, mut path: Vec<(u64,u
     if b is .Int(i) && a is .Float(f) { return i.to_f64() == f }
     if a is .String(i) && b is .String(j) { return h.cells[i].octets == h.cells[j].octets && h.cells[i].text == h.cells[j].text &&
         (h.cells[i].encoding == h.cells[j].encoding || h.cells[i].text.is_ascii()) }
+    if a is .Object(i) && b is .Object(j) {
+        if h.cells[i].regexp && h.cells[j].regexp {
+            return h.cells[i].home == h.cells[j].home && h.cells[i].text == h.cells[j].text
+        }
+        if h.cells[i].matched && h.cells[j].matched {
+            if h.cells[i].bins.len() != h.cells[j].bins.len() { return false }
+            for k in 0..h.cells[i].bins.len() { if h.cells[i].bins[k] != h.cells[j].bins[k] { return false } }
+            return equal_pair(h, h.cells[i].items[0], h.cells[j].items[0], depth+1, mut path) &&
+                   equal_pair(h, h.cells[i].items[1], h.cells[j].items[1], depth+1, mut path)
+        }
+    }
     if (a is .Array(_) && b is .Array(_)) || (a is .Range(_) && b is .Range(_)) {
         let left = cell_id(a)
         let right = cell_id(b)
@@ -204,6 +216,12 @@ priv fn key_hash(h: Heap, key: Value) -> u64 {
         .Big(i) => std.hash.mix64(h.cells[i].large.to_u64_wrapping()),
         .Symbol(id) => std.hash.mix64(id),
         .Float(f) => std.hash.mix64(if f == 0.0 { 0 } else { f.to_bits() }),
+        .Object(i) if h.cells[i].regexp => std.hash.mix64(std.hash.fnv1a(h.cells[i].text) ^ h.cells[i].home),
+        .Object(i) if h.cells[i].matched => {
+            let hash = key_hash(h, h.cells[i].items[0]) ^ key_hash(h, h.cells[i].items[1])
+            for b in h.cells[i].bins { hash = std.hash.mix64(hash ^ b) }
+            hash
+        },
         .Object(i) | .Class(i) | .Proc(i) => std.hash.mix64(i),
         .True => 1, .False => 2, .Nil => 3,
         _ => 4,

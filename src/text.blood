@@ -78,12 +78,6 @@ priv fn ruby_float(s: str) -> f64 {
     std.num.parse_f64(text[..pos]) ?? 0.0
 }
 
-priv fn text_array(mut h: Heap, parts: Vec<str>) -> Value {
-    let items: Vec<Value> = []
-    for piece in parts { items.push(string_value(mut h, piece.clone())) }
-    array_value(mut h, items)
-}
-
 priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -> Value {
     let sep_arg = arg_at(args, 0)
     let sep = if sep_arg is .String(separator) { vm.heap.cells[separator].text.clone() } else { " " }
@@ -98,21 +92,22 @@ priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -
                 let _ = parts.pop() ?? ""
             }
         }
-        return text_array(mut vm.heap, parts)
+        for piece in parts { items.push(string_like(mut vm.heap, id, piece.clone())) }
+        return array_value(mut vm.heap, items)
     }
     if (name == "grapheme_clusters" || name == "each_grapheme_cluster") && vm.heap.cells[id].encoding == .Utf8 {
         if vm.heap.cells[id].octets { return problem(mut vm, "ArgumentError", "invalid byte sequence in UTF-8") }
         let i: u64 = 0
         while i < text.len() {
             let end = std.text.next_grapheme_bytes(text, i)
-            items.push(string_value(mut vm.heap, text[i..end].clone()))
+            items.push(string_like(mut vm.heap, id, text[i..end].clone()))
             i = end
         }
     } else if name == "lines" || name == "each_line" {
         let i: u64 = 0
         while i < text.len() {
             let end = if (try text.find_from("\n", i)) is .Ok(j) { j + 1 } else { text.len() }
-            items.push(string_value(mut vm.heap, text[i..end].clone()))
+            items.push(string_like(mut vm.heap, id, text[i..end].clone()))
             i = end
         }
     } else if name == "bytes" || name == "each_byte" {
@@ -121,11 +116,11 @@ priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -
         } else {
             for i in 0..text.len() { items.push(.Int(text.byte(i).to_i64())) }
         }
-    } else if vm.heap.cells[id].octets && (vm.heap.cells[id].encoding is .Utf8 | .Gb18030) {
+    } else if vm.heap.cells[id].octets && multibyte(vm.heap.cells[id].encoding) {
         let enc = vm.heap.cells[id].encoding
         let bytes = string_bytes(vm.heap.cells[id])
         let points = name == "codepoints" || name == "each_codepoint"
-        if points && (enc == .Utf8 || !gb_valid(bytes)) {
+        if points && !encoded_bytes_valid(bytes, enc) {
             return problem(mut vm, "ArgumentError", "invalid byte sequence in ${encoding_name(enc)}")
         }
         let indices = octet_indices(bytes, enc)
@@ -133,7 +128,8 @@ priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -
             let span = bytes[indices[i-1]..indices[i]]
             if points {
                 let value: i64 = 0
-                for byte in span { value = value*256 + byte.to_i64() }
+                if wide_encoding(enc) { value = wide_scalar(span, 0, enc).to_i64() }
+                else { for byte in span { value = value*256 + byte.to_i64() } }
                 items.push(.Int(value))
             } else { items.push(encoded_value(mut vm.heap, span, enc)) }
         }
@@ -175,7 +171,7 @@ priv fn ruby_strip(text: str, left: bool, right: bool) -> str {
 priv fn changed_text(mut vm: Vm, id: u64, name: str, move value: str) -> Value {
     if name.ends_with("!") || name == "clear" || name == "replace" || name == "prepend" {
         if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
-        if name.ends_with("!") && vm.heap.cells[id].text == value { return .Nil }
+        if name.ends_with("!") && name != "reverse!" && vm.heap.cells[id].text == value { return .Nil }
         vm.heap.cells[id].text = value
         return .String(id)
     }
@@ -229,6 +225,32 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     if name == "length" || name == "size" {
         return .Int(string_width(vm.heap.cells[id]).to_i64())
     }
+    if (name is "reverse" | "reverse!") && vm.heap.cells[id].octets && multibyte(vm.heap.cells[id].encoding) {
+        let enc = vm.heap.cells[id].encoding
+        let bytes = string_bytes(vm.heap.cells[id])
+        let indices = octet_indices(bytes, enc)
+        let reversed: Vec<u8> = Vec.with_capacity(bytes.len())
+        let i = indices.len() - 1
+        while i > 0 {
+            for byte in bytes[indices[i-1]..indices[i]] { reversed.push(byte) }
+            i -= 1
+        }
+        if name == "reverse" { return encoded_value(mut vm.heap, reversed, enc) }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+        replace_bytes(mut vm.heap.cells[id], reversed, enc)
+        return recv
+    }
+    if (name is "ord" | "chr") && vm.heap.cells[id].octets {
+        let enc = vm.heap.cells[id].encoding
+        let bytes = string_bytes(vm.heap.cells[id])
+        let n = if bytes.is_empty() { 0 } else { encoded_span(bytes, 0, enc) }
+        if name == "chr" { return encoded_value(mut vm.heap, bytes[..std.num.min(std.num.max(n, minimum_width(enc)), bytes.len())], enc) }
+        if n == 0 { return problem(mut vm, "ArgumentError", "invalid byte sequence in ${encoding_name(enc)}") }
+        if wide_encoding(enc) { return .Int(wide_scalar(bytes, 0, enc).to_i64()) }
+        let value: i64 = 0
+        for i in 0..n { value = value*256 + bytes[i].to_i64() }
+        return .Int(value)
+    }
     if name == "empty?" { return boolean(vm.heap.cells[id].text.is_empty()) }
     if name is "tr" | "tr!" | "tr_s" | "tr_s!" | "squeeze" | "squeeze!" | "delete" | "delete!" | "count" {
         return translated_text(mut vm, id, name, args)
@@ -268,7 +290,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             if s.is_empty() { return problem(mut vm, "ArgumentError", "empty string") }
             .Int(std.text.decode_char(s, 0).c.to_i64())
         },
-        "chr" => string_value(mut vm.heap, s[..char_pos(s, 1)].clone()),
+        "chr" => string_like(mut vm.heap, id, s[..char_pos(s, 1)].clone()),
         "slice" => index_read(mut vm, recv, first, arg_at(args, 1)),
         "upcase" | "upcase!" => changed_text(mut vm, id, name, s.upper()),
         "downcase" | "downcase!" => changed_text(mut vm, id, name, s.lower()),
@@ -296,40 +318,9 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             else if name.starts_with("chop") && stop > 0 { stop = std.text.char_start_before(s, stop) }
             changed_text(mut vm, id, name, s[..stop].clone())
         },
-        "sub" | "sub!" | "gsub" | "gsub!" => {
+        "scan" | "sub" | "sub!" | "gsub" | "gsub!" => {
             if !(first is .String(_)) { return problem(mut vm, "TypeError", "expected a String pattern") }
-            let encoding = replacement_encoding(vm.heap.cells[id])
-            let replace = arg_at(args, 1)
-            let out = ""
-            let at_byte: u64 = 0
-            let replaced = false
-            while at_byte <= s.len() {
-                let found = s.find_from(needle, at_byte) ?? NO_SLOT
-                if found == NO_SLOT { break }
-                replaced = true
-                out.push(s[at_byte..found])
-                if replace is .Hash(h) {
-                    let value = hash_read(mut vm, h, first)
-                    if vm.signal.kind != .Normal { return .Nil }
-                    if !append_substitution(mut vm, mut encoding, mut out, value) { return .Nil }
-                } else if block == .Nil || args.len() >= 2 {
-                    if !append_substitution(mut vm, mut encoding, mut out, replace) { return .Nil }
-                } else {
-                    let result = call_block(mut vm, block, [first])
-                    if vm.signal.kind != .Normal { return .Nil }
-                    if !append_substitution(mut vm, mut encoding, mut out, result) { return .Nil }
-                }
-                at_byte = found + needle.len()
-                if name.starts_with("sub") { break }
-                if needle.is_empty() {
-                    if at_byte == s.len() { break }
-                    let next = at_byte + std.text.decode_char(s, at_byte).len
-                    out.push(s[at_byte..next])
-                    at_byte = next
-                }
-            }
-            out.push(s[at_byte..])
-            finish_substitution(mut vm, id, name, encoding, replaced, out)
+            regexp_string(mut vm, id, name, args, block)
         },
         "split" | "lines" | "chars" | "bytes" | "codepoints" | "grapheme_clusters" | "each_grapheme_cluster" | "each_line" | "each_char" | "each_byte" | "each_codepoint" => {
             if name.starts_with("each_") && block == .Nil { return enumerator(mut vm, recv, name, args) }

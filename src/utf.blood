@@ -1,0 +1,64 @@
+namespace blood_ruby
+
+// Non-ASCII-compatible Unicode encodings always retain their octets, even
+// for an all-zero high byte. The byte order is part of the encoding.
+priv fn wide_encoding(enc: Charset) -> bool {
+    enc is .Utf16Be | .Utf16Le | .Utf32Be | .Utf32Le
+}
+
+priv fn minimum_width(enc: Charset) -> u64 {
+    match enc {
+        .Utf16Be | .Utf16Le => 2,
+        .Utf32Be | .Utf32Le => 4,
+        _ => 1,
+    }
+}
+
+priv fn wide_word(bytes: [u8], pos: u64, enc: Charset) -> u32 {
+    if enc == .Utf16Le { std.bytes.load_u16_le(bytes, pos).to_u32() }
+    else { std.bytes.load_u16_be(bytes, pos).to_u32() }
+}
+
+priv fn wide_scalar(bytes: [u8], pos: u64, enc: Charset) -> u32 {
+    if pos >= bytes.len() || bytes.len()-pos < minimum_width(enc) { return 0xffffffff }
+    if enc is .Utf32Be | .Utf32Le {
+        let c = if enc == .Utf32Le { std.bytes.load_u32_le(bytes, pos) } else { std.bytes.load_u32_be(bytes, pos) }
+        if c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff) { return 0xffffffff }
+        return c
+    }
+    let first = wide_word(bytes, pos, enc)
+    if first < 0xd800 || first >= 0xe000 { return first }
+    if first > 0xdbff || bytes.len()-pos < 4 { return 0xffffffff }
+    let last = wide_word(bytes, pos+2, enc)
+    if last < 0xdc00 || last > 0xdfff { return 0xffffffff }
+    0x10000 + ((first - 0xd800) << 10) + (last - 0xdc00)
+}
+
+priv fn wide_span(bytes: [u8], pos: u64, enc: Charset) -> u64 {
+    let c = wide_scalar(bytes, pos, enc)
+    if c == 0xffffffff { return 0 }
+    if c > 0xffff { 4 } else { minimum_width(enc) }
+}
+
+priv fn append_word(mut bytes: Vec<u8>, enc: Charset, word: u32) {
+    let hi = ((word >> 8) & 255).to_u8()
+    let lo = (word & 255).to_u8()
+    if enc is .Utf16Le | .Utf32Le { bytes.push(lo); bytes.push(hi) }
+    else { bytes.push(hi); bytes.push(lo) }
+}
+
+priv fn append_wide(mut bytes: Vec<u8>, enc: Charset, c: u32) {
+    if enc == .Utf32Le {
+        append_word(mut bytes, enc, c)
+        append_word(mut bytes, enc, c >> 16)
+    } else if enc == .Utf32Be {
+        append_word(mut bytes, enc, c >> 16)
+        append_word(mut bytes, enc, c)
+    } else if c <= 0xffff {
+        append_word(mut bytes, enc, c)
+    } else {
+        let pair = c - 0x10000
+        append_word(mut bytes, enc, 0xd800 + (pair >> 10))
+        append_word(mut bytes, enc, 0xdc00 + (pair & 1023))
+    }
+}

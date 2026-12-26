@@ -1,0 +1,135 @@
+namespace blood_ruby
+
+// The linear engine handles ordinary patterns. Blood's bounded PCRE
+// backend supplies backreferences, lookarounds and atomic groups when the
+// same expression is outside the linear engine's grammar.
+priv enum RegexEngine { Linear(regex.Matcher), Extended(regex.PcreMatcher) }
+
+priv struct Pattern {
+    engine: RegexEngine
+    names: Vec<str> = []
+    calls: Vec<Subcall> = []
+}
+
+priv fn compile_pattern(expr: str) -> RegexEngine fails { regex.Refused } {
+    if (try regex.Matcher.compile(expr, regex.CompileOptions {})) is .Ok(linear) {
+        return .Linear(linear)
+    }
+    .Extended(regex.compile_pcre(expr)?)
+}
+
+priv enum HitGroups { Linear(regex.Captures), Extended(Vec<Option<regex.Span>>) }
+
+priv struct RubyHit {
+    raw: HitGroups
+    calls: Vec<Subcall>
+}
+
+priv fn HitGroups.get(raw: HitGroups, slot: u64) -> Option<regex.Span> {
+    match raw {
+        .Linear(groups) => groups.get(slot),
+        .Extended(groups) => if slot < groups.len() { groups[slot] } else { .None },
+    }
+}
+
+priv fn capture_count(hit: RubyHit) -> u64 {
+    let count = match hit.raw {
+        .Linear(groups) => groups.len(),
+        .Extended(groups) => groups.len(),
+    }
+    count - hit.calls.len()
+}
+
+priv fn capture_slot(hit: RubyHit, index: u64) -> u64 {
+    let slot = index
+    for call in hit.calls { if slot >= call.slot { slot += 1 } }
+    slot
+}
+
+priv fn capture_group(hit: RubyHit, index: u64) -> Option<regex.Span> {
+    let slot = capture_slot(hit, index)
+    let span = hit.raw.get(slot)
+    for call in hit.calls {
+        if call.original == slot && hit.raw.get(call.slot) is .Some(last) { span = .Some(last) }
+    }
+    span
+}
+
+priv fn capture_at(p: Pattern, text: str, from: u64) -> Option<RubyHit> fails { regex.MatchLimitExceeded } {
+    match p.engine {
+        .Linear(m) => {
+            let .Some(raw) = m.captures_at(text, from) else { return .None }
+            .Some(RubyHit { raw: .Linear(raw), calls: p.calls.clone() })
+        },
+        .Extended(m) => {
+            let .Some(raw) = m.try_captures_at(text, from)? else { return .None }
+            // Blood strings can only be sliced at scalar boundaries, even
+            // if a byte-oriented expression produced a partial capture.
+            if raw.len() <= p.calls.len() { return .None }
+            for found in raw {
+                if found is .Some(s) && (s.lo > s.hi || s.hi > text.len() ||
+                   (s.lo < text.len() && text.byte(s.lo) & 192 == 128) ||
+                   (s.hi < text.len() && text.byte(s.hi) & 192 == 128)) { return .None }
+            }
+            .Some(RubyHit { raw: .Extended(raw), calls: p.calls.clone() })
+        },
+    }
+}
+
+// The matcher reads Unicode, but captures and replacements must come
+// from the exact source bytes. Keep one boundary map for a multibyte
+// subject. Byte strings and ordinary UTF-8 need no conversion or map.
+priv struct MatchInput {
+    text: str
+    unicode: str = ""
+    original: Vec<u64> = []
+}
+
+priv fn match_input(mut vm: Vm, source: Value, move text: str) -> MatchInput {
+    let .String(id) = source else { return MatchInput { text } }
+    let enc = vm.heap.cells[id].encoding
+    if !vm.heap.cells[id].octets || enc is .Binary | .Latin1 { return MatchInput { text } }
+    let input = string_bytes(vm.heap.cells[id])
+    if enc == .Utf8 || enc == .Ascii || !encoded_bytes_valid(input, enc) {
+        let _ = problem(mut vm, "ArgumentError", "invalid byte sequence in ${encoding_name(enc)}")
+        return MatchInput { text }
+    }
+    let table = if japanese_encoding(enc) { japanese_table(mut vm.japanese, enc) } else { NO_SLOT }
+    if (enc == .Gb18030 && !init_gb(mut vm.gb)) || (japanese_encoding(enc) && table == NO_SLOT) {
+        let _ = problem(mut vm, "EncodingError", "invalid character mapping")
+        return MatchInput { text }
+    }
+    let original: Vec<u64> = [0]
+    let unicode = ""
+    let at: u64 = 0
+    let offset: u64 = 0
+    while at < input.len() {
+        let width = encoded_span(input, at, enc)
+        let scalar = decode_scalar(vm, enc, table, input[at..at+width])
+        if scalar == 0xffffffff {
+            let _ = problem(mut vm, "Encoding::UndefinedConversionError", "undefined ${encoding_name(enc)} character")
+            return MatchInput { text }
+        }
+        for byte in input[at..at+width] { offset += if byte < 128 { 1 } else { 2 } }
+        unicode.push_scalar(scalar)
+        while original.len() < unicode.len() { original.push(NO_SLOT) }
+        original.push(offset)
+        at += width
+    }
+    MatchInput { text, unicode, original }
+}
+
+priv fn original_hit(move hit: RubyHit, input: MatchInput) -> Option<RubyHit> {
+    if input.original.is_empty() { return .Some(hit) }
+    let spans: Vec<Option<regex.Span>> = []
+    for i in 0..capture_count(hit) {
+        if capture_group(hit, i) is .Some(span) {
+            if span.hi >= input.original.len() || span.lo > span.hi { return .None }
+            let lo = input.original[span.lo]
+            let hi = input.original[span.hi]
+            if lo == NO_SLOT || hi == NO_SLOT { return .None }
+            spans.push(.Some(regex.Span { lo, hi }))
+        } else { spans.push(.None) }
+    }
+    .Some(RubyHit { raw: .Extended(spans), calls: [] })
+}

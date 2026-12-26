@@ -9,7 +9,7 @@ priv fn text_padding(pattern: str, size: u64, width: u64) -> str {
 }
 
 priv fn string_width(cell: Cell) -> u64 {
-    if cell.octets && (cell.encoding is .Utf8 | .Gb18030) {
+    if cell.octets && multibyte(cell.encoding) {
         return octet_indices(string_bytes(cell), cell.encoding).len() - 1
     }
     cell.text.char_count()
@@ -44,7 +44,7 @@ priv fn justify(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { 
     if count > 268435456 || count / size > 268435456 / pad.text.len() { return too_large(mut vm) }
     // Restart the padding pattern on the right. Never cut a multibyte
     // character when an encoded string is represented as raw octets.
-    if pad.octets && (pad.encoding is .Utf8 | .Gb18030) {
+    if pad.octets && multibyte(pad.encoding) {
         let bytes = string_bytes(pad)
         let offsets = octet_indices(bytes, pad.encoding)
         let body = string_bytes(cell)

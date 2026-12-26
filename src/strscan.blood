@@ -1,0 +1,240 @@
+namespace blood_ruby
+
+// StringScanner positions are byte offsets. A moving anchor treats the
+// unread suffix as a new subject. fixed_anchor instead preserves context
+// for ^, \A, lookbehind and word boundaries. Neither form changes $~.
+priv fn scanner_spans(p: Pattern, text: str, pos: u64, fixed: bool, head: bool) -> Vec<Option<regex.Span>> fails { regex.MatchLimitExceeded } {
+    if pos > text.len() || (pos < text.len() && text.byte(pos) & 192 == 128) { return [] }
+    let base = if fixed { 0 } else { pos }
+    let .Some(raw) = capture_at(p, text[base..], pos-base)? else { return [] }
+    let .Some(first) = capture_group(raw, 0) else { return [] }
+    if head && first.lo != pos-base { return [] }
+    let spans: Vec<Option<regex.Span>> = []
+    for i in 0..capture_count(raw) {
+        if capture_group(raw, i) is .Some(span) {
+            spans.push(.Some(regex.Span { lo: base + span.lo, hi: base + span.hi }))
+        } else { spans.push(.None) }
+    }
+    spans
+}
+
+priv fn scan_bytes(mut vm: Vm, args: [Value]) -> Value {
+    if args.len() != 5 { return wrong_count(mut vm, args.len(), 5) }
+    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
+    let .Int(start) = args[1] else { return problem(mut vm, "TypeError", "expected a position") }
+    if !is_regexp(vm, args[2]) { return problem(mut vm, "TypeError", "expected a Regexp") }
+    if start < 0 || start.to_u64() > bytesize(vm.heap.cells[id]) { return .Nil }
+    let index = vm.heap.cells[cell_id(args[2])].meta
+    let octets = vm.heap.cells[id].octets
+    let pos = start.to_u64()
+    let fixed = truth(args[3])
+    let head = truth(args[4])
+    let map: Vec<u64> = []
+    let decoded = ""
+    if octets {
+        pos = char_pos(vm.heap.cells[id].text, pos)
+        let text = vm.heap.cells[id].text.clone()
+        let input = match_input(mut vm, args[0], text)
+        if vm.signal.kind != .Normal { return .Nil }
+        if !input.original.is_empty() {
+            map = input.original
+            decoded = input.unicode
+            let at: u64 = 0
+            while at < map.len() && map[at] != pos { at += 1 }
+            pos = at
+        }
+    }
+    let spans = try {
+        if map.is_empty() { scanner_spans(vm.matchers[index], vm.heap.cells[id].text, pos, fixed, head)? }
+        else { scanner_spans(vm.matchers[index], decoded, pos, fixed, head)? }
+    } catch {
+        regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+    }
+    if spans.is_empty() { return .Nil }
+    let groups: Vec<Value> = []
+    let bounds: Vec<Value> = []
+    for found in spans {
+        let .Some(span) = found else { groups.push(.Nil); continue }
+        let lo = if map.is_empty() { span.lo } else { map[span.lo] }
+        let hi = if map.is_empty() { span.hi } else { map[span.hi] }
+        if lo == NO_SLOT || hi == NO_SLOT { return .Nil }
+        if groups.is_empty() {
+            let left = if octets { vm.heap.cells[id].text[..lo].char_count() } else { lo }
+            let right = if octets { vm.heap.cells[id].text[..hi].char_count() } else { hi }
+            bounds.push(.Int(left.to_i64()))
+            bounds.push(.Int(right.to_i64()))
+        }
+        let part = vm.heap.cells[id].text[lo..hi].clone()
+        groups.push(string_like(mut vm.heap, id, part))
+    }
+    bounds.push(array_value(mut vm.heap, groups))
+    array_value(mut vm.heap, bounds)
+}
+
+priv fn require_strscan(mut vm: Vm) -> Value needs { RubyRuntime } {
+    require_embedded(mut vm, "strscan.rb", r##"
+class StringScanner
+  # 3.1.3 semantics keep literal search matches separate from the prefix
+  # and discard capture names after a byte read or integer scan.
+  Version = "3.1.3".freeze
+  class Error < StandardError; end
+  attr_reader :string, :pos
+  alias pointer pos
+  def self.must_C_version; self; end
+  def initialize(string, duplicate = false, fixed_anchor: false)
+    @fixed = !!fixed_anchor
+    self.string = string
+  end
+  def string=(text)
+    text = text.to_str if !text.is_a?(String) && text.respond_to?(:to_str)
+    raise TypeError, "expected a String" unless String === text
+    @string = text
+    reset
+    text
+  end
+  def pos=(n)
+    n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
+    raise TypeError, "expected an Integer" unless Integer === n
+    n += @string.bytesize if n < 0
+    raise RangeError, "index out of range" if n < 0 || n > @string.bytesize
+    @pos = n
+  end
+  alias pointer= pos=
+  def reset
+    @pos = 0
+    @groups = @pattern = nil
+    self
+  end
+  def terminate
+    @pos = @string.bytesize
+    @groups = @pattern = nil
+    self
+  end
+  def fixed_anchor?; @fixed; end
+  def charpos; @string.byteslice(0,@pos).length; end
+  def eos?; @pos >= @string.bytesize; end
+  def rest?; !eos?; end
+  def rest_size; eos? ? 0 : @string.bytesize - @pos; end
+  def rest; @string.byteslice(@pos,rest_size) || ""; end
+  def beginning_of_line?
+    return nil if @pos > @string.bytesize
+    @pos == 0 || @string.getbyte(@pos - 1) == 10
+  end
+  alias bol? beginning_of_line?
+  def concat(text)
+    text = text.to_str if !text.is_a?(String) && text.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{text.class} into String" unless String === text
+    @string.concat(text)
+    self
+  end
+  alias << concat
+  def peek(n)
+    raise RangeError, "integer out of range" if n > 9223372036854775807 || n < -9223372036854775808
+    raise ArgumentError, "negative string size" if n < 0
+    @string.byteslice(@pos,n) || ""
+  end
+  def peek_byte; @string.getbyte(@pos); end
+  def scan_byte
+    part = get_byte
+    part && part.getbyte(0)
+  end
+  def get_byte; read_one(1); end
+  def getch
+    return read_one(0) if eos?
+    read_one(peek(4).chr.bytesize)
+  end
+  def matched?; !@groups.nil?; end
+  def matched; @groups && @groups[0].dup; end
+  def matched_size; @groups && @last - @first; end
+  def pre_match; @groups && @string.byteslice(0,@first); end
+  def post_match; @groups && @string.byteslice(@last,@string.bytesize); end
+  def size; @groups && @groups.size; end
+  def captures; @groups && @groups.drop(1).map { |g| g && g.dup }; end
+  def named_captures
+    result = {}
+    if @pattern
+      @pattern.names.each { |key| result[key] = self[key] }
+    end
+    result
+  end
+  def [](index)
+    return nil unless @groups
+    if String === index || Symbol === index
+      slots = @pattern && @pattern.named_captures[index.to_s]
+      raise IndexError, "undefined group name reference: #{index}" unless slots
+      slots.reverse_each { |i| return @groups[i].dup if @groups[i] }
+      return nil
+    end
+    index = index.to_int if !index.is_a?(Integer) && index.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{index.class} into Integer" unless Integer === index
+    value = @groups[index]
+    value && value.dup
+  end
+  def values_at(*keys); @groups && keys.map { |key| self[key] }; end
+  def scan(pattern); scan_full(pattern, true, true); end
+  def check(pattern); scan_full(pattern, false, true); end
+  def skip(pattern); scan_full(pattern, true, false); end
+  def match?(pattern); scan_full(pattern, false, false); end
+  def scan_until(pattern); search_full(pattern, true, true); end
+  def check_until(pattern); search_full(pattern, false, true); end
+  def skip_until(pattern); search_full(pattern, true, false); end
+  def exist?(pattern); search_full(pattern, false, false); end
+  def scan_full(pattern, advance, text); search(pattern, advance, text, true); end
+  def search_full(pattern, advance, text); search(pattern, advance, text, false); end
+  def scan_integer(base: 10)
+    unless @string.encoding.ascii_compatible?
+      raise Encoding::CompatibilityError, "ASCII incompatible encoding: #{@string.encoding.name}"
+    end
+    case base
+    when 10
+      token = scan(/[+-]?[0-9]+/)
+    when 16
+      token = scan(/[+-]?(?:0[xX])?[0-9a-fA-F]+/)
+    else
+      raise ArgumentError, "Unsupported integer base: #{base}, expected 10 or 16"
+    end
+    token && token.to_i(base)
+  end
+  def unscan
+    raise Error, "unscan failed: previous match record not exist" unless @groups
+    @pos = @previous
+    @groups = nil
+    self
+  end
+  def inspect
+    return "#<StringScanner fin>" if eos?
+    before = @pos > 5 ? "..." + @string.byteslice(@pos - 5, 5) : @string.byteslice(0,@pos)
+    after = rest_size > 5 ? peek(5) + "..." : rest
+    left = @pos == 0 ? "" : before.b.inspect + " "
+    "#<StringScanner #{@pos}/#{@string.bytesize} #{left}@ #{after.b.inspect}>"
+  end
+
+  private
+
+  def read_one(n)
+    @groups = @pattern = nil
+    return nil if eos?
+    part = peek(n)
+    @first = @previous = @pos
+    @pos += part.bytesize
+    @last = @pos
+    @groups = [part]
+    part.dup
+  end
+  def search(pattern, advance, text, head)
+    pattern = Regexp.new(Regexp.escape(pattern)) if String === pattern
+    raise TypeError, "expected a Regexp or String" unless Regexp === pattern
+    @pattern = pattern
+    @groups = nil
+    result = StringScanner.__match_bytes(@string, @pos, pattern, @fixed, head)
+    return nil unless result
+    @first, @last, @groups = result
+    @previous = @pos
+    @pos = @last if advance
+    length = @last - @previous
+    text ? @string.byteslice(@previous, length) : length
+  end
+end
+ScanError = StringScanner::Error
+"##)
+}

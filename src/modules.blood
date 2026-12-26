@@ -55,16 +55,28 @@ priv fn object_is_a(vm: Vm, obj: Value, k: u64) -> bool {
 }
 
 priv fn super_method(vm: Vm, recv: Value, owner: u64, name: u64) -> Option<Method> {
-    let order = ancestors(vm, dispatch_class(vm, recv))
+    // Inherited singleton methods can run before the subclass has its own
+    // singleton class. Start at the closest materialized one so super sees
+    // extended modules, their siblings and the Class methods behind them.
+    let start = dispatch_class(vm, recv)
+    if recv is .Class(k) && !vm.classes[k].is_module {
+        let cursor = k
+        while vm.classes[cursor].eigen == NO_SLOT && cursor != vm.basic {
+            cursor = vm.classes[cursor].parent
+        }
+        if vm.classes[cursor].eigen != NO_SLOT { start = vm.classes[cursor].eigen }
+    }
+    let order = ancestors(vm, start)
     let past = false
     for k in order {
         if past && vm.classes[k].methods.lookup(name) is .Some(m) {
             return if m.id == NO_SLOT { .None } else { .Some(m) }
         }
+        if past && k == 1 && vm.code.names[name] == "new" {
+            return .Some(Method { owner: k, id: name, kind: .Native })
+        }
         if k == owner { past = true }
     }
-    // A singleton method can be inherited before its receiver has an eigenclass.
-    if !past && owner != 0 { return lookup_method(vm, vm.classes[owner].parent, name, false) }
     .None
 }
 

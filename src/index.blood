@@ -62,7 +62,7 @@ priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value 
             }
             return .Nil
         }
-        if vm.heap.cells[id].octets && (vm.heap.cells[id].encoding is .Utf8 | .Gb18030) {
+        if vm.heap.cells[id].octets && multibyte(vm.heap.cells[id].encoding) {
             return malformed_slice(mut vm, id, key, length)
         }
         let len = vm.heap.cells[id].text.char_count()

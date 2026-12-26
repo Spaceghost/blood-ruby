@@ -159,6 +159,12 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
     // Its Ruby sources can call the same operations as the bundled fallback.
     if !reload && !relative && feature == "bigdecimal.so" { return require_bigdecimal(mut vm, true) }
     let .Some(file) = find_feature(mut vm, feature, relative, reload) else {
+        if !reload && !relative && (feature is "etc" | "etc.rb" | "etc.so") && std.os.target() is .Linux {
+            return require_etc(mut vm)
+        }
+        if !reload && !relative && (feature is "strscan" | "strscan.rb" | "strscan.so") { return require_strscan(mut vm) }
+        if !reload && !relative && (feature is "ipaddr" | "ipaddr.rb") { return require_ipaddr(mut vm) }
+        if !reload && !relative && (feature is "socket" | "socket.rb" | "socket.so") { return require_socket(mut vm) }
         if !reload && !relative && (feature is "bigdecimal" | "bigdecimal.rb") { return require_bigdecimal(mut vm, false) }
         if !reload && !relative && (feature is "bigdecimal/util" | "bigdecimal/util.rb") { return require_bigdecimal_util(mut vm) }
         // Prefer the installed default gem. Small distributions can use
@@ -271,6 +277,25 @@ test "the loaded file remains the diagnostic source for its methods" {
         assert run.err.contains("error.rb:2: bad (RuntimeError)")
         assert run.status == 1
     }
+}
+
+// Keep recursive require and retries after a failed load consistent with files.
+priv fn require_embedded(mut vm: Vm, file: str, source: str) -> Value needs { RubyRuntime } {
+    if vm.features.loading.contains(file) { return .False }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        for v in vm.heap.cells[id].items {
+            if v is .String(s) && vm.heap.cells[s].text == file { return .False }
+        }
+    }
+    vm.features.loading.insert(file.clone(), true)
+    eval_library(mut vm, "<internal:$file>", source)
+    let _ = vm.features.loading.remove(file)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let value = string_value(mut vm.heap, file.clone())
+        vm.heap.cells[id].items.push(value)
+    }
+    .True
 }
 
 // Compile embedded Ruby only on first use. Its methods are normal Ruby

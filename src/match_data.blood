@@ -1,0 +1,202 @@
+namespace blood_ruby
+
+// bins holds half-open UTF-8 spans from Blood. Convert to Ruby character
+// indices only when asked. Binary strings use a scalar for each octet.
+priv fn capture_position(h: Heap, id: u64, slot: u64, bytes: bool) -> u64 {
+    let pos = h.cells[id].bins[slot]
+    if pos == NO_SLOT || pos == 0 { return pos }
+    let source = cell_id(h.cells[id].items[0])
+    if bytes && !h.cells[source].octets { return pos }
+    let count = h.cells[source].text[..pos].char_count()
+    let enc = h.cells[source].encoding
+    if bytes || !h.cells[source].octets || !multibyte(enc) { return count }
+    let input = string_bytes(h.cells[source])
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < count { at += std.num.max(1, encoded_span(input, at, enc)); n += 1 }
+    n
+}
+
+priv fn match_pattern(vm: Vm, id: u64) -> u64 {
+    vm.heap.cells[cell_id(vm.heap.cells[id].items[1])].meta
+}
+
+priv fn match_index(vm: Vm, id: u64, key: Value) -> Value {
+    if key is .Int(_) { return key }
+    if !(key is .String(_) | .Symbol(_)) { return .Nil }
+    let name = method_text(vm, key)
+    let names = vm.matchers[match_pattern(vm, id)].names
+    let result = Value.Nil
+    for i in 0..names.len() {
+        if names[i] != name { continue }
+        if result == .Nil || vm.heap.cells[id].bins[2*(i+1)] != NO_SLOT { result = .Int(i.to_i64()+1) }
+    }
+    result
+}
+
+priv fn match_group(vm: Vm, found: Value, key: Value) -> Value {
+    if found is .Object(id) && vm.heap.cells[id].extra is .Array(a) && match_index(vm, id, key) is .Int(index) {
+        let n = vm.heap.cells[a].items.len()
+        let pos = offset(n, index)
+        if index < 0 && pos == 0 { return .Nil }
+        return item_at(vm.heap.cells[a].items, pos)
+    }
+    .Nil
+}
+
+priv fn match_piece(mut vm: Vm, id: u64, before: bool) -> Value {
+    let subject = cell_id(vm.heap.cells[id].items[0])
+    let lo = if before { 0 } else { vm.heap.cells[id].bins[1] }
+    let hi = if before { vm.heap.cells[id].bins[0] } else { vm.heap.cells[subject].text.len() }
+    let part = vm.heap.cells[subject].text[lo..hi].clone()
+    string_like(mut vm.heap, subject, part)
+}
+
+priv fn match_copy(mut vm: Vm, id: u64, pos: u64) -> Value {
+    let a = cell_id(vm.heap.cells[id].extra)
+    if item_at(vm.heap.cells[a].items, pos) is .String(s) { return string_copy(mut vm.heap, s) }
+    .Nil
+}
+
+priv fn match_key(mut vm: Vm, id: u64, key: Value) -> Value needs { RubyRuntime } {
+    if key is .String(_) | .Symbol(_) {
+        let pos = match_index(vm, id, key)
+        if pos == .Nil { return problem(mut vm, "IndexError", "undefined group name reference: ${method_text(vm,key)}") }
+        return pos
+    }
+    implicit_int(mut vm, key)
+}
+
+priv fn named_captures(mut vm: Vm, pattern: u64, found: Value, name: str, args: [Value]) -> Value {
+    let names = vm.matchers[pattern].names.clone()
+    let filter = name == "deconstruct_keys"
+    let first = arg_at(args, 0)
+    if filter {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    } else if name == "named_captures" && found != .Nil {
+        if !args.is_empty() && (args.len() > 1 || !(first is .Hash(_))) {
+            return wrong_count(mut vm, args.len(), 0)
+        }
+    } else if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    let out = alloc(mut vm.heap, Cell {})
+    if filter && first != .Nil {
+        let .Array(a) = first else { return problem(mut vm, "TypeError", "wrong argument type ${class_name(vm,first)} (expected Array)") }
+        if vm.heap.cells[a].items.len() > names.len() { return .Hash(out) }
+        let keys = vm.heap.cells[a].items.clone()
+        for key in keys {
+            if !(key is .Symbol(_)) { return problem(mut vm, "TypeError", "wrong argument type ${class_name(vm,key)} (expected Symbol)") }
+            let .Int(n) = match_index(vm, cell_id(found), key) else { break }
+            let value = match_copy(mut vm, cell_id(found), n.to_u64())
+            dict_put(mut vm.heap, out, key, value)
+        }
+        return .Hash(out)
+    }
+    let symbols = filter || truth(pack_option(vm, first, "symbolize_names"))
+    let list: Vec<Value> = []
+    for i in 0..names.len() {
+        let key = if symbols { Value.Symbol(symbol_id(mut vm, names[i])) } else { string_value(mut vm.heap, names[i].clone()) }
+        let pos = dict_find(vm.heap, out, key)
+        if name == "names" {
+            if pos == NO_SLOT { list.push(key); dict_put(mut vm.heap, out, key, .True) }
+        } else if found == .Nil {
+            let indices = if pos == NO_SLOT { array_value(mut vm.heap, []) } else { vm.heap.cells[out].items[pos+1] }
+            vm.heap.cells[cell_id(indices)].items.push(.Int(i.to_i64()+1))
+            if pos == NO_SLOT { dict_put(mut vm.heap, out, key, indices) }
+        } else {
+            let value = match_copy(mut vm, cell_id(found), i+1)
+            if pos == NO_SLOT || value != .Nil { dict_put(mut vm.heap, out, key, value) }
+        }
+    }
+    if name == "names" { array_value(mut vm.heap, list) } else { .Hash(out) }
+}
+
+priv fn match_values(mut vm: Vm, id: u64, args: [Value], size: u64) -> Value needs { RubyRuntime } {
+    let result = array_value(mut vm.heap, [])
+    vm.roots.push(result)
+    let out = cell_id(result)
+    for key in args {
+        if key is .Range(r) {
+            let first = vm.heap.cells[r].items[0]
+            let last = vm.heap.cells[r].items[1]
+            let start = if first == .Nil { Value.Int(0) } else { implicit_int(mut vm, first) }
+            let .Int(lo) = start else { return .Nil }
+            let from = offset(size, lo)
+            if from == NO_SLOT { return problem(mut vm, "RangeError", "${show_value(vm,key,true)} out of range") }
+            let stop = size
+            if last != .Nil {
+                let .Int(hi) = implicit_int(mut vm, last) else { return .Nil }
+                stop = offset(size, hi)
+                if stop == NO_SLOT { continue }
+                if !vm.heap.cells[r].flag { stop += 1 }
+            }
+            if stop <= from { continue }
+            if stop-from > 0x7fffffff { return problem(mut vm, "RangeError", "range too large") }
+            for i in from..stop {
+                let value = match_copy(mut vm, id, i)
+                vm.heap.cells[out].items.push(value)
+            }
+        } else {
+            let .Int(index) = match_key(mut vm, id, key) else { return .Nil }
+            let pos = offset(size, index)
+            let value = if pos == 0 && index < 0 { Value.Nil } else { match_copy(mut vm, id, pos) }
+            vm.heap.cells[out].items.push(value)
+        }
+    }
+    result
+}
+
+priv fn match_api(name: str) -> bool {
+    name is "[]" | "size" | "length" | "begin" | "end" | "offset" | "bytebegin" | "byteend" | "byteoffset" |
+        "captures" | "to_a" | "deconstruct" | "deconstruct_keys" | "named_captures" | "names" | "match" |
+        "match_length" | "regexp" | "string" | "pre_match" | "post_match" | "values_at"
+}
+
+priv fn match_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if !vm.heap.cells[id].matched { return problem(mut vm, "TypeError", "uninitialized MatchData") }
+    let n = vm.heap.cells[id].bins.len()/2
+    if name is "names" | "named_captures" | "deconstruct_keys" {
+        let index = match_pattern(vm, id)
+        return named_captures(mut vm, index, .Object(id), name, args)
+    }
+    if name == "values_at" { return match_values(mut vm, id, args, n) }
+    let first = arg_at(args, 0)
+    if name is "size" | "length" | "to_a" | "captures" | "deconstruct" | "regexp" | "string" | "pre_match" | "post_match" {
+        if args.len() != 0 { return wrong_count(mut vm, args.len(), 0) }
+        if name == "size" || name == "length" { return .Int(n.to_i64()) }
+        if name == "regexp" { return vm.heap.cells[id].items[1] }
+        if name == "string" { return vm.heap.cells[id].items[0] }
+        if name is "pre_match" | "post_match" { return match_piece(mut vm, id, name == "pre_match") }
+        let start: u64 = if name == "to_a" { 0 } else { 1 }
+        let items: Vec<Value> = []
+        for i in start..n { items.push(match_copy(mut vm, id, i)) }
+        return array_value(mut vm.heap, items)
+    }
+    if name == "[]" && (args.len() == 2 || (args.len() == 1 && first is .Range(_))) {
+        let key = if args.len() == 2 { implicit_int(mut vm, first) } else { first }
+        if vm.signal.kind != .Normal { return .Nil }
+        let count = if args.len() == 2 { implicit_int(mut vm, args[1]) } else { Value.Nil }
+        let .Some(bounds) = interval(vm.heap, key, count, n) else { return .Nil }
+        let items: Vec<Value> = []
+        for i in bounds.0..bounds.1 { items.push(match_copy(mut vm, id, i)) }
+        return array_value(mut vm.heap, items)
+    }
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .Int(i) = match_key(mut vm, id, first) else { return .Nil }
+    if name == "[]" {
+        let pos = offset(n, i)
+        if pos == 0 && i < 0 { return .Nil }
+        return match_copy(mut vm, id, pos)
+    }
+    if i < 0 || i.to_u64() >= n { return problem(mut vm, "IndexError", "index $i out of matches") }
+    let pos = i.to_u64()
+    if name == "match" { return match_copy(mut vm, id, pos) }
+    let bytes = name.starts_with("byte")
+    let lo = capture_position(vm.heap, id, pos*2, bytes)
+    let hi = capture_position(vm.heap, id, pos*2+1, bytes)
+    let left = if lo == NO_SLOT { Value.Nil } else { Value.Int(lo.to_i64()) }
+    let right = if hi == NO_SLOT { Value.Nil } else { Value.Int(hi.to_i64()) }
+    if name is "begin" | "bytebegin" { return left }
+    if name is "end" | "byteend" { return right }
+    if name == "match_length" { return if lo == NO_SLOT { .Nil } else { .Int((hi-lo).to_i64()) } }
+    array_value(mut vm.heap, [left, right])
+}

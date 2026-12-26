@@ -51,16 +51,6 @@ priv fn gb_span(bytes: [u8], pos: u64) -> u64 {
     4
 }
 
-priv fn gb_valid(bytes: [u8]) -> bool {
-    let pos: u64 = 0
-    while pos < bytes.len() {
-        let width = gb_span(bytes, pos)
-        if width == 0 { return false }
-        pos += width
-    }
-    true
-}
-
 priv fn gb_encoded(table: GbTable, text: str) -> Vec<u8> {
     let bytes: Vec<u8> = Vec.with_capacity(text.len())
     for c in text.chars() {
@@ -94,45 +84,4 @@ priv fn gb_scalar(table: GbTable, bytes: [u8]) -> u32 {
     if index < GB_BMP { return table.singles[index+GB_PAIRS] }
     if index >= GB_PLANE && index < GB_PLANE+1048576 { return (index-GB_PLANE+65536).to_u32() }
     0xffffffff
-}
-
-priv fn replace_option(vm: Vm, options: Value, key: str) -> bool {
-    let .Hash(id) = options else { return false }
-    let .Some(sym) = vm.code.symbols.lookup(key) else { return false }
-    let pos = dict_find(vm.heap, id, .Symbol(sym))
-    pos != NO_SLOT && method_text(vm, vm.heap.cells[id].items[pos+1]) == "replace"
-}
-
-priv fn gb_transcode(mut vm: Vm, id: u64, target: Charset, options: Value, change: bool) -> Value {
-    if !init_gb(mut vm.gb) { return problem(mut vm, "EncodingError", "invalid GB18030 mapping") }
-    let bytes: Vec<u8> = []
-    if target == .Gb18030 {
-        if vm.heap.cells[id].octets { return problem(mut vm, "Encoding::InvalidByteSequenceError", "invalid UTF-8") }
-        bytes = gb_encoded(vm.gb, vm.heap.cells[id].text)
-    } else {
-        let input = string_bytes(vm.heap.cells[id])
-        let text = ""
-        let i: u64 = 0
-        while i < input.len() {
-            let width = gb_span(input, i)
-            if width == 0 {
-                if !replace_option(vm, options, "invalid") {
-                    return problem(mut vm, "Encoding::InvalidByteSequenceError", "invalid GB18030 byte sequence")
-                }
-                text.push_scalar(0xfffd)
-                i += 1
-                continue
-            }
-            let scalar = gb_scalar(vm.gb, input[i..i+width])
-            if scalar == 0xffffffff && !replace_option(vm, options, "undef") {
-                return problem(mut vm, "Encoding::UndefinedConversionError", "undefined GB18030 character")
-            }
-            text.push_scalar(if scalar == 0xffffffff { 0xfffd } else { scalar })
-            i += width
-        }
-        append_bytes(mut bytes, text, false)
-    }
-    if !change { return encoded_value(mut vm.heap, bytes, target) }
-    replace_bytes(mut vm.heap.cells[id], bytes, target)
-    .String(id)
 }

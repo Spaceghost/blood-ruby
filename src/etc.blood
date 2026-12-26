@@ -1,0 +1,157 @@
+namespace blood_ruby
+
+// Linux provider. Local users and groups come from the VM's filesystem.
+// The native CLI additionally supplies POSIX sysconf via HostFiles.Live.
+priv fn require_etc(mut vm: Vm) -> Value needs { RubyRuntime } {
+    require_embedded(mut vm, "etc.rb", r##"
+module Etc
+  Passwd = Struct.new(:name, :passwd, :uid, :gid, :gecos, :dir, :shell)
+  Group = Struct.new(:name, :passwd, :gid, :mem)
+  CS_PATH = 0
+  SC_ARG_MAX = 0
+  SC_CHILD_MAX = 1
+  SC_CLK_TCK = 2
+  SC_NGROUPS_MAX = 3
+  SC_OPEN_MAX = 4
+  SC_STREAM_MAX = 5
+  SC_TZNAME_MAX = 6
+  SC_VERSION = 29
+  SC_PAGESIZE = SC_PAGE_SIZE = 30
+  SC_RE_DUP_MAX = 44
+  SC_LOGIN_NAME_MAX = 71
+  SC_TTY_NAME_MAX = 72
+  SC_NPROCESSORS_CONF = 83
+  SC_NPROCESSORS_ONLN = 84
+  SC_PHYS_PAGES = 85
+  SC_AVPHYS_PAGES = 86
+  SC_SYMLOOP_MAX = 173
+  SC_HOST_NAME_MAX = 180
+
+  class << self
+    def nprocessors
+      # Count the CPUs this process may actually run on, including cpusets.
+      allowed = File.read("/proc/self/status")[/^Cpus_allowed_list:\s*(\S+)/, 1]
+      return cpu_count unless allowed
+      count = 0
+      allowed.split(",").each do |range|
+        first, last = range.split("-")
+        count += (last || first).to_i - first.to_i + 1
+      end
+      count > 0 ? count : cpu_count
+    rescue SystemCallError
+      cpu_count
+    end
+
+    def sysconf(key)
+      __sysconf(key)
+    end
+
+    def confstr(key)
+      raise TypeError, "expected an Integer" unless Integer === key
+      raise Errno::EINVAL unless key == CS_PATH
+      "/bin:/usr/bin"
+    end
+
+    def uname
+      {
+        sysname: File.read("/proc/sys/kernel/ostype").strip,
+        nodename: File.read("/proc/sys/kernel/hostname").strip,
+        release: File.read("/proc/sys/kernel/osrelease").strip,
+        version: File.read("/proc/sys/kernel/version").strip,
+        machine: RUBY_PLATFORM.split("-").first
+      }
+    end
+
+    def getlogin; ENV["USER"]; end
+    def sysconfdir; "/etc"; end
+    def systmpdir; "/tmp"; end
+
+    def getpwuid(uid = Process.uid)
+      raise TypeError, "expected an Integer" unless Integer === uid
+      users.find { |row| row.uid == uid } || raise(ArgumentError, "can't find user for #{uid}")
+    end
+    def getpwnam(name)
+      raise TypeError, "expected a String" unless String === name
+      users.find { |row| row.name == name } || raise(ArgumentError, "can't find user for #{name}")
+    end
+    def getgrgid(gid = Process.gid)
+      raise TypeError, "expected an Integer" unless Integer === gid
+      groups.find { |row| row.gid == gid } || raise(ArgumentError, "can't find group for #{gid}")
+    end
+    def getgrnam(name)
+      raise TypeError, "expected a String" unless String === name
+      groups.find { |row| row.name == name } || raise(ArgumentError, "can't find group for #{name}")
+    end
+
+    def setpwent; @users = users; nil; end
+    def endpwent; @users = nil; nil; end
+    def getpwent; (@users ||= users).shift; end
+    def setgrent; @groups = groups; nil; end
+    def endgrent; @groups = nil; nil; end
+    def getgrent; (@groups ||= groups).shift; end
+
+    def passwd
+      return getpwent unless block_given?
+      raise RuntimeError, "parallel passwd iteration" if @iterating_users
+      @iterating_users = true
+      begin
+        setpwent
+        while (user = getpwent)
+          yield user
+        end
+      ensure
+        endpwent
+        @iterating_users = false
+      end
+      nil
+    end
+
+    def group
+      return getgrent unless block_given?
+      raise RuntimeError, "parallel group iteration" if @iterating_groups
+      @iterating_groups = true
+      begin
+        setgrent
+        while (entry = getgrent)
+          yield entry
+        end
+      ensure
+        endgrent
+        @iterating_groups = false
+      end
+      nil
+    end
+
+    private
+
+    def cpu_count
+      sysconf(SC_NPROCESSORS_ONLN) || raise(NotImplementedError, "processor count unavailable")
+    end
+
+    def users
+      result = []
+      File.read("/etc/passwd").each_line do |line|
+        fields = line.chomp.split(":", -1)
+        if fields.size == 7 && !line.start_with?("#")
+          fields[2] = fields[2].to_i
+          fields[3] = fields[3].to_i
+          result << Passwd.new(*fields)
+        end
+      end
+      result
+    end
+
+    def groups
+      result = []
+      File.read("/etc/group").each_line do |line|
+        fields = line.chomp.split(":", -1)
+        if fields.size == 4 && !line.start_with?("#")
+          result << Group.new(fields[0], fields[1], fields[2].to_i, fields[3].split(","))
+        end
+      end
+      result
+    end
+  end
+end
+"##)
+}

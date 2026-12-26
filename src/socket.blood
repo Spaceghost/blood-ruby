@@ -1,0 +1,470 @@
+namespace blood_ruby
+
+// Socket address conversion has no network capability. Blood's parser
+// supplies the octets. Ruby deals with families, ports and local names.
+priv fn socket_ip(mut vm: Vm, name: str, args: [Value]) -> Value {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
+    if name == "__ip_bytes" {
+        let .Ok(addr) = try std.sys.IpAddr.parse(vm.heap.cells[id].text) else { return .Nil }
+        return match addr {
+            .V4(v4) => encoded_value(mut vm.heap, v4.octets(), .Binary),
+            .V6(v6) => encoded_value(mut vm.heap, v6.octets(), .Binary),
+        }
+    }
+    let bytes = string_bytes(vm.heap.cells[id])
+    let text = ""
+    if bytes.len() == 4 {
+        text = std.sys.Ipv4Addr { addr: std.bytes.load_u32_be(bytes, 0) }.text()
+    } else if bytes.len() == 16 {
+        let ip = std.sys.Ipv6Addr { hi: std.bytes.load_u64_be(bytes, 0), lo: std.bytes.load_u64_be(bytes, 8) }
+        // inet_ntop uses dotted decimal for mapped and compatible addresses.
+        if ip.hi == 0 && (ip.lo >> 32 == 65535 || (ip.lo >> 32 == 0 && ip.lo > 65535)) {
+            let tail = std.sys.Ipv4Addr { addr: std.bytes.load_u32_be(bytes, 12) }.text()
+            text = if ip.lo >> 32 == 0 { "::$tail" } else { "::ffff:$tail" }
+        } else { text = ip.text() }
+    } else { return problem(mut vm, "ArgumentError", "invalid IP address length") }
+    encoded_value(mut vm.heap, text, .Binary)
+}
+
+priv fn require_socket(mut vm: Vm) -> Value needs { RubyRuntime } {
+    require_embedded(mut vm, "socket.rb", r##"
+class SocketError < StandardError; end
+class BasicSocket < IO
+  def self.do_not_reverse_lookup
+    BasicSocket.instance_variable_get(:@numeric)
+  end
+  def self.do_not_reverse_lookup=(value)
+    BasicSocket.instance_variable_set(:@numeric, !!value)
+  end
+  @numeric = true
+
+  def initialize(*args)
+    raise NotImplementedError, "live sockets are unavailable"
+  end
+end
+
+class Socket < BasicSocket
+  module Constants
+    AF_UNSPEC = PF_UNSPEC = 0
+    AF_LOCAL = PF_LOCAL = AF_UNIX = PF_UNIX = 1
+    AF_INET = PF_INET = 2
+    AF_INET6 = PF_INET6 = 10
+    SOCK_STREAM = 1
+    SOCK_DGRAM = 2
+    SOCK_RAW = 3
+    SOCK_RDM = 4
+    SOCK_SEQPACKET = 5
+    AF_IPX = PF_IPX = 4
+    SOCK_NONBLOCK = 2048
+    SOCK_CLOEXEC = 524288
+    MSG_OOB = 1
+    MSG_PEEK = 2
+    MSG_DONTROUTE = 4
+    MSG_TRUNC = 32
+    MSG_DONTWAIT = 64
+    MSG_WAITALL = 256
+    MSG_NOSIGNAL = 16384
+    SOL_SOCKET = 1
+    SO_DEBUG = 1
+    SO_REUSEADDR = 2
+    SO_TYPE = 3
+    SO_ERROR = 4
+    SO_DONTROUTE = 5
+    SO_BROADCAST = 6
+    SO_SNDBUF = 7
+    SO_RCVBUF = 8
+    SO_KEEPALIVE = 9
+    SO_OOBINLINE = 10
+    SO_LINGER = 13
+    SO_REUSEPORT = 15
+    IP_MULTICAST_TTL = 33
+    IP_MULTICAST_LOOP = 34
+    IP_ADD_MEMBERSHIP = 35
+    IP_DROP_MEMBERSHIP = 36
+    IP_DEFAULT_MULTICAST_LOOP = IP_DEFAULT_MULTICAST_TTL = 1
+    IP_MAX_MEMBERSHIPS = 20
+    TCP_NODELAY = 1
+    SCM_RIGHTS = 1
+    EAI_ADDRFAMILY = -9
+    EAI_NODATA = -5
+    EAI_MEMORY = -10
+    EAI_NONAME = -2
+    SHUT_RD = 0
+    SHUT_WR = 1
+    SHUT_RDWR = 2
+    SOMAXCONN = 4096
+    IPPROTO_IP = IPPROTO_HOPOPTS = 0
+    IPPROTO_ICMP = 1
+    IPPROTO_TCP = 6
+    IPPROTO_UDP = 17
+    IPPROTO_IPV6 = 41
+    AI_PASSIVE = 1
+    AI_CANONNAME = 2
+    AI_NUMERICHOST = 4
+    AI_V4MAPPED = 8
+    AI_ALL = 16
+    AI_ADDRCONFIG = 32
+    AI_NUMERICSERV = 1024
+    NI_NUMERICHOST = 1
+    NI_NUMERICSERV = 2
+    NI_NOFQDN = 4
+    NI_NAMEREQD = 8
+    NI_DGRAM = 16
+    INADDR_ANY = 0
+    INADDR_LOOPBACK = 0x7f000001
+    INADDR_BROADCAST = INADDR_NONE = 0xffffffff
+    INET_ADDRSTRLEN = 16
+    INET6_ADDRSTRLEN = 46
+  end
+  Constants.constants(false).each { |key| const_set(key, Constants.const_get(key)) }
+
+  class << self
+    def gethostname
+      File.read("/proc/sys/kernel/hostname").strip
+    rescue SystemCallError
+      raise SocketError, "gethostname failed"
+    end
+
+    def getservbyname(service, protocol = "tcp")
+      name = String(service)
+      return name.to_i if name.match?(/\A\d+\z/)
+      result = service_record(name, protocol)
+      raise SocketError, "no such service #{name}/#{protocol}" unless result
+      result[1]
+    end
+
+    def getservbyport(port, protocol = "tcp")
+      result = service_record(port, protocol)
+      raise SocketError, "no such service for port #{port}/#{protocol}" unless result
+      result[0].dup
+    end
+
+    def pack_sockaddr_in(port, host)
+      port = port.nil? ? 0 : getservbyname(port)
+      raw = address_bytes(host, 0, 0).first
+      address_record(port, raw)
+    end
+    alias sockaddr_in pack_sockaddr_in
+
+    def unpack_sockaddr_in(address)
+      address = address.to_sockaddr if Addrinfo === address
+      f, p = address.unpack("Sn")
+      if f == AF_INET && address.bytesize == 16
+        return [p, __ip_text(address.byteslice(4,4))]
+      elsif f == AF_INET6 && address.bytesize == 28
+        return [p, __ip_text(address.byteslice(8,16))]
+      end
+      raise ArgumentError, "not an AF_INET or AF_INET6 sockaddr"
+    end
+
+    def pack_sockaddr_un(path)
+      path = String(path).b
+      raise ArgumentError, "too long unix socket path" if path.bytesize > 108
+      payload = path.start_with?("\0") ? path : path.ljust(108, "\0")
+      [AF_UNIX].pack("S") + payload
+    end
+    alias sockaddr_un pack_sockaddr_un
+
+    def unpack_sockaddr_un(address)
+      address = address.to_sockaddr if Addrinfo === address
+      raise ArgumentError, "not an AF_UNIX sockaddr" unless address.unpack1("S") == AF_UNIX
+      path = address.byteslice(2,108).b
+      return path if path.start_with?("\0")
+      path.split("\0", 2).first || "".b
+    end
+
+    def getaddrinfo(host, service, family = nil, type = nil, protocol = nil, flags = nil, reverse = nil)
+      family = __number(family, :family)
+      type = __number(type, :type)
+      protocol = __number(protocol, :protocol)
+      flags ||= 0
+      raise SocketError, "getaddrinfo: name or service not known" if host.nil? && service.nil?
+      lookup = !do_not_reverse_lookup
+      if !reverse.nil?
+        case reverse
+        when true, :hostname then lookup = true
+        when false, :numeric then lookup = false
+        else raise ArgumentError, "invalid reverse_lookup flag"
+        end
+      end
+      list = []
+      address_bytes(host, family, flags).each do |raw|
+        f = raw.bytesize == 4 ? AF_INET : AF_INET6
+        ip = __ip_text(raw)
+        name = lookup ? host_for(raw) || ip : ip
+        [[SOCK_STREAM, IPPROTO_TCP, "tcp"], [SOCK_DGRAM, IPPROTO_UDP, "udp"], [SOCK_RAW, 0, "raw"]].each do |kind, proto, service_type|
+          next unless (type == 0 || type == kind) && (protocol == 0 || protocol == proto)
+          port = service || 0
+          if String === port && !port.match?(/\A\d+\z/)
+            next if (flags & AI_NUMERICSERV) != 0
+            record = service_record(port, service_type)
+            next if record.nil?
+            port = record[1]
+          end
+          list << [f == AF_INET ? "AF_INET" : "AF_INET6", port.to_i & 65535, name, ip, f, kind, proto]
+        end
+      end
+      raise SocketError, "getaddrinfo: service not supported for socket type" if list.empty?
+      list
+    end
+
+    def getnameinfo(address, flags = 0)
+      address = Addrinfo.new(address) unless Addrinfo === address
+      return [gethostname, address.unix_path] if address.unix?
+      ip, port = address.ip_unpack
+      host = host_for(__ip_bytes(ip)) if (flags & NI_NUMERICHOST) == 0
+      if host.nil? && (flags & NI_NAMEREQD) != 0
+        raise SocketError, "getnameinfo: name not known"
+      end
+      record = service_record(port, (flags & NI_DGRAM) == 0 ? "tcp" : "udp") if (flags & NI_NUMERICSERV) == 0
+      [host || ip, record ? record[0].dup : port.to_s]
+    end
+
+    def __number(value, kind)
+      return 0 if value.nil?
+      return value if Integer === value
+      key = value.to_s
+      choices = case kind
+                when :type then ["SOCK_"]
+                when :protocol then ["IPPROTO_"]
+                else ["AF_", "PF_"]
+                end
+      choices.each do |prefix|
+        name = key.start_with?(prefix) ? key : prefix + key
+        return Constants.const_get(name) if Constants.const_defined?(name, false)
+      end
+      raise SocketError, "unknown socket #{kind}: #{key}"
+    end
+
+    private
+
+    def address_record(port, raw)
+      if raw.bytesize == 4
+        [AF_INET, port, raw].pack("Sna4x8")
+      else
+        [AF_INET6, port, raw].pack("Snx4a16x4")
+      end
+    end
+
+    def address_bytes(host, family, flags)
+      if host.nil?
+        candidates = (flags & AI_PASSIVE) == 0 ? ["::1", "127.0.0.1"] : ["0.0.0.0", "::"]
+      else
+        host = String(host)
+        raise ArgumentError, "string contains null byte" if host.include?("\0")
+        host = "0.0.0.0" if host.empty?
+        host = "255.255.255.255" if host == "<broadcast>"
+        candidates = [host]
+        if __ip_bytes(host).nil? && (flags & AI_NUMERICHOST) == 0
+          candidates = []
+          local_records("/etc/hosts").each do |row|
+            candidates << row.first if row.drop(1).include?(host.downcase)
+          end
+          candidates.reverse! if family == 0 && host == "localhost" && candidates.first == "127.0.0.1"
+        end
+      end
+      out = []
+      candidates.each do |entry|
+        bytes = __ip_bytes(entry)
+        next if bytes.nil?
+        if family == 0 || family == (bytes.bytesize == 4 ? AF_INET : AF_INET6)
+          out << bytes unless out.include?(bytes)
+        end
+      end
+      raise SocketError, "getaddrinfo: name or service not known" if out.empty?
+      out
+    end
+
+    def host_for(bytes)
+      local_records("/etc/hosts").each do |row|
+        return row[1] if __ip_bytes(row.first) == bytes
+      end
+      nil
+    end
+
+    def local_records(path)
+      out = []
+      File.read(path).each_line do |line|
+        row = line.sub(/#.*/, "").split
+        out << row if row.size >= 2
+      end
+      out
+    rescue SystemCallError
+      []
+    end
+
+    def service_record(key, protocol)
+      @services ||= local_records("/etc/services").map do |row|
+        number, proto = row[1].split("/")
+        [row[0], number.to_i, proto, row.drop(2)]
+      end
+      @services.find do |name, number, proto, aliases|
+        proto == protocol && (number == key || name == key || aliases.include?(key))
+      end
+    end
+  end
+end
+
+class IPSocket < BasicSocket
+  def self.getaddress(host)
+    Socket.getaddrinfo(host, 0, nil, :STREAM).first[3]
+  end
+end
+class TCPSocket < IPSocket; end
+class TCPServer < TCPSocket; end
+class UDPSocket < IPSocket; end
+class UNIXSocket < BasicSocket; end
+class UNIXServer < UNIXSocket; end
+
+class Addrinfo
+  attr_reader :afamily, :pfamily, :socktype, :protocol, :canonname
+
+  def initialize(address, family = nil, type = nil, protocol = nil)
+    raise TypeError, "already initialized socket address" if defined?(@packed)
+    @pfamily = Socket.__number(family, :family)
+    @socktype = Socket.__number(type, :type)
+    @protocol = Socket.__number(protocol, :protocol)
+    if Array === address
+      @afamily = Socket.__number(address[0], :family)
+      @pfamily = @afamily if @pfamily == 0
+      if unix?
+        address = Socket.sockaddr_un(address[1])
+      elsif ip?
+        host = address[3]
+        raise TypeError, "expected an IP address" unless String === host
+        @label = address[2] unless address[2] == host
+        address = Socket.sockaddr_in(address[1], host)
+        raise SocketError, "address family mismatch" unless address.unpack1("S") == @afamily
+      else
+        raise SocketError, "unsupported address family"
+      end
+    end
+    raise TypeError, "expected a socket address" unless String === address
+    raise ArgumentError, "sockaddr string too big" if address.bytesize > 128
+    @packed = address.b.freeze
+    @afamily = @packed.unpack1("S") || Socket::AF_UNSPEC
+  end
+
+  class << self
+    def ip(host)
+      result = Socket.getaddrinfo(host, 0, nil, :STREAM).first
+      new([result[0], 0, host, result[3]])
+    end
+    def tcp(host, port)
+      getaddrinfo(host, port, nil, :STREAM).first
+    end
+    def udp(host, port)
+      getaddrinfo(host, port, nil, :DGRAM).first
+    end
+    def unix(path, type = :STREAM)
+      new(Socket.sockaddr_un(path), :UNIX, type)
+    end
+    def getaddrinfo(host, service, family = nil, type = nil, proto = nil, flags = nil, timeout: nil)
+      Socket.getaddrinfo(host, service, family, type, proto, flags, false).map do |row|
+        result = new([row[0], row[1], host, row[3]], row[4], row[5], row[6])
+        result.instance_variable_set(:@canonname, host) if ((flags || 0) & Socket::AI_CANONNAME) != 0
+        result
+      end
+    end
+    def foreach(*args, **kwargs)
+      return enum_for(:foreach, *args, **kwargs) unless block_given?
+      getaddrinfo(*args, **kwargs).each { |a| yield a }
+      nil
+    end
+  end
+
+  def to_sockaddr
+    @packed.dup
+  end
+  alias to_s to_sockaddr
+  def unix?; @afamily == Socket::AF_UNIX; end
+  def ipv4?; @afamily == Socket::AF_INET; end
+  def ipv6?; @afamily == Socket::AF_INET6; end
+  def ip?; ipv4? || ipv6?; end
+
+  def ip_unpack
+    raise SocketError, "need IP address" unless ip?
+    port, host = Socket.unpack_sockaddr_in(@packed)
+    [host, port]
+  end
+  def ip_address; ip_unpack[0]; end
+  def ip_port; ip_unpack[1]; end
+  def unix_path
+    raise SocketError, "need UNIX address" unless unix?
+    Socket.unpack_sockaddr_un(@packed)
+  end
+  def getnameinfo(flags = 0)
+    flags |= Socket::NI_DGRAM if @socktype == Socket::SOCK_DGRAM
+    Socket.getnameinfo(self, flags)
+  end
+
+  def family_addrinfo(*args)
+    if Addrinfo === args.first
+      addr = args.first
+      unless args.size == 1 && addr.pfamily == @pfamily && addr.socktype == @socktype
+        raise ArgumentError, "incompatible address"
+      end
+      return addr
+    end
+    if unix? && args.size == 1
+      return Addrinfo.unix(args[0], @socktype)
+    elsif ip? && args.size == 2
+      return Addrinfo.getaddrinfo(args[0], args[1], @afamily, @socktype, @protocol).first
+    end
+    raise ArgumentError, "invalid address for family"
+  end
+
+  def inspect_sockaddr
+    if unix?
+      path = unix_path
+      return path.start_with?("/") ? path : "UNIX #{path}"
+    end
+    return "empty-sockaddr" unless ip?
+    host, port = ip_unpack
+    return host if port == 0
+    ipv6? ? "[#{host}]:#{port}" : "#{host}:#{port}"
+  end
+  def inspect
+    detail = case @socktype
+             when Socket::SOCK_STREAM then ip? ? " TCP" : " SOCK_STREAM"
+             when Socket::SOCK_DGRAM then ip? ? " UDP" : " SOCK_DGRAM"
+             when Socket::SOCK_RAW then " SOCK_RAW"
+             else ""
+             end
+    label = @label && @label != ip_address ? " (#{@label})" : ""
+    "#<Addrinfo: #{inspect_sockaddr}#{detail}#{label}>"
+  end
+
+  def ipv4_loopback?; ipv4? && @packed.getbyte(4) == 127; end
+  def ipv4_multicast?; ipv4? && (@packed.getbyte(4) & 240) == 224; end
+  def ipv4_private?
+    return false unless ipv4?
+    a = @packed.getbyte(4)
+    b = @packed.getbyte(5)
+    a == 10 || (a == 172 && (b & 240) == 16) || (a == 192 && b == 168)
+  end
+  def ipv6_unspecified?; ipv6? && @packed.byteslice(8,16) == "\0" * 16; end
+  def ipv6_loopback?; ipv6? && @packed.byteslice(8,16) == "\0" * 15 + "\1"; end
+  def ipv6_multicast?; ipv6? && @packed.getbyte(8) == 255; end
+  def ipv6_linklocal?; ipv6? && (@packed.byteslice(8,2).unpack1("n") & 0xffc0) == 0xfe80; end
+  def ipv6_sitelocal?; ipv6? && (@packed.byteslice(8,2).unpack1("n") & 0xffc0) == 0xfec0; end
+  def ipv6_unique_local?; ipv6? && (@packed.getbyte(8) & 254) == 252; end
+  def ipv6_mc_nodelocal?; ipv6_multicast? && (@packed.getbyte(9) & 15) == 1; end
+  def ipv6_mc_linklocal?; ipv6_multicast? && (@packed.getbyte(9) & 15) == 2; end
+  def ipv6_mc_sitelocal?; ipv6_multicast? && (@packed.getbyte(9) & 15) == 5; end
+  def ipv6_mc_orglocal?; ipv6_multicast? && (@packed.getbyte(9) & 15) == 8; end
+  def ipv6_mc_global?; ipv6_multicast? && (@packed.getbyte(9) & 15) == 14; end
+  def ipv6_v4mapped?
+    ipv6? && @packed.byteslice(8,10) == "\0" * 10 && @packed.byteslice(18,2).unpack1("n") == 65535
+  end
+  def ipv6_v4compat?
+    ipv6? && @packed.byteslice(8,12) == "\0" * 12 && @packed.byteslice(20,4).unpack1("N") > 1
+  end
+  def ipv6_to_ipv4
+    return nil unless ipv6_v4mapped? || ipv6_v4compat?
+    Addrinfo.new(Socket.sockaddr_in(0, Socket.__ip_text(@packed.byteslice(20,4))), :INET, @socktype, @protocol)
+  end
+end
+"##)
+}

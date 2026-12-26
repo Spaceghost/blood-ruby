@@ -1,0 +1,69 @@
+namespace blood_ruby
+
+test "Japanese and Latin-1 encoding names, indexing, character widths and transcoding" {
+    check_ruby(r##"
+        ["EUC-JP", "Shift_JIS", "Windows-31J", "CP932", "SJIS"].each do |enc|
+          t="日本語 aｽ".encode(enc)
+          p [t.encoding.name,t.valid_encoding?,t.bytes,t.chars.map(&:bytes),t.codepoints,t.ord,t.chr.bytes,t[1,3].encode("UTF-8")]
+          p [t.length,t.bytesize,t[-1].encode("UTF-8"),t.encode("UTF-8"),t.encode!("UTF-8").equal?(t)]
+        end
+        t="résumé".encode("ISO-8859-1")
+        p [t.bytes,t.valid_encoding?,t.chr.encoding.name,t[1].bytes,t.length,t.encode("UTF-8"),Encoding.find("ISO8859-1")==t.encoding]
+        p ["x".dup.force_encoding("eucJP").encoding.name,Encoding::CP932==Encoding::Windows_31J]
+        "##, "[\"EUC-JP\", true, [198, 252, 203, 220, 184, 236, 32, 97, 142, 189], [[198, 252], [203, 220], [184, 236], [32], [97], [142, 189]], [50940, 52188, 47340, 32, 97, 36541], 50940, [198, 252], \"本語 \"]\n[6, 10, \"ｽ\", \"日本語 aｽ\", true]\n[\"Shift_JIS\", true, [147, 250, 150, 123, 140, 234, 32, 97, 189], [[147, 250], [150, 123], [140, 234], [32], [97], [189]], [37882, 38523, 36074, 32, 97, 189], 37882, [147, 250], \"本語 \"]\n[6, 9, \"ｽ\", \"日本語 aｽ\", true]\n[\"Windows-31J\", true, [147, 250, 150, 123, 140, 234, 32, 97, 189], [[147, 250], [150, 123], [140, 234], [32], [97], [189]], [37882, 38523, 36074, 32, 97, 189], 37882, [147, 250], \"本語 \"]\n[6, 9, \"ｽ\", \"日本語 aｽ\", true]\n[\"Windows-31J\", true, [147, 250, 150, 123, 140, 234, 32, 97, 189], [[147, 250], [150, 123], [140, 234], [32], [97], [189]], [37882, 38523, 36074, 32, 97, 189], 37882, [147, 250], \"本語 \"]\n[6, 9, \"ｽ\", \"日本語 aｽ\", true]\n[\"Windows-31J\", true, [147, 250, 150, 123, 140, 234, 32, 97, 189], [[147, 250], [150, 123], [140, 234], [32], [97], [189]], [37882, 38523, 36074, 32, 97, 189], 37882, [147, 250], \"本語 \"]\n[6, 9, \"ｽ\", \"日本語 aｽ\", true]\n[[114, 233, 115, 117, 109, 233], true, \"ISO-8859-1\", [233], 6, \"résumé\", true]\n[\"EUC-JP\", true]\n")?
+}
+
+test "character set errors do not mutate the original and replacements recover malformed bytes" {
+    check_ruby(r##"
+        %w[EUC-JP Shift_JIS Windows-31J ISO-8859-1].each do |enc|
+          s="☃💎".dup
+          begin; s.encode!(enc); rescue EncodingError=>e; p [e.class,s.encoding.name,s]; end
+          p "💎abc".encode(enc,undef: :replace,replace: "*").bytes
+        end
+        raw=[0xa4,0xa2,0x8e,0xb6,0xff].pack("C*").force_encoding("EUC-JP")
+        p [raw.valid_encoding?,raw.chars.map(&:bytes),raw.size,raw.encode("UTF-8",invalid: :replace)]
+        p "髙".encode("Windows-31J").encode("UTF-8")
+        p "—―".encode("EUC-JP").encode("UTF-8")
+        "##, "[Encoding::UndefinedConversionError, \"UTF-8\", \"☃💎\"]\n[42, 97, 98, 99]\n[Encoding::UndefinedConversionError, \"UTF-8\", \"☃💎\"]\n[42, 97, 98, 99]\n[Encoding::UndefinedConversionError, \"UTF-8\", \"☃💎\"]\n[42, 97, 98, 99]\n[Encoding::UndefinedConversionError, \"UTF-8\", \"☃💎\"]\n[42, 97, 98, 99]\n[false, [[164, 162], [142, 182], [255]], 3, \"あｶ�\"]\n\"髙\"\n\"——\"\n")?
+}
+
+test "regexp matches retain byte and character boundaries in multibyte encodings" {
+    check_ruby(r##"
+        %w[EUC-JP Shift_JIS Windows-31J GB18030].each do |enc|
+          s="日本a語".encode(enc)
+          m=s.match(/a(.)/)
+          p [m.offset(0),m.offset(1),m.byteoffset(0),m.pre_match.encode("UTF-8"),m[1].encode("UTF-8")]
+          p s.scan(/./).map(&:bytes)
+          p s.gsub(/a./,"!").encode("UTF-8")
+        end
+        "##, "[[2, 4], [3, 4], [4, 7], \"日本\", \"語\"]\n[[198, 252], [203, 220], [97], [184, 236]]\n\"日本!\"\n[[2, 4], [3, 4], [4, 7], \"日本\", \"語\"]\n[[147, 250], [150, 123], [97], [140, 234]]\n\"日本!\"\n[[2, 4], [3, 4], [4, 7], \"日本\", \"語\"]\n[[147, 250], [150, 123], [97], [140, 234]]\n\"日本!\"\n[[2, 4], [3, 4], [4, 7], \"日本\", \"語\"]\n[[200, 213], [177, 190], [97], [213, 90]]\n\"日本!\"\n")?
+}
+
+test "UTF-16 and UTF-32 scalar boundaries, validity, reverse and replacement" {
+    check_ruby(r##"
+        %w[UTF-16BE UTF-16LE UTF-32BE UTF-32LE].each do |encoding|
+          s = "a€🫶".encode(encoding)
+          p [s.encoding.name,s.ascii_only?,s.length,s.bytes,s.codepoints,s.ord,s.reverse.bytes,s.encoding.ascii_compatible?,"".encode(encoding).ascii_only?]
+          p ["".b,"\x00".b,"\xd8\x00".b,"\xdc\x00\x00".b,"\xff\xff\xff\xff".b].map { |x|
+            t=x.force_encoding(encoding)
+            [t.length,t.valid_encoding?,t.chars.map(&:bytesize),t.encode("UTF-8", invalid: :replace).codepoints]
+          }
+        end
+        "##, "[\"UTF-16BE\", false, 3, [0, 97, 32, 172, 216, 62, 222, 246], [97, 8364, 129782], 97, [216, 62, 222, 246, 32, 172, 0, 97], false, false]\n[[0, true, [], []], [1, false, [1], [65533]], [1, false, [2], [65533]], [2, false, [2, 1], [65533, 65533]], [2, true, [2, 2], [65535, 65535]]]\n[\"UTF-16LE\", false, 3, [97, 0, 172, 32, 62, 216, 246, 222], [97, 8364, 129782], 97, [62, 216, 246, 222, 172, 32, 97, 0], false, false]\n[[0, true, [], []], [1, false, [1], [65533]], [1, true, [2], [216]], [2, false, [2, 1], [220, 65533]], [2, true, [2, 2], [65535, 65535]]]\n[\"UTF-32BE\", false, 3, [0, 0, 0, 97, 0, 0, 32, 172, 0, 1, 250, 246], [97, 8364, 129782], 97, [0, 1, 250, 246, 0, 0, 32, 172, 0, 0, 0, 97], false, false]\n[[0, true, [], []], [1, false, [1], [65533]], [1, false, [2], [65533]], [1, false, [3], [65533]], [1, false, [4], [65533]]]\n[\"UTF-32LE\", false, 3, [97, 0, 0, 0, 172, 32, 0, 0, 246, 250, 1, 0], [97, 8364, 129782], 97, [246, 250, 1, 0, 172, 32, 0, 0, 97, 0, 0, 0], false, false]\n[[0, true, [], []], [1, false, [1], [65533]], [1, false, [2], [65533]], [1, false, [3], [65533]], [1, false, [4], [65533]]]\n")?
+}
+
+test "wide characters survive slices, endian changes and assignment" {
+    check_ruby(r##"
+        b = "🍵a\0🫶é".encode("UTF-16BE")
+        p [b[0].bytes, b[2..3].bytes, b[-1].ord, b.bytesize, b.length]
+        p b.encode("UTF-32LE").encode("UTF-8").codepoints
+        b[1] = "あ".encode("UTF-16BE")
+        p b.encode("UTF-8").codepoints
+        p b.reverse!.encode("UTF-8").codepoints
+        begin
+         p b + "a"
+        rescue => e
+         p e.class
+        end
+        "##, "[[216, 60, 223, 117], [0, 0, 216, 62, 222, 246], 233, 14, 5]\n[127861, 97, 0, 129782, 233]\n[127861, 12354, 0, 129782, 233]\n[233, 129782, 0, 12354, 127861]\nEncoding::CompatibilityError\n")?
+}

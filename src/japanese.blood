@@ -1,0 +1,86 @@
+namespace blood_ruby
+
+// EUC-JP, Shift_JIS and Windows-31J have different mappings even where
+// their encoded spans coincide. Allocate each mapping only on first use.
+priv struct JapaneseTable {
+    enc: Charset
+    forward: Vec<u32>
+    reverse: Vec<u32>
+}
+
+priv fn japanese_encoding(enc: Charset) -> bool { enc is .EucJp | .ShiftJis | .Windows31J }
+
+priv fn japanese_table(mut tables: Vec<JapaneseTable>, enc: Charset) -> u64 {
+    for i in 0..tables.len() { if tables[i].enc == enc { return i } }
+    let text = japanese_deltas(enc).replace("\n", "").trim()
+    let packed = std.enc.base64_decode_vec(text, .Standard) catch { std.Malformed { .. } => { return NO_SLOT } }
+    let slots: u64 = if enc == .EucJp { 94+2*94*94 } else { 63+60*188 }
+    let reverse = Vec.filled(65536, 0u32)
+    let forward: Vec<u32> = Vec.with_capacity(slots)
+    let run: u64 = 0
+    let code: i64 = 0
+    for b in packed {
+        run = (run << 7) | (b & 127).to_u64()
+        if b >= 128 { continue }
+        if run & 1 != 0 { code -= (run / 2).to_i64()+1 } else { code += (run / 2).to_i64() }
+        run = 0
+        if code < 0 || code >= 131072 { return NO_SLOT }
+        forward.push(code.to_u32() & 65535)
+        if code > 0 && code < 65536 {
+            if reverse[code.to_u64()] != 0 { return NO_SLOT }
+            reverse[code.to_u64()] = forward.len().to_u32()
+        }
+    }
+    if forward.len() != slots { return NO_SLOT }
+    // Both Unicode dashes encode to the same bytes in these two tables.
+    if enc != .Windows31J { reverse[0x2015] = reverse[0x2014] }
+    tables.push(JapaneseTable { enc, forward, reverse })
+    tables.len()-1
+}
+
+priv fn japanese_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
+    let lead = bytes[at]
+    if lead < 128 { return 1 }
+    if enc == .EucJp {
+        if lead != 142 && lead != 143 && (lead < 161 || lead > 254) { return 0 }
+        let width: u64 = if lead == 143 { 3 } else { 2 }
+        if bytes.len()-at < width { return 0 }
+        for i in 1..width { if bytes[at+i] < 161 || bytes[at+i] > 254 { return 0 } }
+        return width
+    }
+    if lead >= 161 && lead <= 223 { return 1 }
+    if !((lead >= 129 && lead <= 159) || (lead >= 224 && lead <= 252)) || at+1 >= bytes.len() { return 0 }
+    let tail = bytes[at+1]
+    if tail >= 64 && tail <= 252 && tail != 127 { 2 } else { 0 }
+}
+
+// Slots follow byte order within each run in tools/japanese.rb. ASCII
+// bypasses the mapping. The caller has already validated the full span.
+priv fn japanese_slot(enc: Charset, bytes: [u8]) -> u64 {
+    let a = bytes[0].to_u64()
+    if enc == .EucJp {
+        let b = bytes[1].to_u64()-161
+        if a == 142 { return b }
+        if a == 143 { return 94+94*94+b*94+bytes[2].to_u64()-161 }
+        return 94+(a-161)*94+b
+    }
+    if bytes.len() == 1 { return a-161 }
+    let b = bytes[1].to_u64()
+    63+(a - (if a < 160 { 129 } else { 193 }))*188+b - (if b < 127 { 64 } else { 65 })
+}
+
+priv fn append_japanese(mut bytes: Vec<u8>, enc: Charset, slot: u64) {
+    if enc == .EucJp {
+        if slot < 94 { bytes.push(142); bytes.push(161+slot.to_u8()); return }
+        let pair = slot-94
+        if pair >= 94*94 { bytes.push(143); pair -= 94*94 }
+        bytes.push(161+(pair/94).to_u8())
+        bytes.push(161+(pair%94).to_u8())
+    } else if slot < 63 { bytes.push(161+slot.to_u8()) }
+    else {
+        let a = ((slot-63)/188).to_u8()
+        let b = ((slot-63)%188).to_u8()
+        bytes.push(a + (if a < 31 { 129 } else { 193 }))
+        bytes.push(b + (if b < 63 { 64 } else { 65 }))
+    }
+}

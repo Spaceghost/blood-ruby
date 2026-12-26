@@ -103,6 +103,7 @@ priv struct Vm {
     external: Charset = .Utf8
     internal: Option<Charset> = .None
     gb: GbTable = GbTable {}
+    japanese: Vec<JapaneseTable> = []
     rational_class: u64 = 0
     enum_class: u64 = 0
     enumerable: u64 = 0
@@ -274,7 +275,9 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     init_random(mut vm)
     let _ = create_class(mut vm, "ObjectSpace", 0, true)
     if !(std.os.target() is .Wasm) {
-        let _ = create_class(mut vm, "Process", 0, true)
+        let process = create_class(mut vm, "Process", 0, true)
+        let methods = singleton_owner(mut vm, .Class(process))
+        native_methods(mut vm, methods, "clock_gettime pid ppid uid euid gid egid", .Public)
         vm.constants.insert("Process::CLOCK_REALTIME", .Int(0))
         vm.constants.insert("Process::CLOCK_MONOTONIC", .Int(1))
     }
@@ -302,7 +305,11 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
         ("ENOMEM", 12), ("EACCES", 13), ("EFAULT", 14), ("EBUSY", 16), ("EEXIST", 17), ("EXDEV", 18), ("ENODEV", 19),
         ("ENOTDIR", 20), ("EISDIR", 21), ("EINVAL", 22), ("ENFILE", 23), ("EMFILE", 24), ("ENOTTY", 25), ("EFBIG", 27),
         ("ENOSPC", 28), ("ESPIPE", 29), ("EROFS", 30), ("EPIPE", 32), ("EDOM", 33), ("ERANGE", 34), ("ENAMETOOLONG", 36),
-        ("ENOSYS", 38), ("ENOTEMPTY", 39), ("ELOOP", 40), ("EOVERFLOW", 75), ("EILSEQ", 84), ("ENOTSUP", 95), ("ETIMEDOUT", 110),
+        ("ENOSYS", 38), ("ENOTEMPTY", 39), ("ELOOP", 40), ("EOVERFLOW", 75), ("EILSEQ", 84), ("ENOTSOCK", 88), ("EDESTADDRREQ", 89),
+        ("EMSGSIZE", 90), ("EPROTOTYPE", 91), ("ENOPROTOOPT", 92), ("EPROTONOSUPPORT", 93), ("ENOTSUP", 95),
+        ("EAFNOSUPPORT", 97), ("EADDRINUSE", 98), ("EADDRNOTAVAIL", 99), ("ENETUNREACH", 101), ("ECONNABORTED", 103),
+        ("ECONNRESET", 104), ("EISCONN", 106), ("ENOTCONN", 107), ("ETIMEDOUT", 110), ("ECONNREFUSED", 111),
+        ("EHOSTUNREACH", 113), ("EALREADY", 114), ("EINPROGRESS", 115),
     ]
     for item in errors {
         let _ = create_class(mut vm, "Errno::${item.0}", system_error, false)

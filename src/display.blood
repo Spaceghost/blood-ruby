@@ -90,7 +90,17 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
             }
             if vm.heap.cells[i].klass == vm.match_class {
                 let group = match_group(vm, v, .Int(0))
-                if inspect { return "#<MatchData ${format_value(vm, group, true, mut path)}>" }
+                if inspect && vm.heap.cells[i].matched {
+                    let out = "#<MatchData ${format_value(vm, group, true, mut path)}"
+                    let names = vm.matchers[match_pattern(vm, i)].names
+                    for k in 1..vm.heap.cells[i].bins.len()/2 {
+                        let label = if k <= names.len() { names[k-1].clone() } else { "$k" }
+                        let capture = match_group(vm, v, .Int(k.to_i64()))
+                        out.push(" $label:${format_value(vm, capture, true, mut path)}")
+                    }
+                    out.push(">")
+                    return out
+                }
                 return format_value(vm, group, false, mut path)
             }
             if inherits(vm, vm.heap.cells[i].klass, vm.exception_class) {

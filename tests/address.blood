@@ -1,0 +1,36 @@
+namespace blood_ruby
+
+test "socket addresses preserve port, family and network byte order" {
+    check_ruby(r##"
+        require "socket"
+        p [Socket::AF_INET, Socket::AF_INET6, Socket::Constants::SOCK_STREAM, Socket::IPPROTO_TCP]
+        %w[127.0.0.1 ::1 2001:0DB8:0:1::4 ::ffff:192.168.1.2].each do |host|
+          bytes = Socket.pack_sockaddr_in(54321, host)
+          p [bytes.bytesize,bytes.unpack1("H*"), Socket.unpack_sockaddr_in(bytes)]
+        end
+        addr = Socket.pack_sockaddr_un("/tmp/demo.sock")
+        p [addr.bytesize, Socket.unpack_sockaddr_un(addr)]
+        "##, "[2, 10, 1, 6]\n[16, \"0200d4317f0000010000000000000000\", [54321, \"127.0.0.1\"]]\n[28, \"0a00d431000000000000000000000000000000000000000100000000\", [54321, \"::1\"]]\n[28, \"0a00d4310000000020010db800000001000000000000000400000000\", [54321, \"2001:db8:0:1::4\"]]\n[28, \"0a00d4310000000000000000000000000000ffffc0a8010200000000\", [54321, \"::ffff:192.168.1.2\"]]\n[110, \"/tmp/demo.sock\"]\n")?
+}
+
+test "Addrinfo builds and describes numeric and local addresses without a network" {
+    check_ruby(r##"
+        require "socket"
+        p Socket.getaddrinfo("127.0.0.1",80)
+        [Addrinfo.ip("127.0.0.1"),Addrinfo.tcp("127.0.0.1",80),Addrinfo.udp("::1",53),Addrinfo.unix("/tmp/sock"),Addrinfo.ip("::ffff:127.0.0.1")].each do |a|
+          p [a.inspect, a.afamily,a.pfamily,a.socktype,a.protocol,a.canonname,a.ip?,a.unix?]
+          p [a.ip_unpack,a.ipv6_v4mapped?,a.ipv6_v4compat?,a.ipv6_loopback?,a.ipv4_loopback?,a.getnameinfo(Socket::NI_NUMERICHOST|Socket::NI_NUMERICSERV)] if a.ip?
+        end
+        "##, "[[\"AF_INET\", 80, \"127.0.0.1\", \"127.0.0.1\", 2, 1, 6], [\"AF_INET\", 80, \"127.0.0.1\", \"127.0.0.1\", 2, 2, 17], [\"AF_INET\", 80, \"127.0.0.1\", \"127.0.0.1\", 2, 3, 0]]\n[\"#<Addrinfo: 127.0.0.1>\", 2, 2, 0, 0, nil, true, false]\n[[\"127.0.0.1\", 0], false, false, false, true, [\"127.0.0.1\", \"0\"]]\n[\"#<Addrinfo: 127.0.0.1:80 TCP>\", 2, 2, 1, 6, nil, true, false]\n[[\"127.0.0.1\", 80], false, false, false, true, [\"127.0.0.1\", \"80\"]]\n[\"#<Addrinfo: [::1]:53 UDP>\", 10, 10, 2, 17, nil, true, false]\n[[\"::1\", 53], false, false, true, false, [\"::1\", \"53\"]]\n[\"#<Addrinfo: /tmp/sock SOCK_STREAM>\", 1, 1, 1, 0, nil, false, true]\n[\"#<Addrinfo: ::ffff:127.0.0.1>\", 10, 10, 0, 0, nil, true, false]\n[[\"::ffff:127.0.0.1\", 0], true, false, false, false, [\"::ffff:127.0.0.1\", \"0\"]]\n")?
+}
+
+test "the default IPAddr gem normalizes CIDR prefixes and round-trips network bytes" {
+    check_ruby(r##"
+        p require("ipaddr")
+        p require("ipaddr")
+        %w[127.0.0.1 192.168.1.17/24 :: ::1 ::ffff:127.0.0.1 2001:db8:abc::1/48].each do |s|
+          a = IPAddr.new(s)
+          p [a.to_s, IPAddr.new_ntoh(a.hton).to_s, a.prefix, a.loopback?, a.ipv6?]
+        end
+        "##, "true\nfalse\n[\"127.0.0.1\", \"127.0.0.1\", 32, true, false]\n[\"192.168.1.0\", \"192.168.1.0\", 24, false, false]\n[\"::\", \"::\", 128, false, true]\n[\"::1\", \"::1\", 128, true, true]\n[\"::ffff:127.0.0.1\", \"::ffff:127.0.0.1\", 128, true, true]\n[\"2001:db8:abc::\", \"2001:db8:abc::\", 48, false, true]\n")?
+}

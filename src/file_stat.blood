@@ -18,6 +18,7 @@ priv extern service PosixFiles {
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
     fn umask(mode: u32) -> u32 = "umask"
+    fn sysconf(key: i32) -> i64 = "sysconf"
     fn entropy(mut buffer: [u8]) -> i32 fails { std.os.Errno } = "getentropy"
 }
 
@@ -25,6 +26,7 @@ priv service HostFiles {
     fn chdir(path: str) fails { std.sys.IoError }
     fn chmod(path: str, descriptor: Option<i32>, mode: u32) fails { std.sys.IoError }
     fn umask(mode: u32) -> Option<u32>
+    fn sysconf(key: i32) -> Option<i64>
     fn entropy(n: u64) -> Vec<u8> fails { std.sys.IoError }
     fn stat(path: str, follow: bool) -> Option<FileMetadata> fails { std.sys.IoError }
     fn remove(path: str, dir: bool) -> bool fails { std.sys.IoError }
@@ -33,6 +35,11 @@ priv service HostFiles {
 priv bundle RubyRuntime = { std.sys.Fs, std.sys.Clock, HostFiles }
 
 pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles } {
+    fn sysconf(key: i32) -> Option<i64> {
+        if !(std.os.target() is .Linux) { return .None }
+        let value = PosixFiles.sysconf(key)
+        if value < 0 { .None } else { .Some(value) }
+    }
     fn chdir(path: str) fails { std.sys.IoError } {
         provide { Arena } {
             let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail std.sys.io_of(std.os.EINVAL, path) }
@@ -98,6 +105,7 @@ pub layer HostFiles.Memory: HostFiles {
     fn chdir(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn chmod(path: str, _descriptor: Option<i32>, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn umask(_mode: u32) -> Option<u32> { .None }
+    fn sysconf(_key: i32) -> Option<i64> { .None }
     fn entropy(_n: u64) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "getentropy") }
     fn stat(_path: str, _follow: bool) -> Option<FileMetadata> fails { std.sys.IoError } { .None }
     fn remove(_path: str, _dir: bool) -> bool fails { std.sys.IoError } { false }

@@ -63,7 +63,7 @@ priv fn defined_constant(vm: Vm, f: Frame, name: str) -> Option<Value> {
         return vm.constants.lookup(name[2..])
     }
     if name.contains("::") && vm.private_constants.contains(name) { return .None }
-    let k = class_scope(vm, lexical_scope(f))
+    let k = lexical_scope(f)
     if k != 0 {
         if vm.constants.lookup(qualified(vm, k, name)) is .Some(value) { return .Some(value) }
         let scopes = vm.code.functions[f.fun].nesting
@@ -87,7 +87,8 @@ priv fn is_defined(vm: Vm, f: Frame, ins: Instruction) -> bool {
     match vm.code.names[ins.z] {
         "instance-variable" => has_field(vm, f.receiver, key),
         "class variable" => class_var_owner(vm, f.owner, key) != NO_SLOT,
-        "global-variable" => vm.globals.contains(key) || text == "$$!" || text == "$$~" || read_global(vm, text, key) != .Nil,
+        "global-variable" => vm.globals.contains(key) || text == "$$!" || text == "$$~" ||
+            ((text is "$$`" | "$$'") && vm.last_match != .Nil) || read_global(vm, text, key) != .Nil,
         "constant" => defined_constant(vm, f, text).is_some(),
         "yield" => f.block_given,
         "super" => super_method(vm, f.receiver, f.owner, f.called).is_some(),

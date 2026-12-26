@@ -35,26 +35,20 @@ priv fn regexp_new(mut vm: Vm, args: [Value]) -> Value {
         if options & 2 != 0 { expr.push("x") }
         if options & 4 != 0 { expr.push("s") }
         expr.push(")")
-        let assertions: Vec<Assertion> = []
-        let rewind: u64 = 0
-        let exclusions: Vec<Exclusion> = []
-        let at_offset = text.starts_with("\\G")
-        let body = if at_offset { text[2..].clone() } else { text.clone() }
-        let included = lower_exclusion(bounded_class_runs(body), expr, mut exclusions)
-        let translated = lower_assertions(included, mut assertions, mut rewind)
-        let lowered = lower_negative_tail(translated, expr, mut assertions, mut exclusions)
         let calls: Vec<Subcall> = []
-        let expanded = if assertions.is_empty() { lower_subcalls(lowered, mut calls) } else { lowered }
-        let atomic: Vec<AtomicPrefix> = []
-        let main = if assertions.is_empty() && exclusions.is_empty() && calls.is_empty() {
-            extract_atomic(expanded, expr, mut atomic)
-        } else { expanded }
-        expr.push(matcher_options(main))
-        let matcher = regex.Matcher.compile(expr, regex.CompileOptions {}) catch {
+        let names: Vec<str> = []
+        let .Some(normal) = named_pattern(text, options & 2 != 0, mut names) else {
+            return problem(mut vm, "RegexpError", "numbered backref/call is not allowed. (use name)")
+        }
+        let .Some(body) = lower_subcalls(normal, mut calls) else {
+            return problem(mut vm, "RegexpError", "unsupported or too large subexpression call")
+        }
+        expr.push(matcher_options(body))
+        let engine = compile_pattern(expr) catch {
             regex.Refused { why, .. } => { return problem(mut vm, "RegexpError", why.clone()) }
         }
         index = vm.matchers.len()
-        vm.matchers.push(Pattern { matcher, assertions, rewind, exclusions, at_offset, calls, atomic })
+        vm.matchers.push(Pattern { engine, names, calls })
         vm.patterns.insert(key, index)
     }
     .Object(alloc(mut vm.heap, Cell { klass: vm.regexp_class, regexp: true, text, meta: index, home: options }))
@@ -88,30 +82,19 @@ priv fn sweep_patterns(mut vm: Vm) {
     }
 }
 
-priv fn match_index(vm: Vm, id: u64, key: Value) -> Value {
-    if key is .Int(_) { return key }
-    let name = method_text(vm, key)
-    let items = vm.heap.cells[id].items
-    for j in 0..items.len()/2 {
-        if items[2*j] is .Symbol(s) && vm.code.names[s] == name { return items[2*j+1] }
-    }
-    .Nil
-}
-
-priv fn match_group(vm: Vm, found: Value, key: Value) -> Value {
-    if found is .Object(id) && vm.heap.cells[id].extra is .Array(a) && match_index(vm, id, key) is .Int(index) {
-        let n = vm.heap.cells[a].items.len()
-        let pos = offset(n, index)
-        if index < 0 && pos == 0 { return .Nil }
-        return item_at(vm.heap.cells[a].items, pos)
-    }
-    .Nil
-}
-
 priv fn read_global(vm: Vm, name: str, sym: u64) -> Value {
     if name == "$!" { return vm.exception }
     if name == "$~" { return vm.last_match }
     if name == "$&" { return match_group(vm, vm.last_match, .Int(0)) }
+    if name == "$$+" && vm.last_match is .Object(id) {
+        let n = vm.heap.cells[id].bins.len()/2
+        while n > 1 {
+            n -= 1
+            let value = match_group(vm, vm.last_match, .Int(n.to_i64()))
+            if value != .Nil { return value }
+        }
+        return .Nil
+    }
     if name.len() > 1 && digit(name.byte(1)) && name != "$0" {
         let group = std.num.parse_i64(name[1..]) ?? -1
         return match_group(vm, vm.last_match, .Int(group))
@@ -119,43 +102,24 @@ priv fn read_global(vm: Vm, name: str, sym: u64) -> Value {
     vm.globals.lookup(sym) ?? .Nil
 }
 
-priv fn capture_count(hit: RubyHit) -> u64 { hit.raw.len() - hit.hidden.len() - hit.calls.len() }
-
-priv fn capture_slot(hit: RubyHit, index: u64) -> u64 {
-    let slot = index
-    for assertion in hit.hidden { if slot >= assertion.slot { slot += 1 } }
-    for call in hit.calls { if slot >= call.slot { slot += 1 } }
-    slot
+// MatchData retains a frozen subject even if a later gsub! changes the
+// receiver. Consecutive matches from one scan can share this snapshot.
+priv fn match_subject(mut vm: Vm, source: Value, text: str) -> Value {
+    if source is .String(id) && vm.heap.cells[id].frozen && vm.heap.cells[id].klass == 0 { return source }
+    let copy = if source is .String(id) { string_copy(mut vm.heap, id) } else { string_value(mut vm.heap, text.clone()) }
+    vm.heap.cells[cell_id(copy)].frozen = true
+    copy
 }
 
-priv fn capture_group(hit: RubyHit, index: u64) -> Option<regex.Span> {
-    if index == 0 { return .Some(hit.span) }
-    let slot = capture_slot(hit, index)
-    let span = hit.raw.get(slot)
-    if index <= hit.enclosing && span is .Some(capture) { return .Some(regex.Span { lo: 0, hi: capture.hi }) }
-    for call in hit.calls {
-        if call.original == slot && hit.raw.get(call.slot) is .Some(last) { span = .Some(last) }
-    }
-    span
-}
-
-priv fn record_match(mut vm: Vm, text: str, groups: RubyHit, source: Value, matcher: u64) -> Value {
+priv fn record_match(mut vm: Vm, text: str, groups: RubyHit, source: Value, pattern: Value) -> Value {
     let entries: Vec<Value> = []
     let positions: Vec<u64> = []
-    let named: Vec<Value> = []
+    let subject = cell_id(source)
     for i in 0..capture_count(groups) {
-        let slot = capture_slot(groups, i)
-        let names = vm.matchers[matcher].matcher.capture_names()
-        if slot > 0 && slot <= names.len() && !names[slot-1].is_empty() {
-            let key = names[slot-1].clone()
-            named.push(.Symbol(symbol_id(mut vm, key)))
-            named.push(.Int(i.to_i64()))
-        }
         if capture_group(groups, i) is .Some(span) {
-            let part = text[span.lo..span.hi].clone()
-            entries.push(if source is .String(id) { string_like(mut vm.heap, id, part) } else { string_value(mut vm.heap, part) })
-            positions.push(text[..span.lo].char_count())
-            positions.push(text[..span.hi].char_count())
+            entries.push(string_like(mut vm.heap, subject, text[span.lo..span.hi].clone()))
+            positions.push(span.lo)
+            positions.push(span.hi)
         } else {
             entries.push(.Nil)
             positions.push(NO_SLOT)
@@ -163,7 +127,7 @@ priv fn record_match(mut vm: Vm, text: str, groups: RubyHit, source: Value, matc
         }
     }
     let extra = array_value(mut vm.heap, entries)
-    let cell = Cell { klass: vm.match_class, extra, bins: positions, items: named }
+    let cell = Cell { klass: vm.match_class, matched: true, extra, bins: positions, items: [source, pattern] }
     vm.last_match = .Object(alloc(mut vm.heap, cell))
     vm.last_match
 }
@@ -172,17 +136,23 @@ priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predic
     if !predicate { vm.last_match = .Nil }
     if !is_regexp(vm, pattern) || string == .Nil { return if predicate { .False } else { .Nil } }
     if !(string is .String(_) | .Symbol(_)) { return problem(mut vm, "TypeError", "expected a String") }
-    let text = method_text(vm, string)
+    let original = method_text(vm, string)
+    let input = match_input(mut vm, string, original)
+    if vm.signal.kind != .Normal { return .Nil }
+    let text = if input.original.is_empty() { input.text } else { input.unicode }
     let index = vm.heap.cells[cell_id(pattern)].meta
     let start = offset(text.char_count(), from)
     if start > text.char_count() { return if predicate { .False } else { .Nil } }
     let pos = char_pos(text, start)
-    if predicate {
-        if vm.matchers[index].atomic.is_empty() && !vm.matchers[index].at_offset && vm.matchers[index].assertions.is_empty() && vm.matchers[index].exclusions.is_empty() { return boolean(regex.find_at(vm.matchers[index].matcher, text, pos).is_some()) }
-        return boolean(capture_at(vm.matchers[index], text, pos).is_some())
+    if predicate && vm.matchers[index].engine is .Linear(m) { return boolean(regex.find_at(m, text, pos).is_some()) }
+    let result = capture_at(vm.matchers[index], text, pos) catch {
+        regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
     }
-    let .Some(hit) = capture_at(vm.matchers[index], text, pos) else { return .Nil }
-    record_match(mut vm, text, hit, string, index)
+    if predicate { return boolean(result.is_some()) }
+    let .Some(raw) = result else { return .Nil }
+    let .Some(hit) = original_hit(raw, input) else { return .Nil }
+    let subject = match_subject(mut vm, string, input.text)
+    record_match(mut vm, input.text, hit, subject, pattern)
 }
 
 priv fn regexp_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
@@ -193,32 +163,10 @@ priv fn regexp_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
     let found = regexp_find(mut vm, pattern, string, 0, false)
     if op == .NotMatch { return boolean(found == .Nil) }
     if op == .CaseEq { return boolean(found != .Nil) }
-    if found is .Object(id) { return .Int(vm.heap.cells[id].bins[0].to_i64()) }
+    if found is .Object(id) { return .Int(capture_position(vm.heap, id, 0, false).to_i64()) }
     .Nil
 }
 
-priv fn match_method(mut vm: Vm, id: u64, name: str, first: Value) -> Value {
-    let found = Value.Object(id)
-    if name == "[]" { return match_group(vm, found, first) }
-    let .Array(a) = vm.heap.cells[id].extra else { return .Nil }
-    let n = vm.heap.cells[a].items.len()
-    if name == "size" || name == "length" { return .Int(n.to_i64()) }
-    if name == "to_a" || name == "captures" {
-        let start: u64 = if name == "captures" { 1 } else { 0 }
-        let items = vm.heap.cells[a].items.slice(start, n)
-        return array_value(mut vm.heap, items)
-    }
-    if name == "begin" || name == "end" {
-        if match_index(vm, id, first) is .Int(i) && i >= 0 && i.to_u64() < n {
-            let pos = i.to_u64() * 2
-            if name == "end" { pos += 1 }
-            let off = vm.heap.cells[id].bins[pos]
-            return if off == NO_SLOT { .Nil } else { .Int(off.to_i64()) }
-        }
-        return problem(mut vm, "IndexError", "invalid capture index")
-    }
-    no_method(mut vm, found, name)
-}
 test "regexp literals, flags, interpolation, captures and case" {
     let out = eval(r##"
         word = "ru"
@@ -257,8 +205,20 @@ priv fn expand_replacement(mut out: str, replacement: str, text: str, groups: Ru
 // Track the consumed prefix separately from the search position. After a
 // zero-width match, advance by one scalar without dropping it from the result.
 priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
-    let text = vm.heap.cells[id].text.clone()
-    let pattern = cell_id(args[0])
+    let original = vm.heap.cells[id].text.clone()
+    let input = match_input(mut vm, .String(id), original)
+    if vm.signal.kind != .Normal { return .Nil }
+    let text = input.text
+    let search = if input.original.is_empty() { input.text } else { input.unicode }
+    let literal = args[0] is .String(_)
+    let needle = ""
+    if args[0] is .String(s) {
+        let value = vm.heap.cells[s].text.clone()
+        let arg = match_input(mut vm, args[0], value)
+        if vm.signal.kind != .Normal { return .Nil }
+        needle = if arg.original.is_empty() { arg.text } else { arg.unicode }
+    }
+    let pattern = if literal { Value.Nil } else { args[0] }
     let split = name == "split"
     let scan_all = name == "scan"
     let limit = if arg_at(args, 1) is .Int(n) { n } else { 0 }
@@ -274,34 +234,60 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let pos: u64 = 0
     let fields: i64 = 1
     let replaced = false
+    let subject = Value.Nil
     let previous = vm.last_match
     vm.roots.push(previous)
     vm.last_match = .Nil
-    while pos <= text.len() && !(split && fields == limit) {
-        let index = vm.heap.cells[pattern].meta
-        let .Some(hit) = capture_at(vm.matchers[index], text, pos) else { break }
+    while pos <= search.len() && !(split && fields == limit) {
+        let found: Option<RubyHit> = .None
+        if literal {
+            let at = search.find_from(needle, pos) ?? NO_SLOT
+            if at == NO_SLOT { break }
+            if pattern == .Nil {
+                let source = string_value(mut vm.heap, quote_pattern(needle))
+                pattern = regexp_new(mut vm, [source])
+                if vm.signal.kind != .Normal { return .Nil }
+                vm.roots.push(pattern)
+            }
+            let raw = regex.Captures.span(at, at+needle.len())
+            found = .Some(RubyHit { raw: .Linear(raw), calls: [] })
+        } else {
+            let index = vm.heap.cells[cell_id(pattern)].meta
+            found = capture_at(vm.matchers[index], search, pos) catch {
+                regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+            }
+        }
+        let .Some(raw) = found else { break }
+        let .Some(range) = capture_group(raw, 0) else { break }
+        let .Some(hit) = original_hit(raw, input) else { break }
         let .Some(span) = capture_group(hit, 0) else { break }
-        pos = span.hi
+        pos = range.hi
         if span.lo == span.hi {
-            pos += if pos == text.len() { 1 } else { std.text.decode_char(text, pos).len }
+            pos += if pos == search.len() { 1 } else { std.text.decode_char(search, pos).len }
             if split && span.lo == prefix { continue }
         }
         if split {
-            let field = string_value(mut vm.heap, text[prefix..span.lo].clone())
+            let field = string_like(mut vm.heap, id, text[prefix..span.lo].clone())
             vm.heap.cells[array].items.push(field)
             fields += 1
             for i in 1..capture_count(hit) {
                 if capture_group(hit, i) is .Some(group) {
-                    let value = string_value(mut vm.heap, text[group.lo..group.hi].clone())
+                    let value = string_like(mut vm.heap, id, text[group.lo..group.hi].clone())
                     vm.heap.cells[array].items.push(value)
                 }
             }
         } else {
             replaced = true
-            let data = record_match(mut vm, text, hit, .String(id), index)
-            let matched = match_group(vm, data, .Int(0))
+            if subject == .Nil {
+                subject = match_subject(mut vm, .String(id), text)
+                vm.roots.push(subject)
+            }
+            let data = record_match(mut vm, text, hit, subject, pattern)
+            let matched = match_copy(mut vm, cell_id(data), 0)
+            vm.roots.push(data)
+            vm.roots.push(matched)
             if scan_all {
-                let value = if capture_count(hit) > 1 { match_method(mut vm, cell_id(data), "captures", .Nil) } else { matched }
+                let value = if capture_count(hit) > 1 { match_method(mut vm, cell_id(data), "captures", []) } else { matched }
                 if block != .Nil {
                     let _ = call_block(mut vm, block, [value])
                 } else { vm.heap.cells[array].items.push(value) }
@@ -318,6 +304,8 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                     expand_replacement(mut out, replacement, text, hit)
                 }
             }
+            let _ = vm.roots.pop() ?? .Nil
+            vm.last_match = vm.roots.pop() ?? .Nil
             if vm.signal.kind != .Normal { return .Nil }
         }
         prefix = span.hi
@@ -326,7 +314,7 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     if split {
         vm.last_match = previous
         if !text.is_empty() {
-            let field = string_value(mut vm.heap, text[prefix..].clone())
+            let field = string_like(mut vm.heap, id, text[prefix..].clone())
             vm.heap.cells[array].items.push(field)
         }
         if limit == 0 {
@@ -412,7 +400,7 @@ priv fn regexp_combine(mut vm: Vm, args: [Value]) -> Value {
 // match line boundaries. Translate only inline option groups in the pattern.
 priv fn matcher_options(text: str) -> str {
     if text == "(?!)" { return "\\b\\B" }
-    if !text.contains("(?") && !text.contains("\\") && !text.contains("[:") { return text.clone() }
+    if !text.contains("(?") && !text.contains("\\") && !text.contains("[:") && !text.contains("^") { return text.clone() }
     let out = ""
     let start: u64 = 0
     let i: u64 = 0
@@ -421,14 +409,14 @@ priv fn matcher_options(text: str) -> str {
         let c = text.byte(i)
         if c == '\\' {
             let d = byte_at(text, i+1)
-            if d is 's' | 'S' | 'd' | 'D' | 'w' | 'W' {
+            if d is 's' | 'S' | 'd' | 'D' | 'w' | 'W' | 'h' | 'H' {
                 // Ruby's shorthand classes are ASCII. POSIX classes use
                 // the encoding's character properties instead.
                 let chars = match d {
-                    's' | 'S' => "\\t-\\r\\x20", 'd' | 'D' => "0-9", _ => "a-zA-Z0-9_",
+                    's' | 'S' => "\\t-\\r\\x20", 'd' | 'D' => "0-9", 'h' | 'H' => "0-9a-fA-F", _ => "a-zA-Z0-9_",
                 }
                 out.push(text[start..i])
-                out.push(if d >= 'a' { "[$chars]" } else { "[^$chars]" })
+                out.push(if d < 'a' { "[^$chars]" } else if bracket { chars } else { "[$chars]" })
                 i += 2
                 start = i
                 continue
@@ -475,6 +463,15 @@ priv fn matcher_options(text: str) -> str {
         }
         if c == '[' { bracket = true }
         if c == ']' { bracket = false }
+        // Ruby has a line start at offset zero even on the empty string,
+        // but a trailing newline never introduces another line.
+        if !bracket && c == '^' {
+            out.push(text[start..i])
+            out.push("(?:\\A|^(?!\\z))")
+            i += 1
+            start = i
+            continue
+        }
         if !bracket && c == '(' && byte_at(text, i+1) == '?' {
             i += 2
             while i < text.len() && (text.byte(i) is 'm' | 'i' | 'x' | '-') {

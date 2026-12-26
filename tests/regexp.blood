@@ -1,0 +1,98 @@
+namespace blood_ruby
+
+test "line anchors skip the final newline while retaining the empty subject" {
+    check_ruby(r##"
+        ["", "\n", "a\n", "\n\n", "a\n\nb", "a\r\n", "é\n"].each do |s|
+          p [s.gsub(/^/, ">"), s.scan(/^$/), s.match?(/^/, s.length), s.scan(/a\n^/), s.scan(/^|\z/), s.scan(/(^)/)]
+        end
+        p "^α^\n".scan(/[\^]|[^\n^]/), "a\n\n".scan(/^(?!$)/)
+        "##, "[\">\", [\"\"], true, [], [\"\"], [[\"\"]]]\n[\">\\n\", [\"\"], false, [], [\"\", \"\"], [[\"\"]]]\n[\">a\\n\", [], false, [], [\"\", \"\"], [[\"\"]]]\n[\">\\n>\\n\", [\"\", \"\"], false, [], [\"\", \"\", \"\"], [[\"\"], [\"\"]]]\n[\">a\\n>\\n>b\", [\"\"], false, [\"a\\n\"], [\"\", \"\", \"\", \"\"], [[\"\"], [\"\"], [\"\"]]]\n[\">a\\r\\n\", [], false, [], [\"\", \"\"], [[\"\"]]]\n[\">é\\n\", [], false, [], [\"\", \"\"], [[\"\"]]]\n[\"^\", \"α\", \"^\"]\n[\"\"]\n")?
+}
+
+test "nested assertions, backreferences and atomic groups preserve captures" {
+    check_ruby(r##"
+        p "aabbcc dédé".scan(/(\w)\1/)
+        p "ααββγ".scan(/(?<dup>.)\k<dup>/)
+        p "cocoa coffee".match(/(?<x>[a-z]+)\k<x>/)[:x]
+        p "red_1a2, abc123".gsub(/(?<=\w)(\d)(?![a-z])/, '[\1]')
+        p "fooBar123456".scan(/(?=([A-Z][a-z]+))\w+?(?=\d)/)
+        p "abc abc".scan(/(a(?!zz)b)(?=c)/)
+        p "ab abcd".match(/(?<a>a)(?!xx)(?<b>b)/).to_a
+        p [/(?>a|ab)c/.match?("abc"), /(?:a|ab)c/.match?("abc")]
+        "##, "[[\"a\"], [\"b\"], [\"c\"]]\n[[\"α\"], [\"β\"]]\n\"co\"\n\"red_1a[2], abc[1][2][3]\"\n[[\"Bar\"]]\n[[\"ab\"], [\"ab\"]]\n[\"ab\", \"a\", \"b\"]\n[false, true]\n")?
+}
+
+test "named groups count characters and shorthand classes stay ASCII" {
+    check_ruby(r##"
+        p [/x$/.match?("x\n"), /x\z/.match?("x\n"), /x\Z/.match?("x\n")]
+        p "0a 1a 1é 3Fa".scan(/(?:\d|F)(?=[a-z])\w/)
+        p "é_1🚅\n".scan(/[\d_\w]/)
+        p "hi! ab11".scan(/(?<w>[a-z]+)\b/)
+        p "🚅a🚅🚅".match(/(.)\1/).offset(0)
+        p "ab".match?(/(?<=a)b/), "a".match?(/(?<![a-z])a/)
+        "##, "[true, false, true]\n[\"0a\", \"1a\", \"Fa\"]\n[\"_\", \"1\"]\n[[\"hi\"]]\n[2, 4]\ntrue\ntrue\n")?
+}
+
+test "match data retains immutable input and independent encoding-aware captures" {
+    check_ruby(r##"
+        s = +"éa日b!!"
+        re = /(?<u>a)(?<empty>x)?(?<v>日)(?<u>b)/
+        m = re.match(s)
+        s.replace("changed")
+        p [m.regexp.equal?(re),m.string,m.string.frozen?,m.string.equal?(m.string),m.pre_match,m.post_match,$`,$',$+]
+        p [m.regexp.names,re.named_captures,m.names,m.named_captures,m.named_captures(symbolize_names: true)]
+        p [m.match(:u),m.match_length(:v),m.offset(0),m.byteoffset(0),m.offset(2),m.byteoffset(:v),m.begin(:u),m.byteend(:v)]
+        p [m[1,2],m[-2..],m[-5],m[...2],m.values_at(:v, :u, 1..3, -1, -6)]
+        p [m.deconstruct,m.deconstruct_keys([:v,:empty]),m.deconstruct_keys(nil)]
+        p [m.to_a,m.to_s,m.inspect,m==m.dup,m.eql?(m.dup),m.hash==m.dup.hash]
+        m[1] << '!'
+        p m[1]
+        GC.start
+        p m.match(1),m.names,m.pre_match,m.regexp.source
+        "##, "[true, \"éa日b!!\", true, true, \"é\", \"!!\", \"é\", \"!!\", \"b\"]\n[[\"u\", \"empty\", \"v\"], {\"u\" => [1, 4], \"empty\" => [2], \"v\" => [3]}, [\"u\", \"empty\", \"v\"], {\"u\" => \"b\", \"empty\" => nil, \"v\" => \"日\"}, {u: \"b\", empty: nil, v: \"日\"}]\n[\"b\", 1, [1, 4], [2, 7], [nil, nil], [3, 6], 3, 6]\n[[\"a\", nil], [\"日\", \"b\"], nil, [\"a日b\", \"a\"], [\"日\", \"b\", \"a\", nil, \"日\", \"b\", nil]]\n[[\"a\", nil, \"日\", \"b\"], {v: \"日\", empty: nil}, {u: \"b\", empty: nil, v: \"日\"}]\n[[\"a日b\", \"a\", nil, \"日\", \"b\"], \"a日b\", \"#<MatchData \\\"a日b\\\" u:\\\"a\\\" empty:nil v:\\\"日\\\" u:\\\"b\\\">\", true, true, true]\n\"a\"\n\"a\"\n[\"u\", \"empty\", \"v\"]\n\"é\"\n\"(?<u>a)(?<empty>x)?(?<v>日)(?<u>b)\"\n")?
+}
+
+test "duplicate names select the final participating group and reject numbered references" {
+    check_ruby(r##"
+        re = /(?<x>A)|(B)(?<x>b)|(?<z>q)/
+        ["A", "Bb", "q"].each do |s|
+          m = s.match(re)
+          p [m, m[:x],m[:z], m.offset(:x),m.named_captures,m.values_at(:z, :x),re.named_captures]
+        end
+        begin
+          Regexp.new('(?<a>a)\1')
+        rescue RegexpError
+          puts "bad backref"
+        end
+        begin
+          "test".match(/test/)[:bad]
+        rescue IndexError => e
+          p e.message
+        end
+        "##, "[#<MatchData \"A\" x:\"A\" x:nil z:nil>, \"A\", nil, [0, 1], {\"x\" => \"A\", \"z\" => nil}, [nil, \"A\"], {\"x\" => [1, 2], \"z\" => [3]}]\n[#<MatchData \"Bb\" x:nil x:\"b\" z:nil>, \"b\", nil, [1, 2], {\"x\" => \"b\", \"z\" => nil}, [nil, \"b\"], {\"x\" => [1, 2], \"z\" => [3]}]\n[#<MatchData \"q\" x:nil x:nil z:\"q\">, nil, \"q\", [nil, nil], {\"x\" => nil, \"z\" => \"q\"}, [\"q\", nil], {\"x\" => [1, 2], \"z\" => [3]}]\nbad backref\n\"undefined group name reference: bad\"\n")?
+}
+
+test "literal substitutions and scans set the final match and clear a miss" {
+    check_ruby(r##"
+        text = +"he[[o"
+        text.gsub!("[", "]")
+        p [text,$~.string,$~.string.frozen?,$~.offset(0),$~.regexp == /\[/]
+        p "a.b.c.".scan("."),$~.offset(0)
+        p "ab".gsub("", "-"), $~.offset(0)
+        p "a!a!".gsub("a") { |a| $~[0] + "x" },$~.offset(0),$~[0]
+        p "a".sub("b", "c"), $~
+        p "é字".gsub("字", '<\&>'), $~.byteoffset(0)
+        "##, "[\"he]]o\", \"he[[o\", true, [3, 4], true]\n[\".\", \".\", \".\"]\n[5, 6]\n\"-a-b-\"\n[2, 2]\n\"ax!ax!\"\n[2, 3]\n\"a\"\n\"a\"\nnil\n\"é<字>\"\n[2, 5]\n")?
+}
+
+test "match objects keep their regexp alive through cache compaction" {
+    check_ruby(r##"
+        a = /(?<outer>a(?<inner>b))(?<x>z)?/.match("xxab")
+        50.times { |n| Regexp.new("zz#{n}") }
+        GC.start
+        p [a.names,a[:outer],a[:inner],a[:x],a.match_length(:x),a.deconstruct_keys([:x,:z,:inner])]
+        p [(a[:outer].replace("!")),a[1],a.dup[1],a.captures]
+        p /(?<y>x)(x)/.match("xx").to_a
+        p /(?'n'no)(?'n'yes)/.match("noyes").named_captures
+        "##, "[[\"outer\", \"inner\", \"x\"], \"ab\", \"b\", nil, nil, {x: nil}]\n[\"!\", \"ab\", \"ab\", [\"ab\", \"b\", nil]]\n[\"xx\", \"x\"]\n{\"n\" => \"yes\"}\n")?
+}

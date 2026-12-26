@@ -26,6 +26,11 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         return ""
     }
     match owner {
+        "MatchData" => """
+             == eql? hash [] begin end offset bytebegin byteend byteoffset to_a captures deconstruct deconstruct_keys
+             named_captures names size length match match_length regexp string pre_match post_match values_at
+        """,
+        "Regexp" => " == eql? hash source casefold? options match match? names named_captures ",
         "Kernel" => """
              to_s class inspect nil? object_id dup clone respond_to? freeze frozen? instance_variable_get
              instance_variable_set instance_variable_defined? instance_variables tap then extend send
@@ -56,7 +61,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              each each_pair keys values key? has_key? include? delete fetch clear merge update default
              default= default_proc default_proc= values_at fetch_values compact compact! except slice
             """,
-        "Enumerable" => " map select reject inject reduce find count each_with_index all? any? to_a include? sort_by ",
+        "Enumerable" =>  " map select reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
         "Range" => " begin end exclude_end? each include? to_a ",
         "Numeric" => " coerce ",
         "Integer" => " size bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ upto downto ",
@@ -288,6 +293,13 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
     if x is .Some(a) && y is .Some(b) {
         if a.owner != b.owner || a.kind != b.kind || a.closure != b.closure { return false }
         if a.id == b.id { return true }
+        if a.kind == .Native && a.owner == vm.match_class {
+            let first = vm.code.names[a.id]
+            let second = vm.code.names[b.id]
+            return ((first is "size" | "length") && (second is "size" | "length")) ||
+                   ((first is "==" | "eql?") && (second is "==" | "eql?")) ||
+                   ((first is "deconstruct" | "captures") && (second is "deconstruct" | "captures"))
+        }
         if a.kind == .Native && a.owner == vm.enumerable {
             let first = vm.code.names[a.id]
             let second = vm.code.names[b.id]

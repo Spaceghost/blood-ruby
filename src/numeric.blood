@@ -250,6 +250,10 @@ priv fn binary(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
     if op == .CaseEq && is_regexp(vm, a) { return regexp_op(mut vm, op, a, b) }
     if op == .CaseEq { return boolean(case_equal(vm, a, b)) }
     if op is .Gt | .Lt | .Ge | .Le | .Cmp {
+        if a is .Symbol(left) && b is .Symbol(right) {
+            let order: i64 = if left == right { 0 } else if vm.code.names[left] < vm.code.names[right] { -1 } else { 1 }
+            return int_op(mut vm, op, order, 0)
+        }
         if a is .Class(left) && b is .Class(right) {
             if left == right { return int_op(mut vm, op, 0, 0) }
             if ancestors(vm, left).contains(right) { return int_op(mut vm, op, -1, 0) }

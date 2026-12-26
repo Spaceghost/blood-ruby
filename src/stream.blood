@@ -83,7 +83,16 @@ priv fn stream_flags(mut vm: Vm, mode: Value, options: Value, mut state: OpenStr
     let flags: i64 = if state.writable { 2 } else { 0 }
     let encoding = pack_option(vm, options, "encoding")
     if encoding == .Nil { encoding = pack_option(vm, options, "external_encoding") }
-    let selected = if mode == .Nil { pack_option(vm, options, "mode") } else { mode }
+    let keyword = pack_option(vm, options, "mode")
+    if mode != .Nil && keyword != .Nil {
+        let _ = problem(mut vm, "ArgumentError", "mode specified twice")
+        return .None
+    }
+    let binary = pack_option(vm, options, "binmode")
+    let text = pack_option(vm, options, "textmode")
+    let selected = if mode == .Nil { keyword } else { mode }
+    let binary_flag = false
+    let text_flag = false
     if selected is .Int(n) { flags = n }
     else if selected != .Nil {
         let .String(id) = implicit_string(mut vm, selected) else { return .None }
@@ -97,24 +106,39 @@ priv fn stream_flags(mut vm: Vm, mode: Value, options: Value, mut state: OpenStr
         for i in 1..word.len() {
             match word.byte(i) {
                 '+' => { flags = (flags & -4) | 2 },
-                'b' => { state.binary = true },
-                't' => {},
+                'b' => { binary_flag = true },
+                't' => { text_flag = true },
                 'x' if word.byte(0) == 'w' => { flags = flags | 128 },
                 _ => { flags = -1 },
             }
         }
-        if flags < 0 {
+        if flags < 0 || (binary_flag && text_flag) {
             let _ = problem(mut vm, "ArgumentError", "invalid access mode $word")
             return .None
         }
-        if parts.len() > 1 && !parts[1].is_empty() { encoding = string_value(mut vm.heap, parts[1].clone()) }
+        if parts.len() > 1 && !parts[1].is_empty() {
+            if encoding != .Nil || pack_option(vm, options, "internal_encoding") != .Nil {
+                let _ = problem(mut vm, "ArgumentError", "encoding specified twice")
+                return .None
+            }
+            encoding = string_value(mut vm.heap, parts[1].clone())
+        }
     }
     if pack_option(vm, options, "flags") is .Int(extra) { flags = flags | extra }
     if flags < 0 || flags & 3 == 3 {
         let _ = problem(mut vm, "Errno::EINVAL", "Invalid argument")
         return .None
     }
-    if truth(pack_option(vm, options, "binmode")) { state.binary = true }
+    if (binary_flag && binary != .Nil) || (text_flag && text != .Nil) {
+        let why = if binary_flag { "binmode specified twice" } else { "textmode specified twice" }
+        let _ = problem(mut vm, "ArgumentError", why)
+        return .None
+    }
+    if (binary_flag && text != .Nil) || (text_flag && binary != .Nil) || (truth(binary) && truth(text)) {
+        let _ = problem(mut vm, "ArgumentError", "both textmode and binmode specified")
+        return .None
+    }
+    if binary_flag || truth(binary) { state.binary = true }
     if state.binary { state.encoding = .Binary }
     let .Some(enc) = stream_encoding(mut vm, encoding, state.encoding) else { return .None }
     state.encoding = enc
@@ -300,11 +324,7 @@ priv fn stream_read(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value need
         std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
     }
     if unit && !byte && !bytes.is_empty() {
-        let width = match state.encoding {
-            .Utf8 => utf8_span(bytes, 0),
-            .Gb18030 => gb_span(bytes, 0),
-            _ => 1,
-        }
+        let width = encoded_span(bytes, 0, state.encoding)
         bytes.truncate(std.num.max(1, width))
     }
     let eof = bytes.is_empty() && ((limit != NO_SLOT && limit > 0) || (!state.disk && vm.heap.cells[id].extra == .Nil))
@@ -372,7 +392,7 @@ priv fn stream_write(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value nee
             bytes = string_bytes(vm.heap.cells[i])
             if name == "putc" && !bytes.is_empty() {
                 let enc = vm.heap.cells[i].encoding
-                let width = if enc == .Utf8 { utf8_span(bytes, 0) } else if enc == .Gb18030 { gb_span(bytes, 0) } else { 1 }
+                let width = encoded_span(bytes, 0, enc)
                 bytes.truncate(std.num.max(1, width))
             }
         } else if name == "putc" {
@@ -740,8 +760,10 @@ priv fn file_transfer(mut vm: Vm, k: u64, name: str, args: [Value], block: Value
     if n < required || n > 3 || (truncate && n != 2) { return wrong_count(mut vm, n, required) }
     if name == "foreach" && block == .Nil { return enumerator(mut vm, .Class(k), name, args) }
     let offset = if !lines && n == 3 { args[2] } else { Value.Nil }
-    let mode = pack_option(vm, options, "mode")
-    if mode == .Nil {
+    // Forward an explicit keyword only once. Fill the positional slot
+    // with a synthesized mode only when the caller supplied none.
+    let mode = Value.Nil
+    if pack_option(vm, options, "mode") == .Nil {
         if truncate { mode = .Int(1) }
         else if writing && offset != .Nil { mode = .Int(65) }
         else {

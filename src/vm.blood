@@ -45,7 +45,8 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
     }
     if ins.z != 0 && !(recv is .Class(_)) { return problem(mut vm, "TypeError", "expected a class or module") }
     let owner = if ins.z != 0 && recv is .Class(k) { k } else { lexical_scope(frame) }
-    if vm.classes[owner].attached is .Class(original) { owner = original }
+    // `def self.foo` keeps the enclosing lexical scope. Inside `class << self`
+    // the singleton class owns its own constants and precedes the outer scopes.
     if !vm.deprecated.is_empty() && (vm.warnings.lookup("deprecated") ?? false) {
         let key = qualified(vm, owner, name)
         if vm.deprecated.contains(key) { emit_output(mut vm, true, "warning: constant $key is deprecated\n") }
@@ -157,7 +158,16 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 else { let _ = set_field(mut vm, f.receiver, y, value) }
             },
             .Global => {
-                vm.regs[x] = read_global(vm, vm.code.names[y], y)
+                if vm.last_match is .Object(id) && (vm.code.names[y] is "$$`" | "$$'") {
+                    let before = vm.code.names[y] == "$$`"
+                    vm.regs[x] = match_piece(mut vm, id, before)
+                } else {
+                    let value = read_global(vm, vm.code.names[y], y)
+                    if value is .String(id) && vm.code.names[y].len() > 1 &&
+                       ((vm.code.names[y].byte(1) is '&' | '+') || (digit(vm.code.names[y].byte(1)) && vm.code.names[y] != "$$0")) {
+                        vm.regs[x] = string_copy(mut vm.heap, id)
+                    } else { vm.regs[x] = value }
+                }
             },
             .SetGlobal => {
                 let value = vm.regs[x]

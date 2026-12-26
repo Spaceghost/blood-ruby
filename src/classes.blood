@@ -221,8 +221,11 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if name == "[]" && inherits(vm, k, 10) { return hash_constructor(mut vm, k, args) }
     if k == 14 && name == "nesting" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
-        let scopes = vm.code.functions[vm.frames[vm.frames.len()-1].fun].nesting
+        let frame = vm.frames[vm.frames.len()-1]
+        let scopes = vm.code.functions[frame.fun].nesting
         let items: Vec<Value> = []
+        let owner = lexical_scope(frame)
+        if vm.classes[owner].attached != .Nil { items.push(.Class(owner)) }
         let i = scopes.len()
         while i > 0 {
             i -= 1
@@ -281,7 +284,9 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     }
     if k == vm.regexp_class && name == "last_match" {
         if args.len() == 0 { return vm.last_match }
-        return match_group(vm, vm.last_match, args[0])
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        if vm.last_match is .Object(i) { return match_method(mut vm, i, "[]", args) }
+        return .Nil
     }
     if name == "superclass" { return if k == vm.basic { .Nil } else { .Class(vm.classes[k].parent) } }
     if vm.classes[k].name == "Warning" && (name == "[]" || name == "[]=") {
@@ -320,6 +325,15 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if name.starts_with("__") && vm.classes[k].name == "OpenSSL" {
         return openssl_call(mut vm, k, name, args)
     }
+    if vm.classes[k].name == "Etc" && name == "__sysconf" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let .Int(key) = args[0] else { return problem(mut vm, "TypeError", "expected a system configuration key") }
+        if key < 0 || key > 2147483647 { return problem(mut vm, "Errno::EINVAL", "Invalid argument") }
+        if HostFiles.sysconf(key.to_i32()) is .Some(value) { return .Int(value) }
+        return .Nil
+    }
+    if vm.classes[k].name == "StringScanner" && name == "__match_bytes" { return scan_bytes(mut vm, args) }
+    if vm.classes[k].name == "Socket" && (name is "__ip_bytes" | "__ip_text") { return socket_ip(mut vm, name, args) }
     if vm.classes[k].name == "Process" { return process_method(mut vm, k, name, args) }
     if k == vm.encoding_class { return encoding_class_method(mut vm, name, args) }
     if k == vm.dir_class { return dir_method(mut vm, k, name, args, block) }

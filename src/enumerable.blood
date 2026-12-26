@@ -70,7 +70,7 @@ priv fn enumerable_name(name: str) -> bool {
         "each" | "each_slice" | "each_cons" | "reverse_each" | "each_pair" | "each_with_index" | "each_with_object" |
         "each_key" | "each_value" | "map" | "map!" | "collect" | "collect!" | "flat_map" |
         "keep_if" | "delete_if" | "reject!" | "select!" | "filter!" |
-        "filter_map" | "select" | "filter" | "reject" | "find" | "detect" | "find_index" |
+        "grep" | "grep_v" | "filter_map" | "select" | "filter" | "reject" | "find" | "detect" | "find_index" |
         "any?" | "all?" | "none?" | "one?" | "count" | "reduce" | "inject" | "sum" |
         "min" | "max" | "min_by" | "max_by" | "sort_by" | "group_by" | "partition" |
         "take_while" | "drop_while" | "tally" | "to_a" | "entries" => true,
@@ -212,7 +212,10 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     let compare = by_key || name == "min" || name == "max"
     let was_hash = it.source == .Hash
     let dict_result = grouping || (was_hash && selecting)
-    let output_array = transform || selecting || name == "flat_map" || name == "filter_map" ||
+    let grep = name == "grep" || name == "grep_v"
+    if grep && args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let matcher = if grep { symbol_id(mut vm, "===") } else { NO_SLOT }
+    let output_array = grep || transform || selecting || name == "flat_map" || name == "filter_map" ||
         name == "take_while" || name == "drop_while" || name == "entries" || name == "to_a" ||
         name == "partition" || name == "sort_by"
     let count_arg = args.len() > 0
@@ -301,6 +304,21 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
             }
             if vm.signal.kind != .Normal { return .Nil }
             vm.roots[root] = acc
+            i += 1
+            continue
+        }
+        if grep {
+            let hit = if !has_block && is_regexp(vm, first) && (item is .String(_) | .Symbol(_)) {
+                regexp_find(mut vm, first, item, 0, true)
+            } else if first is .Range(id) && find_method(vm, first, matcher).is_none() {
+                boolean(in_range(mut vm, id, item))
+            } else { send(mut vm, first, matcher, [item], .Nil) }
+            if vm.signal.kind != .Normal { return .Nil }
+            if truth(hit) != (name == "grep_v") {
+                let value = if has_block { call_block(mut vm, block, [item]) } else { item }
+                if vm.signal.kind != .Normal { return .Nil }
+                vm.heap.cells[cell_id(out)].items.push(value)
+            }
             i += 1
             continue
         }

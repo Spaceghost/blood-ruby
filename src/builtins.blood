@@ -122,10 +122,8 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         if name == "match" && found != .Nil && block != .Nil { return call_block(mut vm, block, [found]) }
         return found
     }
-    if recv is .Object(i) && vm.heap.cells[i].klass == vm.match_class &&
-       (name == "[]" || name == "size" || name == "length" || name == "begin" ||
-        name == "end" || name == "captures" || name == "to_a") {
-        return match_method(mut vm, i, name, first)
+    if recv is .Object(i) && vm.heap.cells[i].klass == vm.match_class && match_api(name) {
+        return match_method(mut vm, i, name, args)
     }
     if recv is .Object(i) && vm.classes[vm.heap.cells[i].klass].parent == vm.struct_class &&
        (name == "[]" || name == "[]=" || name == "members" || name == "length" || name == "size" ||
@@ -138,6 +136,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         if name == "source" {
             let text = vm.heap.cells[id].text.clone()
             return string_value(mut vm.heap, text)
+        }
+        if name == "names" || name == "named_captures" {
+            let index = vm.heap.cells[id].meta
+            return named_captures(mut vm, index, .Nil, name, args)
         }
         if name == "casefold?" { return boolean(vm.heap.cells[id].home & 1 != 0) }
         if name == "options" { return .Int(vm.heap.cells[id].home.to_i64()) }
@@ -270,7 +272,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
     }
     if recv is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class {
         if name == "name" { return string_value(mut vm.heap, vm.heap.cells[i].text.clone()) }
-        if name == "ascii_compatible?" { return .True }
+        if name == "ascii_compatible?" { return boolean(!wide_encoding(vm.heap.cells[i].encoding)) }
         if name == "dummy?" { return .False }
     }
     if recv is .Class(k) { return class_method(mut vm, k, name, args, block) }

@@ -48,6 +48,7 @@ priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value ne
         return problem(mut vm, "NotImplementedError", "$name is unavailable")
     }
     if name == "pid" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         return .Int(vm.pid)
     }
     if name == "clock_gettime" {
