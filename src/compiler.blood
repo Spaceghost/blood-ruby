@@ -45,8 +45,12 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     }
     if n.k == .For {
         b.locals.push("")
-        b.fun.required = 1
-        b.fun.positional = 1
+        if nodes[n.c].k == .Parallel {
+            b.fun.rest = 0
+        } else {
+            b.fun.required = 1
+            b.fun.positional = 1
+        }
     }
     if n.k == .Def || n.k == .Block {
         for arg in n.list {
@@ -89,7 +93,7 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
         }
     }
     b.fun.unpack = (b.fun.positional + b.fun.post > 1) || (b.fun.rest != NO_SLOT && b.fun.positional + b.fun.post > 0) ||
-                   (n.k == .Block && n.text == ",")
+                   (n.k == .Block && n.text == ",") || (n.k == .For && b.fun.rest != NO_SLOT)
     gather(mut b, nodes, body, 0)?
     if n.k == .Block && n.text == "" && n.list.is_empty() && (b.implicit_it || b.implicit != 0) {
         let args: Vec<str> = []
@@ -120,7 +124,10 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
             }
         }
     }
-    if n.k == .For { write_var(mut b, mut prog, nodes[n.c], 0)? }
+    if n.k == .For {
+        if nodes[n.c].k == .Parallel { gen_pattern(mut b, mut prog, nodes, n.c, 0, dst)? }
+        else { write_var(mut b, mut prog, nodes[n.c], 0)? }
+    }
     generate(mut b, mut prog, nodes, body, dst)?
     simple(mut b, .Finish, dst, 0, n.line)
     let index = prog.functions.len()
@@ -314,8 +321,15 @@ priv fn gen_case(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, d
         let arm = nodes[arm_id]
         let hits: Vec<u64> = []
         for val in arm.list {
-            generate(mut b, mut prog, nodes, val, dst + 1)?
-            if n.a != 0 { emit(mut b, .CaseEq, dst + 1, dst + 1, dst, 0, arm.line) }
+            let splat = nodes[val].k == .Splat
+            let source = if splat { nodes[val].a } else { val }
+            generate(mut b, mut prog, nodes, source, dst + 1)?
+            if splat {
+                emit(mut b, .CaseSplat, dst + 1, dst + 1, dst, if n.a == 0 { 0 } else { 1 }, arm.line)
+            } else if n.a != 0 {
+                let name = intern(mut prog, "===")
+                emit(mut b, .CaseEq, dst + 1, dst + 1, dst, name, arm.line)
+            }
             hits.push(branch(mut b, .If, dst + 1, arm.line))
         }
         let skip = branch(mut b, .Jump, 0, arm.line)
@@ -526,6 +540,10 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
             reserve_slots(mut b, dst + 2)
             simple(mut b, .Proc, dst + 1, block, ln)
             emit(mut b, .Call, dst, each, 0, PASS_BLOCK | BLOCK_LITERAL, ln)
+        },
+        .AtEnd => {
+            let fun = compile_scope(mut prog, b, nodes, n.a)?
+            simple(mut b, .AtEnd, dst, fun, ln)
         },
         .Def | .Block => {
             let fun = compile_scope(mut prog, b, nodes, id)?

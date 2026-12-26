@@ -153,6 +153,7 @@ priv struct Vm {
     gc_profile: bool = false
     gc_samples: Vec<GcSample> = []
     at_exit: Vec<Value> = []
+    end_blocks: Map<u64, bool> = Map.new()
     finalizing: bool = false
     matchers: Vec<Pattern> = []
     patterns: Map<str, u64> = Map.new()

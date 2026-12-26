@@ -218,7 +218,10 @@ priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predic
 priv fn regexp_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
     let pattern = if is_regexp(vm, a) { a } else { b }
     let string = if is_regexp(vm, a) { b } else { a }
-    if op == .CaseEq && !(string is .String(_) | .Symbol(_)) { return .False }
+    if op == .CaseEq && !(string is .String(_) | .Symbol(_)) {
+        vm.last_match = .Nil
+        return .False
+    }
     if a is .String(_) && b is .String(_) { return problem(mut vm, "TypeError", "expected a Regexp") }
     let found = regexp_find(mut vm, pattern, string, 0, false)
     if op == .NotMatch { return boolean(found == .Nil) }

@@ -41,7 +41,9 @@ priv fn parse_loop(mut p: Parser) -> u64 fails { Syntax } {
     let text = token_text(mut p)
     let target: u64 = 0
     if text == "for" {
-        target = variable(mut p)?
+        target = if at_offset(p, 1, ",") || at(p, "*") || at(p, "(") {
+            pattern_list(mut p, "in", 0)?
+        } else { variable(mut p)? }
         expect(mut p, "in")?
     }
     let cond = expression(mut p, 1, false)?
@@ -63,7 +65,10 @@ priv fn parse_case(mut p: Parser) -> u64 fails { Syntax } {
         let matches: Vec<u64> = []
         loop {
             newlines(mut p)
-            matches.push(expression(mut p, 1, true)?)
+            if accept(mut p, "*") {
+                let a = expression(mut p, 1, true)?
+                matches.push(add_node(mut p, Node { k: .Splat, line: at_line, a }))
+            } else { matches.push(expression(mut p, 1, true)?) }
             if !accept(mut p, ",") { break }
         }
         header_end(mut p, "then")?
@@ -106,9 +111,12 @@ priv fn protected_body(mut p: Parser) -> u64 fails { Syntax } {
 
 priv fn param_default(mut p: Parser, close: str) -> u64 fails { Syntax } {
     let old = p.block_default
+    let lambda = p.lambda_default
+    if close == "->" { p.lambda_default = p.depth + 1 }
     if close == "|" { p.block_default = p.depth + 1 }
     let id = expression(mut p, 3, false)?
     p.block_default = old
+    p.lambda_default = lambda
     id
 }
 
@@ -143,6 +151,7 @@ priv fn params(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
             }
         } else if accept(mut p, "=") {
             if mode != 0 { fail unexpected(p, "a parameter without default") }
+            newlines(mut p)
             default_id = param_default(mut p, close)?
         }
         list.push(add_node(mut p, Node { k: .Param, text, line, a: default_id, b: mode }))
@@ -328,6 +337,14 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
         return add_node(mut p, Node { k: .Unary, line, text, a })
     }
     if t != .Word || body_end(p) || at(p, "do") || at(p, "then") { fail unexpected(p, "expression") }
+    if at(p, "BEGIN") { fail unexpected(p, "BEGIN only at toplevel") }
+    if accept(mut p, "END") {
+        expect(mut p, "{")?
+        let body = statement_list(mut p)?
+        expect(mut p, "}")?
+        let block = add_node(mut p, Node { k: .Block, line, a: body, text: "END" })
+        return add_node(mut p, Node { k: .AtEnd, line, a: block })
+    }
     if at(p, "if") || at(p, "unless") { return parse_if(mut p)? }
     if at(p, "while") || at(p, "until") || at(p, "for") { return parse_loop(mut p)? }
     if at(p, "def") { return parse_def(mut p)? }
@@ -367,7 +384,9 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     if at(p, "return") || at(p, "break") || at(p, "next") {
         let k: Form = if at(p, "return") { .Return } else if at(p, "break") { .Break } else { .Next }
         p.pos += 1
-        let a: u64 = if command_arg(p) || at(p, "(") || at(p, "{") { comma_values(mut p)? } else { 0 }
+        let a: u64 = if command_arg(p) || at(p, "(") || at(p, "{") || at(p, "-") || at(p, "+") {
+            comma_values(mut p)?
+        } else { 0 }
         return add_node(mut p, Node { k, line, a })
     }
     let text = token_text(mut p)

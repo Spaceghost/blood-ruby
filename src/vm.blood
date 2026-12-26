@@ -107,6 +107,38 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
     problem(mut vm, "NameError", "uninitialized constant $name")
 }
 
+// Splat conversion uses to_a. A nil conversion keeps the original object,
+// while splatting nil itself contributes no items.
+priv fn splat_operand(mut vm: Vm, item: Value) -> Value needs { RubyRuntime } {
+    if item is .Array(_) | .Nil { return item }
+    let sym = symbol_id(mut vm, "to_a")
+    if find_method(vm, item, sym).is_none() && !(item is .Hash(_) | .Range(_)) { return item }
+    let array = send(mut vm, item, sym, [], .Nil)
+    if vm.signal.kind != .Normal || array is .Array(_) { return array }
+    if array == .Nil { return item }
+    problem(mut vm, "TypeError", "to_a must return an Array")
+}
+
+priv fn case_splat(mut vm: Vm, operand: Value, target: Value, compare: bool) -> Value needs { RubyRuntime } {
+    let items = splat_operand(mut vm, operand)
+    if vm.signal.kind != .Normal || items == .Nil { return .False }
+    let len = if items is .Array(id) { vm.heap.cells[id].items.len() } else { 1 }
+    let sym = symbol_id(mut vm, "===")
+    for i in 0..len {
+        let item = items
+        if items is .Array(id) {
+            if i >= vm.heap.cells[id].items.len() { break }
+            item = vm.heap.cells[id].items[i]
+        }
+        let hit = if !compare { item }
+            else if find_method(vm, item, sym).is_some() { send(mut vm, item, sym, [target], .Nil) }
+            else { operator_value(mut vm, .CaseEq, item, target) }
+        if vm.signal.kind != .Normal { return .Nil }
+        if truth(hit) { return .True }
+    }
+    .False
+}
+
 priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
     let f = vm.frames[fi]
     let base = f.base
@@ -229,12 +261,9 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .Append | .Extend => {
                 let item = vm.regs[base + y]
                 let id = cell_id(vm.regs[x])
-                if ins.op == .Extend && !(item is .Array(_) | .Nil) && vm.code.symbols.lookup("to_a") is .Some(sym) &&
-                   (find_method(vm, item, sym).is_some() || (item is .Hash(_) | .Range(_))) {
-                    let array = send(mut vm, item, sym, [], .Nil)
+                if ins.op == .Extend {
+                    item = splat_operand(mut vm, item)
                     if vm.signal.kind != .Normal { continue }
-                    if array is .Array(_) { item = array }
-                    else if array != .Nil { let _ = problem(mut vm, "TypeError", "to_a must return an Array"); continue }
                 }
                 if ins.op == .Extend && item is .Array(j) {
                     let len = vm.heap.cells[j].items.len()
@@ -455,6 +484,15 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     }
                 }
             },
+            .AtEnd => {
+                // Iterating over one END instruction still registers it once.
+                if !vm.end_blocks.contains(y) {
+                    let block = make_proc(mut vm, fi, y)
+                    vm.end_blocks.insert(y, true)
+                    vm.at_exit.push(block)
+                }
+                vm.regs[x] = .Nil
+            },
             .Proc => {
                 let block = make_proc(mut vm, fi, y)
                 vm.regs[x] = block
@@ -522,6 +560,12 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .Finish => { return .Leave(vm.regs[x]) },
             .Protect => {
                 vm.handlers.push(Handler { frame: f.serial, start_pc: pc, end_pc: ins.w, rescue_pc: y, ensure_pc: z, previous: vm.exception })
+            },
+            .CaseSplat => {
+                let item = vm.regs[base + y]
+                let target = vm.regs[base + z]
+                let result = case_splat(mut vm, item, target, ins.w != 0)
+                vm.regs[x] = result
             },
             .Rescue => vm.regs[x] = vm.exception,
             .RescueMatch => {

@@ -8,8 +8,8 @@ priv enum Op {
     Up, SetUp, Defined, Global, SetGlobal, Const, SetConst, Ivar, SetIvar,
     Array, Append, Extend, Hash, HashPut, HashMerge, Range, Join, Get, Set, Destructure, Rest,
     Add, Sub, Mul, Div, Mod, Pow, Eq, Ne, Lt, Le, Gt, Ge, Cmp,
-    BitAnd, BitOr, Xor, Shl, Shr, CaseEq, Match, NotMatch, Neg, Pos, Not, Invert,
-    Jump, Transfer, Unless, If, IfNil, HasArg, HasKeyword, Call, Proc, Define, OpenClass,
+    BitAnd, BitOr, Xor, Shl, Shr, CaseEq, CaseSplat, Match, NotMatch, Neg, Pos, Not, Invert,
+    Jump, Transfer, Unless, If, IfNil, HasArg, HasKeyword, Call, Proc, AtEnd, Define, OpenClass,
     Return, Break, Next, Redo, Finish, Protect, Rescue, RescueMatch, ClearError, Reraise,
     Ensure, EndEnsure
 }
@@ -163,7 +163,7 @@ priv fn gather(mut b: Builder, nodes: Vec<Node>, id: u64, depth: u64) fails { Sy
             gather(mut b, nodes, n.a, depth + 1)?
             return
         },
-        .For => declare(mut b, nodes[n.c]),
+        .For => declare_pattern(mut b, nodes, n.c, false),
         .Rescue => declare(mut b, nodes[n.b]),
         _ => (),
     }

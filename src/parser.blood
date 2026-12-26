@@ -8,7 +8,7 @@ priv enum Form {
     Name, Defined, Ivar, Global, Const, Array, Hash, Pair, Range, Send, SafeSend,
     Unary, Binary, Assign, Parallel, Seq, If, While, For, Case, When,
     Return, Break, Next, Redo, Def, Class, Module, Block, Param, Yield, Super,
-    Begin, Rescue, Splat, KwSplat, BlockArg
+    Begin, Rescue, Splat, KwSplat, BlockArg, AtEnd
 }
 
 priv struct Node {
@@ -28,6 +28,8 @@ priv struct Parser {
     nodes: Vec<Node> = []
     depth: u64 = 0
     block_default: u64 = 0
+    lambda_default: u64 = 0
+    begin_depth: u64 = 0
 }
 
 priv fn add_node(mut p: Parser, move n: Node) -> u64 {
@@ -89,7 +91,10 @@ priv fn body_end(p: Parser) -> bool {
 }
 
 priv fn header_end(mut p: Parser, delimiter: str) fails { Syntax } {
-    if !accept(mut p, delimiter) && !separator(p) { fail unexpected(p, "newline or '$delimiter'") }
+    if delimiter == "then" && kind(p) == .Newline {
+        newlines(mut p)
+        let _ = accept(mut p, delimiter)
+    } else if !accept(mut p, delimiter) && !separator(p) { fail unexpected(p, "newline or '$delimiter'") }
     separators(mut p)
 }
 
@@ -97,11 +102,28 @@ priv fn statement_list(mut p: Parser) -> u64 fails { Syntax } {
     separators(mut p)
     let line = here(p)
     let list: Vec<u64> = []
+    let before: Vec<u64> = []
     while !body_end(p) {
-        let expr = statement(mut p)?
-        list.push(expr)
+        if at(p, "BEGIN") {
+            if p.depth != 0 || p.begin_depth >= 64 { fail unexpected(p, "BEGIN only at toplevel") }
+            let at_line = here(p)
+            p.pos += 1
+            expect(mut p, "{")?
+            p.begin_depth += 1
+            before.push(statement_list(mut p)?)
+            p.begin_depth -= 1
+            expect(mut p, "}")?
+            list.push(add_node(mut p, Node { k: .Nil, line: at_line }))
+        } else {
+            list.push(statement(mut p)?)
+        }
         if !body_end(p) && !separator(p) { fail unexpected(p, "end of statement") }
         separators(mut p)
+    }
+    // BEGIN shares this scope and runs first, in source order.
+    if !before.is_empty() {
+        for id in list { before.push(id) }
+        list = before
     }
     add_node(mut p, Node { k: .Seq, line, list })
 }
@@ -165,6 +187,7 @@ priv fn statement(mut p: Parser) -> u64 fails { Syntax } {
         }
         let array = add_node(mut p, Node { k: .Array, list: values, line })
         p.nodes[id].b = array
+        return modifier(mut p, id)?
     }
     id
 }
@@ -257,14 +280,15 @@ priv fn trailing_hash(mut p: Parser) -> u64 fails { Syntax } {
 
 priv fn modifier(mut p: Parser, body: u64) -> u64 fails { Syntax } {
     let line = here(p)
-    if at(p, "if") || at(p, "unless") || at(p, "while") || at(p, "until") {
+    let result = body
+    while at(p, "if") || at(p, "unless") || at(p, "while") || at(p, "until") {
         let text = token_text(mut p)
         newlines(mut p)
         let cond = expression(mut p, 1, true)?
         let k: Form = if text == "while" || text == "until" { .While } else { .If }
-        return add_node(mut p, Node { k, text, line, a: cond, b: body })
+        result = add_node(mut p, Node { k, text, line, a: cond, b: result })
     }
-    body
+    result
 }
 
 priv fn precedence(p: Parser) -> u64 {
@@ -335,7 +359,9 @@ priv fn argument(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
         key = add_node(mut p, Node { k: .Symbol, text, line })
     } else {
         key = expression(mut p, 3, allow_do)?
-        if !accept(mut p, "=>") { return key }
+        if p.nodes[key].k == .Interpolate && !p.tokens[p.pos].space && accept(mut p, ":") {
+            key = add_node(mut p, Node { k: .Send, line, a: key, text: "to_sym" })
+        } else if !accept(mut p, "=>") { return key }
     }
     newlines(mut p)
     let value = if named && (at(p, ",") || at(p, ")") || at(p, "}") || at(p, "]")) {
@@ -428,6 +454,7 @@ priv fn postfix(mut p: Parser, start: u64, allow_do: bool) -> u64 fails { Syntax
             let sep = token_text(mut p)
             newlines(mut p)
             let text = if at(p, "(") { "call" } else { method_name(mut p)? }
+            if text == "[]" && !p.tokens[p.pos].space && accept(mut p, "=") { text.push("=") }
             if sep == "::" && is_const(text) && !at(p, "(") {
                 lhs = add_node(mut p, Node { k: .Const, line, text, a: lhs })
             } else {
@@ -441,9 +468,11 @@ priv fn postfix(mut p: Parser, start: u64, allow_do: bool) -> u64 fails { Syntax
             let list = argument_list(mut p, "]", true)?
             lhs = add_node(mut p, Node { k: .Send, line, text: "[]", a: lhs, list })
         } else if (at(p, "{") || (allow_do && at(p, "do"))) &&
-                  (p.nodes[lhs].k is .Send | .Name | .SafeSend | .Super) && p.nodes[lhs].b == 0 {
+                  p.lambda_default != p.depth && p.nodes[lhs].b == 0 &&
+                  ((p.nodes[lhs].k is .Send | .Name | .SafeSend | .Super) ||
+                   (p.nodes[lhs].k == .Const && p.nodes[lhs].a == 0 && !p.nodes[lhs].text.starts_with("::"))) {
             let block = parse_block(mut p)?
-            if p.nodes[lhs].k == .Name { p.nodes[lhs].k = .Send }
+            if p.nodes[lhs].k is .Name | .Const { p.nodes[lhs].k = .Send }
             p.nodes[lhs].b = block
         } else {
             break

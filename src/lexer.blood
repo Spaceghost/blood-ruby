@@ -211,13 +211,17 @@ priv fn literal_start(l: Scanner, s: str, space: bool) -> bool {
     let prev = l.tokens[l.tokens.len() - 1]
     if prev.kind is .Newline | .Head | .Middle { return true }
     if prev.kind == .Op {
-        return prev.s != ")" && prev.s != "]" && prev.s != "}" && prev.s != "." && prev.s != "&." && (prev.s != ":" || space)
+        if prev.s == ":" && !space {
+            let size = l.tokens.len()
+            return size > 1 && !prev.space && (l.tokens[size-2].kind is .Word | .Text | .Tail)
+        }
+        return prev.s != ")" && prev.s != "]" && prev.s != "}" && prev.s != "." && prev.s != "&."
     }
     if prev.kind != .Word { return false }
     match prev.s {
         "when" | "if" | "unless" | "while" | "until" | "return" | "then" | "else" |
         "elsif" | "case" | "yield" | "and" | "or" | "not" | "in" | "do" => true,
-        "def" | "self" | "true" | "false" | "nil" | "end" => false,
+        "def" | "self" | "true" | "false" | "nil" | "end" | "class" => false,
         _ => {
             let after = byte_at(s, l.pos + 1)
             if !space || (after is ' ' | '\n' | '\r' | '\t' | '=' | 0) { return false }
@@ -382,12 +386,17 @@ priv fn scan(mut l: Scanner, s: str, depth: u64) fails { Syntax } {
                 continue
             }
             if c == '%' {
-                let tagged = next is 'q' | 'Q' | 'w' | 'W' | 'i' | 'I' | 'r' | 's'
+                let tagged = next is 'q' | 'Q' | 'w' | 'W' | 'i' | 'I' | 'r' | 's' | 'x'
                 let delim = if tagged { start + 2 } else { start + 1 }
                 let d = byte_at(s, delim)
                 if d > 32 && (!ident(d) || (tagged && d == '_')) && (tagged || d != '=') {
                     l.pos = delim
-                    if next == 's' {
+                    if next == 'x' {
+                        l.tokens.push(Token { kind: .Word, s: "`", line, col, space })
+                        l.tokens.push(Token { kind: .Op, s: "(", line, col, space: false })
+                        quoted(mut l, s, 'Q', false, depth)?
+                        l.tokens.push(Token { kind: .Op, s: ")", line, col, space: false })
+                    } else if next == 's' {
                         l.tokens.push(Token { kind: .Op, s: ":", line, col, space })
                         quoted(mut l, s, 'q', false, depth)?
                     } else {

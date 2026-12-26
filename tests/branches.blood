@@ -1,0 +1,137 @@
+namespace blood_ruby
+
+test "Case splats call to_a and compare in order even with private matchers" {
+    check_ruby(r##"
+        class Matcher
+          private
+          def ===(item)
+            puts item
+            item == :yes
+          end
+        end
+        class Cases
+          def to_a
+            [false, 0..3, Matcher.new, /^yes(.*)/]
+          end
+        end
+        [2, :yes, "yes!", 5, nil, false].each do |item|
+          p case item
+            when *[], *nil, *Cases.new, *Symbol then [:hit, $1]
+            else :miss
+            end
+        end
+        p case
+          when *[nil, false] then 1
+          when *[nil, 0]
+            then 2
+          end
+        p case :yes
+          when Matcher.new, raise("later")
+            then true
+          end
+        "##, "[:hit, nil]\nyes\n[:hit, nil]\nyes!\n[:hit, \"!\"]\n5\n:miss\n\n:miss\n[:hit, nil]\n2\nyes\ntrue\n")?
+}
+
+test "Assignment receivers and chained modifiers" {
+    check_ruby(r##"
+        data = {}
+        data.[]=(:k, 4)
+        p data
+        x = 1, 2 if data[:k] == 4
+        p x
+        [true, false].each do |enabled|
+          p :enabled unless
+            false if enabled
+        end
+        "##, "{k: 4}\n[1, 2]\n:enabled\n")?
+}
+
+test "For loops destructure arrays and multiple yielded values in the outer scope" {
+    check_ruby(r##"
+        for k,v in {a: 1, b: 2}
+          p [k,v]
+        end
+        p [k,v]
+        for pre,*mid,post in [[1,2,3,4], [5], [6,7]]
+          p [pre,mid,post]
+        end
+        class YieldValues
+          def each
+            yield 1, 2
+            yield [3, 4]
+          end
+        end
+        for a,b in YieldValues.new
+          p [a,b]
+        end
+        "##, "[:a, 1]\n[:b, 2]\n[:b, 2]\n[1, [2, 3], 4]\n[5, [], nil]\n[6, [], 7]\n[1, 2]\n[3, 4]\n")?
+}
+
+test "Interpolated labels, capitalized calls and custom command literals" {
+    check_ruby(r##"
+        def After
+          yield
+        end
+        def params(key=
+          "red")
+          {"#{key}_name": 3, colors:%w[red blue]}
+        end
+        class Helper
+          class <<self
+            def data(**opts)
+              opts.keys
+            end
+          end
+        end
+        After do
+          p params
+          key = "flag"
+          p Helper.data("#{key}_on": true)
+        end
+        def `(word)
+          word.reverse
+        end
+        p %x{say #{1+2}}
+        "##, "{red_name: 3, colors: [\"red\", \"blue\"]}\n[:flag_on]\n\"3 yas\"\n")?
+}
+
+test "Return accepts a spaced unary sign" {
+    check_ruby(r##"
+        def offset(n)
+          return - (n + 1)
+        end
+        p offset(4)
+        "##, "-5\n")?
+}
+
+test "BEGIN shares top-level state and END registers once with at_exit" {
+    check_ruby(r##"
+        p $order
+        BEGIN { $order = :early; values = [:start] }
+        BEGIN { values << :second }
+        values << :normal
+        p eval("BEGIN {x = values.last}; x")
+        3.times { END { p :once } }
+        END { p values }
+        at_exit { p :last }
+        values << :after
+        begin
+          eval "1.times { BEGIN { 1 } }"
+        rescue SyntaxError
+          puts "nested"
+        end
+        "##, ":early\n:normal\nnested\n:last\n[:start, :second, :normal, :after]\n:once\n")?
+}
+
+test "Bare lambda defaults end before the body opens" {
+    check_ruby(r##"
+        module A
+          B = :b
+        end
+        def fallback
+          :ok
+        end
+        p (-> x=A::B { x }).call
+        p (-> x=fallback { x }).call
+        "##, ":b\n:ok\n")?
+}
