@@ -1,0 +1,516 @@
+namespace blood_ruby
+
+priv fn ensure_time(mut vm: Vm) needs { RubyRuntime } {
+    if vm.time_loaded { return }
+    vm.time_loaded = true
+    eval_library(mut vm, "<internal:Time>", r##"
+class Time
+  include Comparable
+
+  MONTHS = %w[January February March April May June July August September October November December].freeze
+  DAYS = %w[Sunday Monday Tuesday Wednesday Thursday Friday Saturday].freeze
+  SHORT_MONTHS = MONTHS.map { |name| name[0, 3] }.freeze
+  SHORT_DAYS = DAYS.map { |name| name[0, 3] }.freeze
+  BILLION = 1000000000
+
+  class << self
+    def __number(value)
+      if value.is_a?(String) || value.nil?
+        raise TypeError, "can't convert #{value.class} into an exact number"
+      end
+      return value if value.is_a?(Integer) || value.is_a?(Rational)
+      return value.to_r if value.is_a?(Float) || value.respond_to?(:to_r)
+      return value.to_int if value.respond_to?(:to_int)
+      raise TypeError, "can't convert #{value.class} into an exact number"
+    end
+
+    def __integer(value)
+      return value if value.is_a?(Integer)
+      return Integer(value, 10) if value.is_a?(String)
+      return value.to_int if value.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{value.class} into Integer"
+    end
+
+    def __month(value)
+      if value.is_a?(String)
+        i = SHORT_MONTHS.index(value.capitalize)
+        return i + 1 if i
+      end
+      __integer(value)
+    end
+
+    def __parse_iso(text, precision = 9, strict = false)
+      parsed = /\A([+-]?\d{4,})(?:-(\d\d)-(\d\d)(?:[Tt ](\d\d):(\d\d):(\d\d)(?:\.(\d+))?(?: ?([+-]\d\d(?::?\d\d(?::?\d\d)?)?|[Zz]|UTC))?)?)?\z/.match(text)
+      if !parsed || (strict && !parsed[4])
+        raise ArgumentError, "invalid time: #{text.inspect}"
+      end
+      year = parsed[1].to_i
+      month = parsed[2] ? parsed[2].to_i : 1
+      day = parsed[3] ? parsed[3].to_i : 1
+      sec = parsed[6].to_i
+      digits = parsed[7]
+      unless precision.nil?
+        precision = __integer(precision)
+        digits = digits[0, precision] if digits && precision >= 0 && precision < digits.size
+      end
+      if digits && !digits.empty?
+        raise ArgumentError, "precision too large" if digits.size > 1024
+        sec += Rational(digits.to_i, 10 ** digits.size)
+      end
+      zone = parsed[8]
+      zone = "Z" if zone == "z"
+      [__parts([year, month, day, parsed[4].to_i, parsed[5].to_i, sec]), zone]
+    end
+
+    def __parts(args)
+      if args.length == 10
+        sec, min, hour, day, month, year = args
+        usec = nil
+      else
+        year, month, day, hour, min, sec, usec = args
+      end
+      year = __integer(year)
+      month = month.nil? ? 1 : __month(month)
+      day = day.nil? ? 1 : __integer(day)
+      hour = hour.nil? ? 0 : __integer(hour)
+      min = min.nil? ? 0 : __integer(min)
+      sec = 0 if sec.nil?
+      sec = sec.is_a?(String) ? __integer(sec) : __number(sec)
+      if usec
+        usec = usec.is_a?(String) ? __integer(usec) : __number(usec)
+        sec += usec * Rational(1, 1000000)
+      end
+      raise ArgumentError, "mday out of range" unless day >= 1 && day <= 31
+      raise ArgumentError, "hour out of range" if hour < 0 || hour > 24 || (hour == 24 && (min != 0 || sec != 0))
+      raise ArgumentError, "min out of range" if min < 0 || min > 59
+      raise ArgumentError, "sec out of range" if sec < 0 || sec >= 61
+      days = Time.__days(year, month) + day - 1
+      days * 86400 + hour * 3600 + min * 60 + sec
+    end
+
+    def __build(seconds, zone, wall = false)
+      t = allocate
+      t.__send__(:__set_time, seconds, zone, wall)
+      t
+    end
+
+    def at(value, subsec = nil, unit = :microsecond, **options)
+      zone = options[:in]
+      if value.is_a?(Time)
+        raise TypeError, "can't convert Time into an exact number" unless subsec.nil?
+        return __build(value.to_r, zone || value.__send__(:__timezone))
+      end
+      seconds = __number(value)
+      unless subsec.nil?
+        divisor = case unit
+        when :microsecond, :usec then 1000000
+        when :millisecond then 1000
+        when :nanosecond, :nsec then BILLION
+        else raise ArgumentError, "unexpected unit: #{unit}"
+        end
+        seconds += __number(subsec) * Rational(1, divisor)
+      end
+      __build(seconds, zone)
+    end
+
+    def utc(*fields)
+      raise ArgumentError, "wrong number of arguments" unless (fields.size >= 1 && fields.size <= 8) || fields.size == 10
+      __build(__parts(fields), :utc)
+    end
+    alias gm utc
+
+    def local(*fields)
+      raise ArgumentError, "wrong number of arguments" unless (fields.size >= 1 && fields.size <= 8) || fields.size == 10
+      __build(__parts(fields), nil, true)
+    end
+    alias mktime local
+
+    def now(**options)
+      __build(Rational(Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond), BILLION), options[:in])
+    end
+
+    def __fixed(zone)
+      return :utc if zone == :utc
+      if zone.is_a?(String)
+        return :utc if ["Z","UTC","-00","-0000","-00:00","-00:00:00"].include?(zone)
+        if zone.size == 1
+          i = "ABCDEFGHIKLMNOPQRSTUVWXY".index(zone)
+          return (i < 12 ? i + 1 : 11 - i) * 3600 if i
+        end
+        parsed = /\A([+-])(\d\d)(?::?(\d\d)(?::?(\d\d))?)?\z/.match(zone)
+        raise ArgumentError, "invalid utc_offset" unless parsed
+        minutes = parsed[3].to_i
+        seconds = parsed[4].to_i
+        raise ArgumentError, "invalid utc_offset" if minutes > 59 || seconds > 59
+        value = parsed[2].to_i * 3600 + minutes * 60 + seconds
+        value = -value if parsed[1] == "-"
+      else
+        value = __number(zone)
+      end
+      raise ArgumentError, "utc_offset out of range" if value.abs >= 86400
+      value
+    end
+
+    def __local(value, wall)
+      zone = ENV["TZ"]
+      if zone && (zone == "UTC" || zone == "Etc/UTC" || zone == "GMT" || zone.empty?)
+        return [0, zone == "GMT" ? "GMT" : "UTC", false]
+      end
+      if zone && (match = /\A([A-Za-z]{3,})([+-]?\d+)(?::(\d+)(?::(\d+))?)?\z/.match(zone))
+        seconds = match[2].to_i.abs * 3600 + match[3].to_i * 60 + match[4].to_i
+        return [match[2].start_with?("-") ? seconds : -seconds, match[1], false]
+      end
+      epoch = value.floor
+      offset = Time.__zone_offset(epoch)
+      offset = Time.__zone_offset(epoch - offset) if wall
+      winter = Time.__zone_offset(epoch - 15778800)
+      summer = Time.__zone_offset(epoch + 15778800)
+      [offset, offset == 0 ? "UTC" : nil, offset > winter || offset > summer]
+    end
+  end
+
+  def initialize(*args, **options)
+    zone = options[:in]
+    if args.empty?
+      clock = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
+      __set_time(Rational(clock, BILLION), zone, false)
+    elsif args.length == 1 && args.first.is_a?(String)
+      precision = options.fetch(:precision, 9)
+      value, parsed_zone = Time.__parse_iso(args.first, precision)
+      __set_time(value, parsed_zone || zone, true)
+    else
+      raise ArgumentError, "wrong number of arguments" if args.size > 7
+      if args.length == 7
+        raise ArgumentError, "timezone argument given twice" if zone
+        zone = args.pop
+      end
+      __set_time(Time.__parts(args), zone, true)
+    end
+  end
+  private :initialize
+
+  def __set_time(seconds, zone, wall)
+    @utc = false
+    @timezone = zone
+    @dst = false
+    @zone = nil
+    if zone.nil?
+      @offset, @zone, @dst = Time.__local(seconds, wall)
+    elsif zone.respond_to?(:utc_to_local) || zone.respond_to?(:local_to_utc)
+      base = Time.at(seconds.floor, in: "UTC")
+      @offset = wall ? seconds.floor - zone.local_to_utc(base).to_i : zone.utc_to_local(base).to_i - seconds.floor
+      @zone = zone
+    else
+      @offset = Time.__fixed(zone)
+      if @offset == :utc
+        @offset = 0
+        @utc = true
+        @zone = "UTC"
+        @timezone = :utc
+      end
+    end
+    @epoch = wall ? seconds - @offset : seconds
+    civil = (@epoch + @offset).floor
+    @days = civil / 86400
+    @year, @month, @day = Time.__civil(@days)
+    @hour = civil % 86400 / 3600
+    @min = civil % 3600 / 60
+    @sec = civil % 60
+    self
+  end
+  private :__set_time
+
+  def __timezone
+    @timezone
+  end
+  private :__timezone
+
+  attr_reader :year, :month, :day, :hour, :min, :sec, :zone
+  alias mon month
+  alias mday day
+
+  def wday
+    (@days + 4) % 7
+  end
+
+  def yday
+    @days - Time.__days(@year, 1) + 1
+  end
+
+  def sunday?
+    wday == 0
+  end
+  def monday?
+    wday == 1
+  end
+  def tuesday?
+    wday == 2
+  end
+  def wednesday?
+    wday == 3
+  end
+  def thursday?
+    wday == 4
+  end
+  def friday?
+    wday == 5
+  end
+  def saturday?
+    wday == 6
+  end
+
+  def to_i
+    @epoch.floor
+  end
+  alias tv_sec to_i
+
+  def to_r
+    @epoch.to_r
+  end
+
+  def to_f
+    @epoch.to_f
+  end
+
+  def subsec
+    f = @epoch - to_i
+    f == 0 ? 0 : f
+  end
+
+  def nsec
+    (subsec * BILLION).floor
+  end
+  alias tv_nsec nsec
+
+  def usec
+    (subsec * 1000000).floor
+  end
+  alias tv_usec usec
+
+  def utc_offset
+    @offset
+  end
+  alias gmt_offset utc_offset
+  alias gmtoff utc_offset
+
+  def utc?
+    @utc
+  end
+  alias gmt? utc?
+
+  def dst?
+    @dst
+  end
+  alias isdst dst?
+
+  def getutc
+    self.class.__build(@epoch, :utc)
+  end
+  alias getgm getutc
+
+  def getlocal(zone = nil)
+    self.class.__build(@epoch, zone)
+  end
+
+  def utc
+    return self if @utc
+    __set_time(@epoch, :utc, false)
+  end
+  alias gmtime utc
+
+  def localtime(zone = nil)
+    return self if zone.nil? && @timezone.nil?
+    __set_time(@epoch, zone, false)
+  end
+
+  def to_a
+    [sec, min, hour, day, month, year, wday, yday, dst?, zone]
+  end
+
+  def <=>(other)
+    return @epoch <=> other.to_r if other.is_a?(Time)
+    return nil unless other.respond_to?(:<=>)
+    result = other <=> self
+    result && -result
+  end
+
+  def ==(other)
+    other.is_a?(Time) && @epoch == other.to_r
+  end
+  alias eql? ==
+
+  def hash
+    to_r.hash
+  end
+
+  def +(duration)
+    raise TypeError, "time + time?" if duration.is_a?(Time)
+    Time.__build(@epoch + Time.__number(duration), @timezone)
+  end
+
+  def -(other)
+    return (@epoch - other.to_r).to_f if other.is_a?(Time)
+    Time.__build(@epoch - Time.__number(other), @timezone)
+  end
+
+  def __quantize(n, mode)
+    n = Time.__integer(n)
+    raise ArgumentError, "negative ndigits given" if n < 0
+    return Time.__build(@epoch, @timezone) if n > 1024
+    scale = 10 ** n
+    scaled = @epoch * scale
+    scaled += Rational(1, 2) if mode == :round
+    result = mode == :ceil ? scaled.ceil : scaled.floor
+    Time.__build(Rational(result, scale), @timezone)
+  end
+  private :__quantize
+
+  def round(n = 0)
+    __quantize(n, :round)
+  end
+  def ceil(n = 0)
+    __quantize(n, :ceil)
+  end
+  def floor(n = 0)
+    __quantize(n, :floor)
+  end
+end
+class Time
+  def __numeric_offset(colons)
+    offset = @offset.round
+    sign = offset < 0 ? "-" : "+"
+    offset = offset.abs
+    hours = (offset / 3600).to_s.rjust(2, "0")
+    minutes = (offset / 60 % 60).to_s.rjust(2, "0")
+    seconds = (offset % 60).to_s.rjust(2, "0")
+    result = sign + hours
+    return result + minutes if colons == 0
+    return result if colons == 3 && minutes == "00" && seconds == "00"
+    result += ":" + minutes
+    result += ":" + seconds if colons == 2 || (colons == 3 && seconds != "00")
+    result
+  end
+
+  def __iso_week
+    thursday = @days + 3 - ((wday + 6) % 7)
+    year = Time.__civil(thursday)[0]
+    [year, (thursday - Time.__days(year, 1)) / 7 + 1]
+  end
+
+  def __fraction(n)
+    return "" if n == 0
+    raise ArgumentError, "precision too large" if n > 1024
+    (subsec * (10 ** n)).floor.to_s.rjust(n, "0")
+  end
+
+  def __token(token)
+    letter = token[-1]
+    flags = token[1, token.size - 2]
+    width = flags.delete("^0-9").to_i
+    raise Errno::ERANGE, "format width too large" if width > 1048576
+    width = 0 if flags == "0"
+    pad = "0"
+    base = 0
+    case letter
+    when "%" then value = "%"
+    when "n" then value = "\n"
+    when "t" then value = "\t"
+    when "Y" then value = year; base = year < 0 ? 5 : 4
+    when "C" then value = year / 100; base = 2
+    when "y" then value = year % 100; base = 2
+    when "m" then value = month; base = 2
+    when "B" then value = MONTHS[month - 1]
+    when "b", "h" then value = SHORT_MONTHS[month - 1]
+    when "d", "e" then value = day; base = 2; pad = " " if letter == "e"
+    when "j" then value = yday; base = 3
+    when "H", "k" then value = hour; base = 2; pad = " " if letter == "k"
+    when "I", "l" then value = (hour + 11) % 12 + 1; base = 2; pad = " " if letter == "l"
+    when "P" then value = hour >= 12 ? "pm" : "am"
+    when "p" then value = hour >= 12 ? "PM" : "AM"
+    when "M" then value = min; base = 2
+    when "S" then value = sec; base = 2
+    when "N" then return __fraction(width > 0 ? width : 9)
+    when "L" then return __fraction(width > 0 ? width : 3)
+    when "z" then return __numeric_offset(flags.count(":"))
+    when "Z" then value = @zone.to_s
+    when "A" then value = DAYS[wday]
+    when "a" then value = SHORT_DAYS[wday]
+    when "w" then value = wday
+    when "u" then value = wday == 0 ? 7 : wday
+    when "U" then value = (yday + 6 - wday) / 7; base = 2
+    when "W" then value = (yday + 6 - (wday + 6) % 7) / 7; base = 2
+    when "G" then value = __iso_week[0]; base = 4
+    when "g" then value = __iso_week[0] % 100; base = 2
+    when "V" then value = __iso_week[1]; base = 2
+    when "s" then value = to_i
+    when "c" then value = strftime("%a %b %e %T %Y")
+    when "D", "x" then value = strftime("%m/%d/%y")
+    when "F" then value = strftime("%Y-%m-%d")
+    when "v" then value = strftime("%e-%b-%Y")
+    when "r" then value = strftime("%I:%M:%S %p")
+    when "R" then value = strftime("%H:%M")
+    when "T", "X" then value = strftime("%H:%M:%S")
+    when "+" then value = token
+    else return token
+    end
+    pad = " " if base == 0
+    pad = " " if flags.include?("_")
+    pad = "0" if flags.include?("0")
+    text = value.to_s
+    text = text.upcase if flags.include?("^")
+    text = letter == "p" || letter == "Z" ? text.downcase : text.upcase if flags.include?("#")
+    return text if flags.include?("-")
+    width = base if width == 0
+    return text if width <= text.length
+    if pad == "0" && text.start_with?("-")
+      "-" + text[1, text.size].rjust(width - 1, "0")
+    else
+      text.rjust(width, pad)
+    end
+  end
+  private :__numeric_offset, :__iso_week, :__fraction, :__token
+
+  def strftime(format)
+    format = format.to_str unless format.is_a?(String)
+    format.gsub(/%[-_0^#:]*\d*[EO]?[a-zA-Z%+]/) { |token| __token(token) }
+  end
+
+  def iso8601(precision = 0)
+    result = strftime("%FT%T")
+    result += "." + __fraction(precision) if precision > 0
+    result + (utc? ? "Z" : __numeric_offset(1))
+  end
+  alias xmlschema iso8601
+
+  def asctime
+    strftime("%a %b %e %T %Y")
+  end
+  alias ctime asctime
+
+  def to_s
+    strftime(@utc ? "%F %T UTC" : "%F %T %z")
+  end
+
+  def inspect
+    part = strftime("%F %T")
+    unless subsec == 0
+      scaled = subsec * BILLION
+      if scaled == scaled.floor
+        part += "." + __fraction(9).sub(/0+\z/, "")
+      else
+        part += " " + subsec.to_s
+      end
+    end
+    part + (@utc ? " UTC" : " " + __numeric_offset(0))
+  end
+
+  def deconstruct_keys(keys)
+    items = {year: year, month: month, day: day, yday: yday, wday: wday, hour: hour,
+             min: min, sec: sec, subsec: subsec, dst: dst?, zone: zone}
+    return items if keys.nil?
+    raise TypeError, "expected Array or nil" unless keys.is_a?(Array)
+    items.slice(*keys)
+  end
+end
+    "##)
+}

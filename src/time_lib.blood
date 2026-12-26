@@ -1,0 +1,89 @@
+namespace blood_ruby
+
+priv fn require_time(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.lookup("Time::ZONE_HOURS").is_some() { return .False }
+    eval_library(mut vm, "<internal:time>", r##"
+require "date"
+
+class Time
+  ZONE_HOURS = {"GMT"=>0, "UT"=>0, "UTC"=>0, "Z"=>0, "EST"=>-5, "EDT"=>-4,
+    "CST"=>-6, "CDT"=>-5, "MST"=>-7, "MDT"=>-6, "PST"=>-8, "PDT"=>-7}.freeze
+
+  class << self
+    def xmlschema(text)
+      value, zone = __parse_iso(text.strip, nil, true)
+      __build(value, zone, true)
+    end
+    alias iso8601 xmlschema
+
+    def zone_offset(zone, year = nil)
+      key = zone.upcase
+      return ZONE_HOURS[key] * 3600 if ZONE_HOURS.key?(key)
+      value = __fixed(key)
+      value == :utc ? 0 : value
+    rescue ArgumentError
+      nil
+    end
+
+    def rfc2822(text)
+      source = text.strip.sub(/\s*\([^()]*\)\z/, "")
+      m = /\A(?:[a-zA-Z]{3},\s*)?(\d{1,2})\s+([a-zA-Z]{3})\s+(\d{2,})\s+(\d\d)\s*:\s*(\d\d)(?:\s*:\s*(\d\d))?\s+([a-zA-Z]{1,3}|[+-]\d\d:?\d\d)\z/.match(source)
+      raise ArgumentError, "not RFC 2822 compliant" unless m
+      year = m[3].to_i
+      year += year < 50 ? 2000 : 1900 if m[3].length < 4
+      offset = zone_offset(m[7])
+      raise ArgumentError, "unknown timezone" unless offset
+      zone = ["-0000", "UTC", "Z", "UT"].include?(m[7].upcase) ? "UTC" : offset
+      new(year, m[2], m[1].to_i, m[4].to_i, m[5].to_i, m[6].to_i, zone)
+    end
+    alias rfc822 rfc2822
+
+    def httpdate(text)
+      s = text.strip
+      if s.end_with?("GMT")
+        if m = /\A[A-Za-z]+, (\d\d)-([A-Za-z]{3})-(\d\d) (\d\d):(\d\d):(\d\d) GMT\z/.match(s)
+          y = m[3].to_i
+          return utc(y < 70 ? 2000 + y : 1900 + y, m[2], m[1], m[4], m[5], m[6])
+        end
+        return rfc2822(s).utc
+      end
+      m = /\A[A-Za-z]{3} ([A-Za-z]{3})\s+(\d{1,2}) (\d\d):(\d\d):(\d\d) (\d{4})\z/.match(s)
+      raise ArgumentError, "not RFC 2616 compliant" unless m
+      utc(m[6], m[1], m[2], m[3], m[4], m[5])
+    end
+
+    def parse(text, now = self.now)
+      text = text.strip
+      if text.match?(/\A[+-]?\d{4,}(?:-|\z)/)
+        return new(text, precision: nil)
+      end
+      if m = /\A(\d{1,2}):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:\s*([+-]\d\d:?\d\d|Z|UTC))?\z/.match(text)
+        sec = m[3].to_i
+        sec += Rational(m[4].to_i, 10 ** m[4].size) if m[4]
+        return new(now.year, now.month, now.day, m[1], m[2], sec, m[5])
+      end
+      rfc2822(text)
+    end
+  end
+
+  def to_time
+    self
+  end
+
+  def httpdate
+    getutc.strftime("%a, %d %b %Y %T GMT")
+  end
+
+  def rfc2822
+    strftime(utc? ? "%a, %d %b %Y %T -0000" : "%a, %d %b %Y %T %z")
+  end
+  alias rfc822 rfc2822
+end
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "time.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

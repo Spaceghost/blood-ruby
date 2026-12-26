@@ -1,0 +1,35 @@
+namespace blood_ruby
+
+// Keep days and subsecond precision separate. A signed nanosecond clock
+// spans only a few centuries, while Ruby accepts much wider civil dates.
+priv fn calendar(mut vm: Vm, name: str, args: [Value]) -> Value needs { std.sys.Clock } {
+    let .Int(n) = arg_at(args, 0) else { return problem(mut vm, "TypeError", "expected an integer") }
+    if name == "__civil" {
+        if n < std.time.CIVIL_MIN_DAY || n > std.time.CIVIL_MAX_DAY { return too_large(mut vm) }
+        let d = std.time.civil_from_days(n)
+        return array_value(mut vm.heap, [.Int(d.year.to_i64()), .Int(d.month.to_i64()), .Int(d.day.to_i64())])
+    }
+    if name == "__days" {
+        let .Int(month) = arg_at(args, 1) else { return problem(mut vm, "TypeError", "expected a month") }
+        if n < -2147483648 || n > 2147483647 { return too_large(mut vm) }
+        if month < 1 || month > 12 { return problem(mut vm, "ArgumentError", "mon out of range") }
+        let m = month.to_u8()
+        if m < 1 || m > 12 { return problem(mut vm, "ArgumentError", "mon out of range") }
+        let date = std.time.date(n.to_i32(), m, 1) catch {
+            std.Malformed { .. } => { return problem(mut vm, "ArgumentError", "invalid date") }
+        }
+        return .Int(std.time.days_from_civil(date))
+    }
+    // Outside the clock's range, use a year with the same Gregorian
+    // calendar. Do not wrap a wide integer into an unrelated timestamp.
+    let seconds = n
+    if n < -9223372036 || n > 9223372036 {
+        seconds = n % 12622780800
+        if seconds < -6311390400 { seconds += 12622780800 }
+        if seconds > 6311390400 { seconds -= 12622780800 }
+    }
+    let offset = std.sys.Clock.zone_offset(std.time.Timestamp { ns: seconds * 1000000000 }) catch {
+        std.sys.IoError { .. } => { return problem(mut vm, "ArgumentError", "local timezone unavailable") }
+    }
+    .Int(offset)
+}

@@ -99,6 +99,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "ruby2_keywords_hash" | "ruby2_keywords_hash?" => obj is .Class(k) && inherits(vm, k, 10),
         "call" | "arity" | "lambda?" | "ruby2_keywords" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
+        "to_r" => numeric(obj) || (obj is .String(_) | .Nil),
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
         "encoding" | "valid_encoding?" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "grapheme_clusters" | "each_grapheme_cluster" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
@@ -221,6 +222,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             let query = if name == "methods" { "instance_methods" } else { name }
             .Some(instance_query(mut vm, k, query, args))
         },
+        "to_r" if recv == .Nil => .Some(to_ratio(mut vm, .Int(0))),
         "respond_to_missing?" => .Some(.False),
         "respond_to?" => {
             let key = method_text(vm, first)

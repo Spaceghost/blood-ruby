@@ -199,6 +199,9 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if (name == "__track" || name == "__release") && vm.classes[k].name == "Tempfile" {
         return temporary_owner(mut vm, k, name == "__track", args)
     }
+    if (name is "__days" | "__civil" | "__zone_offset") && vm.classes[k].name == "Time" {
+        return calendar(mut vm, name, args)
+    }
     if name == "allocate" { return allocate_instance(mut vm, k, args) }
     if vm.classes[k].uninitialized && (name == "new" || name == "superclass") {
         return problem(mut vm, "TypeError", "uninitialized class")

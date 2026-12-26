@@ -111,6 +111,7 @@ priv struct Vm {
     masked: Map<u64, bool> = Map.new()
     custom_index: bool = false
     set_loaded: bool = false
+    time_loaded: bool = false
     threads: bool = false
     loop_budget: u64 = 1024
     random_class: u64 = NO_SLOT
@@ -222,6 +223,18 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
     let _ = create_class(mut vm, "SystemStackError", exc, false)
     let _ = create_class(mut vm, "Math", 0, true)
+    vm.constants.insert("Float::INFINITY", .Float(std.f64.INFINITY))
+    vm.constants.insert("Float::NAN", .Float(std.f64.NAN))
+    vm.constants.insert("Float::EPSILON", .Float(std.f64.EPSILON))
+    vm.constants.insert("Float::MAX", .Float(std.f64.MAX))
+    vm.constants.insert("Float::MIN", .Float(std.f64.MIN_POSITIVE))
+    vm.constants.insert("Float::DIG", .Int(15))
+    vm.constants.insert("Float::RADIX", .Int(2))
+    vm.constants.insert("Float::MANT_DIG", .Int(53))
+    vm.constants.insert("Float::MIN_EXP", .Int(-1021))
+    vm.constants.insert("Float::MAX_EXP", .Int(1024))
+    vm.constants.insert("Float::MIN_10_EXP", .Int(-307))
+    vm.constants.insert("Float::MAX_10_EXP", .Int(308))
     vm.constants.insert("Math::PI", .Float(std.f64.PI))
     vm.constants.insert("Math::E", .Float(std.f64.E))
     let kernel = create_class(mut vm, "Kernel", 0, true)
@@ -317,6 +330,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("RUBY_DESCRIPTION", desc)
     vm.constants.insert("RUBY_PATCHLEVEL", .Int(0))
     init_rbconfig(mut vm)
+    let _ = create_class(mut vm, "Time", 0, false)
     let file = string_value(mut vm.heap, vm.code.file.clone())
     let zero = symbol_id(mut vm, "$0")
     vm.globals.insert(zero, file)

@@ -1,0 +1,543 @@
+namespace blood_ruby
+
+priv fn require_date(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.lookup("Date").is_some() { return .False }
+    eval_library(mut vm, "<internal:date>", r##"
+class Date
+  include Comparable
+  class Error < ArgumentError; end
+  ITALY = 2299161
+  ENGLAND = 2361222
+  JULIAN = Float::INFINITY
+  GREGORIAN = -Float::INFINITY
+  MONTHNAMES = ([nil] + Time::MONTHS).freeze
+  ABBR_MONTHNAMES = ([nil] + Time::SHORT_MONTHS).freeze
+  DAYNAMES = Time::DAYS
+  ABBR_DAYNAMES = Time::SHORT_DAYS
+
+  class << self
+    def gregorian_leap?(year)
+      year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    end
+    alias leap? gregorian_leap?
+
+    def julian_leap?(year)
+      year % 4 == 0
+    end
+
+    def __first(year, month, start)
+      greg = Time.__days(year, month) + 2440588
+      return greg if greg >= start
+      y = month <= 2 ? year + 4799 : year + 4800
+      m = (month + 9) % 12
+      365 * y + y / 4 + (153 * m + 2) / 5 - 32082
+    end
+
+    def __civil(number, start)
+      return Time.__civil(number - 2440588) if number >= start
+      c = number + 32082
+      y = (4 * c + 3) / 1461
+      e = c - (1461 * y) / 4
+      m = (5 * e + 2) / 153
+      d = e - (153 * m + 2) / 5 + 1
+      [y - 4800 + m / 10, m + 3 - 12 * (m / 10), d]
+    end
+
+    def __number(year, month, day, start)
+      year = Time.__integer(year)
+      month = Time.__integer(month)
+      month += 13 if month < 0
+      raise Error, "invalid date" if month < 1 || month > 12
+      day = Time.__integer(day)
+      if day < 0
+        raise Error, "invalid date" if day < -31
+        next_y = month == 12 ? year + 1 : year
+        next_m = month == 12 ? 1 : month + 1
+        number = __first(next_y, next_m, start) + day
+        y, m = __civil(number, start)
+        raise Error, "invalid date" if y != year || m != month
+        return number
+      end
+      raise Error, "invalid date" if day == 0 || day > 31
+      number = Time.__days(year, month) + 2440588 + day - 1
+      number = __first(year, month, start) + day - 1 if number < start
+      raise Error, "invalid date" unless __civil(number, start) == [year, month, day]
+      number
+    end
+
+    def __create(number, start, offset = 0)
+      result = allocate
+      result.__send__(:__date_init, number, start, offset)
+      result
+    end
+
+    def jd(number = 0, start = ITALY)
+      __create(number, start)
+    end
+
+    def civil(*args)
+      new(*args)
+    end
+
+    def ordinal(year = -4712, day = 1, start = ITALY)
+      number = __first(year + (day < 0 ? 1 : 0), 1, start)
+      result = __create(number + day - (day < 0 ? 0 : 1), start)
+      raise Error, "invalid date" if result.year != year
+      result
+    end
+
+    def __week_one(year, start)
+      first = __number(year, 1, 4, start)
+      first - first % 7
+    end
+
+    def commercial(year = -4712, week = 1, day = 1, start = ITALY)
+      day += 8 if day < 0
+      raise Error, "invalid date" unless (1..7).cover?(day)
+      number = __week_one(year + (week < 0 ? 1 : 0), start)
+      result = __create(number + (week - (week < 0 ? 0 : 1)) * 7 + day - 1, start)
+      raise Error, "invalid date" if result.cwyear != year
+      result
+    end
+
+    def today(start = ITALY)
+      now = Time.now
+      new(now.year, now.month, now.day, start)
+    end
+
+    def valid_date?(*args)
+      civil(*args)
+      true
+    rescue ArgumentError, TypeError
+      false
+    end
+    alias valid_civil? valid_date?
+
+    def valid_ordinal?(*args)
+      ordinal(*args)
+      true
+    rescue ArgumentError, TypeError
+      false
+    end
+
+    def valid_commercial?(*args)
+      commercial(*args)
+      true
+    rescue ArgumentError, TypeError
+      false
+    end
+
+    def valid_jd?(jd, start = ITALY)
+      jd.is_a?(Numeric)
+    end
+
+    def iso8601(text = "-4712-01-01", start = ITALY)
+      m = /\A([+-]?\d{4,})-?(\d\d)-?(\d\d)(?:[Tt ].+)?\z/.match(text.strip)
+      return new(m[1].to_i, m[2].to_i, m[3].to_i, start) if m
+      if m = /\A([+-]?\d{4,})-?W(\d\d)-?(\d)\z/.match(text.strip)
+        return commercial(m[1].to_i, m[2].to_i, m[3].to_i, start)
+      end
+      if m = /\A([+-]?\d{4,})-?(\d{3})\z/.match(text.strip)
+        return ordinal(m[1].to_i, m[2].to_i, start)
+      end
+      raise Error, "invalid date"
+    end
+    alias xmlschema iso8601
+
+    def parse(text = "-4712-01-01", comp = true, start = ITALY, **options)
+      raise TypeError, "expected String" unless text.is_a?(String)
+      value = text.strip
+      if m = /\A([+-]?\d{2,})[\/.-](\d{1,2})[\/.-](\d{1,2})(?:[Tt ].+)?\z/.match(value)
+        year = m[1].to_i
+        year += year < 69 ? 2000 : 1900 if comp && m[1].size == 2
+        return new(year, m[2].to_i, m[3].to_i, start)
+      end
+      if m = /\A(\d{1,2})[\s-]+([a-zA-Z]+)[\s-]+(\d{4})\z/.match(value)
+        return new(m[3].to_i, Time.__month(m[2][0,3]), m[1].to_i, start)
+      end
+      iso8601(value, start)
+    end
+  end
+
+  def initialize(year = -4712, month = 1, day = 1, start = ITALY)
+    d = Time.__number(day)
+    __date_init(Date.__number(year, month, d.floor, start) + (d - d.floor), start, 0)
+  end
+  private :initialize
+
+  def __date_init(number, start, offset)
+    @jd = number.floor
+    @fraction = (number - @jd).to_r
+    @start = start
+    @offset = offset.to_r
+    @year, @month, @day = Date.__civil(@jd, @start)
+    self
+  end
+  private :__date_init
+
+  attr_reader :year, :month, :day, :jd, :start
+  alias mon month
+  alias mday day
+
+  def day_fraction
+    @fraction
+  end
+
+  def ajd
+    @jd + @fraction - @offset - Rational(1, 2)
+  end
+
+  def amjd
+    ajd - Rational(4800001, 2)
+  end
+
+  def mjd
+    jd - 2400001
+  end
+
+  def ld
+    jd - 2299160
+  end
+
+  def yday
+    jd - Date.__first(year, 1, start) + 1
+  end
+
+  def wday
+    (jd + 1) % 7
+  end
+
+  def cwday
+    jd % 7 + 1
+  end
+
+  def cwyear
+    Date.__civil(jd - cwday + 4, start)[0]
+  end
+
+  def cweek
+    (jd - Date.__week_one(cwyear, start)) / 7 + 1
+  end
+
+  def leap?
+    julian? ? Date.julian_leap?(year) : Date.leap?(year)
+  end
+
+  def gregorian?
+    jd >= start
+  end
+
+  def julian?
+    jd < start
+  end
+
+  def new_start(value = ITALY)
+    self.class.__create(jd + @fraction, value, @offset)
+  end
+
+  def italy
+    new_start(ITALY)
+  end
+
+  def england
+    new_start(ENGLAND)
+  end
+
+  def julian
+    new_start(JULIAN)
+  end
+
+  def gregorian
+    new_start(GREGORIAN)
+  end
+
+  def sunday?
+    wday == 0
+  end
+  def monday?
+    wday == 1
+  end
+  def tuesday?
+    wday == 2
+  end
+  def wednesday?
+    wday == 3
+  end
+  def thursday?
+    wday == 4
+  end
+  def friday?
+    wday == 5
+  end
+  def saturday?
+    wday == 6
+  end
+end
+class Date
+  def <=>(other)
+    return ajd <=> other.ajd if other.is_a?(Date)
+    return ajd <=> other if other.is_a?(Numeric)
+    nil
+  end
+
+  def ==(other)
+    (self <=> other) == 0
+  end
+
+  def eql?(other)
+    other.is_a?(Date) && ajd == other.ajd
+  end
+
+  def ===(other)
+    other.is_a?(Date) ? jd == other.jd : jd == other
+  end
+
+  def hash
+    ajd.hash
+  end
+
+  def +(days)
+    self.class.__create(jd + @fraction + Time.__number(days), @start, @offset)
+  end
+
+  def -(value)
+    return ajd - value.ajd if value.is_a?(Date)
+    self + (-Time.__number(value))
+  end
+
+  def >>(months)
+    total = @year * 12 + @month - 1 + Time.__integer(months)
+    year = total / 12
+    month = total % 12 + 1
+    day = @day
+    day -= 1 until day <= 0 || Date.valid_date?(year, month, day, @start)
+    raise Error, "invalid date" if day <= 0
+    self.class.__create(Date.__number(year, month, day, @start) + @fraction, @start, @offset)
+  end
+
+  def <<(months)
+    self >> (-Time.__integer(months))
+  end
+
+  def next
+    self + 1
+  end
+  alias succ next
+
+  def next_day(n = 1)
+    self + n
+  end
+  def prev_day(n = 1)
+    self - n
+  end
+  def next_month(n = 1)
+    self >> n
+  end
+  def prev_month(n = 1)
+    self << n
+  end
+  def next_year(n = 1)
+    self >> (n * 12)
+  end
+  def prev_year(n = 1)
+    self << (n * 12)
+  end
+
+  def step(limit, step = 1)
+    return enum_for(:step, limit, step) unless block_given?
+    current = self
+    while (step < 0 ? current >= limit : current <= limit)
+      yield current
+      current += step
+    end
+    self
+  end
+
+  def upto(limit, &block)
+    step(limit, 1, &block)
+  end
+
+  def downto(limit, &block)
+    step(limit, -1, &block)
+  end
+
+  def to_date
+    self
+  end
+
+  def to_time
+    Time.local(year, month, day)
+  end
+
+  def to_datetime
+    DateTime.__create(jd + @fraction, start, @offset)
+  end
+
+  def to_s
+    y = year.abs.to_s.rjust(4, "0")
+    y = "-" + y if year < 0
+    y + "-" + month.to_s.rjust(2, "0") + "-" + day.to_s.rjust(2, "0")
+  end
+  alias iso8601 to_s
+  alias xmlschema to_s
+
+  def strftime(format = "%F")
+    local = Time.at(ajd * 86400 - 210866760000, in: @offset * 86400)
+    local.strftime(format)
+  end
+
+  def asctime
+    strftime("%a %b %e %T %Y")
+  end
+  alias ctime asctime
+
+  def httpdate
+    strftime("%a, %d %b %Y %T GMT")
+  end
+
+  def rfc2822
+    strftime("%a, %-d %b %Y %T %z")
+  end
+  alias rfc822 rfc2822
+end
+class DateTime < Date
+  class << self
+    def __delta(offset)
+      if offset.is_a?(String)
+        value = Time.__fixed(offset)
+        return value == :utc ? 0 : Rational(value, 86400)
+      end
+      value = Time.__number(offset).to_r
+      return 0 if value.abs > 1
+      Rational((value * 86400).round, 86400)
+    end
+
+    def __day_fraction(hour, minute, second)
+      h = Time.__number(hour)
+      m = Time.__number(minute)
+      s = Time.__number(second)
+      h += 24 if h < 0
+      m += 60 if m < 0
+      s += 60 if s < 0
+      raise Error, "invalid date" if h < 0 || h > 24 || m < 0 || m >= 60 || s < 0 || s >= 60
+      raise Error, "invalid date" if h == 24 && (m != 0 || s != 0)
+      (h * 3600 + m * 60 + s) * Rational(1, 86400)
+    end
+
+    def jd(number = 0, hour = 0, minute = 0, second = 0, offset = 0, start = Date::ITALY)
+      __create(number + __day_fraction(hour, minute, second), start, __delta(offset))
+    end
+
+    def ordinal(year = -4712, day = 1, hour = 0, minute = 0, second = 0, offset = 0, start = Date::ITALY)
+      date = Date.ordinal(year, day, start)
+      jd(date.jd, hour, minute, second, offset, start)
+    end
+
+    def commercial(year = -4712, week = 1, day = 1, hour = 0, minute = 0, second = 0, offset = 0, start = Date::ITALY)
+      date = Date.commercial(year, week, day, start)
+      jd(date.jd, hour, minute, second, offset, start)
+    end
+
+    def now(start = Date::ITALY)
+      t = Time.now
+      new(t.year, t.month, t.day, t.hour, t.min, t.sec + t.subsec, Rational(t.utc_offset, 86400), start)
+    end
+
+    def iso8601(text = "-4712-01-01", start = Date::ITALY)
+      number, zone = Time.__parse_iso(text.strip, nil, true)
+      t = Time.__build(number, zone || 0, true)
+      new(t.year, t.month, t.day, t.hour, t.min, t.sec + t.subsec, Rational(t.utc_offset, 86400), start)
+    rescue ArgumentError
+      d = Date.iso8601(text, start)
+      jd(d.jd, 0, 0, 0, 0, start)
+    end
+    alias rfc3339 iso8601
+    alias xmlschema iso8601
+
+    def parse(text = "-4712-01-01", comp = true, start = Date::ITALY, **options)
+      iso8601(text, start)
+    end
+  end
+
+  def initialize(year = -4712, month = 1, day = 1, hour = 0, minute = 0, second = 0, offset = 0, start = Date::ITALY)
+    d = Time.__number(day)
+    number = Date.__number(year, month, d.floor, start) + (d - d.floor)
+    __date_init(number + DateTime.__day_fraction(hour, minute, second), start, DateTime.__delta(offset))
+  end
+  private :initialize
+
+  def hour
+    (@fraction * 24).floor
+  end
+  def min
+    (@fraction * 1440).floor % 60
+  end
+  alias minute min
+
+  def sec
+    (@fraction * 86400).floor % 60
+  end
+  alias second sec
+
+  def sec_fraction
+    @fraction * 86400 % 1
+  end
+  alias second_fraction sec_fraction
+
+  def offset
+    @offset
+  end
+
+  def zone
+    strftime("%:z")
+  end
+
+  def new_offset(value = 0)
+    offset = DateTime.__delta(value)
+    self.class.__create(jd + @fraction - @offset + offset, @start, offset)
+  end
+
+  def to_time
+    Time.at(ajd * 86400 - 210866760000, in: (@offset * 86400).to_i)
+  end
+
+  def to_date
+    Date.jd(jd, @start)
+  end
+
+  def to_datetime
+    self
+  end
+
+  def strftime(format = "%FT%T%:z")
+    super(format)
+  end
+
+  def iso8601(precision = 0)
+    strftime("%FT%T") + (precision > 0 ? strftime(".%#{precision}N") : "") + zone
+  end
+  alias rfc3339 iso8601
+  alias xmlschema iso8601
+
+  def to_s
+    iso8601
+  end
+end
+
+class Time
+  def to_date
+    Date.new(year, month, day)
+  end
+
+  def to_datetime
+    DateTime.new(year, month, day, hour, min, sec + subsec, Rational(utc_offset, 86400))
+  end
+end
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "date.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

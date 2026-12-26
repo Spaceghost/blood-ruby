@@ -115,6 +115,8 @@ priv fn compile_file(mut program: Program, file: str, source: str) -> u64 fails 
 priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> Value needs { RubyRuntime } {
     if feature.contains("\0") { return problem(mut vm, "ArgumentError", "path name contains null byte") }
     if !reload && !relative && (feature is "stringio" | "stringio.rb") { return require_stringio(mut vm) }
+    if !reload && !relative && (feature is "date" | "date.rb" | "date_core" | "date_core.rb") { return require_date(mut vm) }
+    if !reload && !relative && (feature is "time" | "time.rb") { return require_time(mut vm) }
     if !reload && !relative && (feature is "fileutils" | "fileutils.rb") { return require_fileutils(mut vm) }
     if !reload && !relative && (feature is "tmpdir" | "tmpdir.rb") { return require_tmpdir(mut vm) }
     if !reload && !relative && (feature is "tempfile" | "tempfile.rb") { return require_tempfile(mut vm) }

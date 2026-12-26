@@ -32,6 +32,7 @@ priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Val
 }
 
 priv fn resolve_autoload(mut vm: Vm, key: str, value: Value) -> Value needs { RubyRuntime } {
+    if !vm.time_loaded && key == "Time" { ensure_time(mut vm) }
     if value != .Nil || vm.features.autoloads.is_empty() { return value }
     let .Some(path) = vm.features.autoloads.remove(key) else { return value }
     // Remove the placeholder before loading. A circular reference must not

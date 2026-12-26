@@ -38,7 +38,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              force_encoding to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub
              sub match? start_with? end_with? strip replace to_sym intern succ tr << concat dump prepend
              insert slice! gsub! sub! clear slice b reverse swapcase strip! downcase! upcase! capitalize
-             capitalize! center ljust rjust
+             capitalize! center ljust rjust to_r
             """,
         "Array" => """
              pack length size empty? [] []= to_a to_ary each map select push pop join shift unshift

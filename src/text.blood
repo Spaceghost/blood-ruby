@@ -210,6 +210,11 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             }
         }
     }
+    if name == "to_r" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let text = vm.heap.cells[id].text.clone()
+        return ratio_prefix(mut vm, text)
+    }
     if name is "ljust" | "rjust" | "center" { return justify(mut vm, id, name, args) }
     if name == "insert" || name == "slice!" { return splice_string(mut vm, id, name, args) }
     if name == "unpack" || name == "unpack1" { return unpack_string(mut vm, id, args, name == "unpack1") }
