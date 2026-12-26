@@ -5,7 +5,7 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     if ins.z == 2 {
         let cls = singleton_owner(mut vm, parent)
         if cls == NO_SLOT { return .Nil }
-        let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls }
+        let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls, refinements: current_refinements(vm) }
         return call_frame(mut vm, frame, [])
     }
     let path = vm.code.names[vm.code.functions[ins.y].name]
@@ -42,7 +42,7 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
             if vm.signal.kind != .Normal { return .Nil }
         }
     }
-    let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls }
+    let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls, refinements: current_refinements(vm) }
     let none: Vec<Value> = []
     call_frame(mut vm, frame, none)
 }
@@ -73,13 +73,18 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
         let key = qualified(vm, owner, name)
         if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
         if ins.z == 0 {
+            let wrapper = vm.code.functions[frame.fun].wrapper
             let scopes = vm.code.functions[frame.fun].nesting
             let i = scopes.len()
             while i > 0 {
                 i -= 1
                 let path = vm.code.names[scopes[i]]
                 if path == vm.classes[owner].name { continue }
-                let scope = "${path}::$name"
+                let scope = qualified(vm, wrapper, "${path}::$name")
+                if vm.constants.lookup(scope) is .Some(v) { return resolve_autoload(mut vm, scope, v) }
+            }
+            if wrapper != 0 {
+                let scope = qualified(vm, wrapper, name)
                 if vm.constants.lookup(scope) is .Some(v) { return resolve_autoload(mut vm, scope, v) }
             }
         }
@@ -421,13 +426,16 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             },
             .Neg | .Pos | .Not | .Invert => {
                 let v = vm.regs[x]
-                if v is .Object(_) | .Class(_) {
+                if v is .Object(_) | .Class(_) || vm.frames[fi].refinements != 0 {
                     let name = if ins.op == .Not { "!" } else if ins.op == .Invert { "~" } else if ins.op == .Neg { "-@" } else { "+@" }
                     let sym = symbol_id(mut vm, name)
-                    if find_method(vm, v, sym).is_some() || ins.op != .Not {
+                    if find_method(vm, v, sym).is_some() || (ins.op != .Not && v is .Object(_) | .Class(_)) {
                         let result = send(mut vm, v, sym, [], .Nil)
                         vm.regs[x] = result
-                    } else { vm.regs[x] = boolean(!truth(v)) }
+                    } else {
+                        let value = unary_op(mut vm, ins.op, v)
+                        vm.regs[x] = value
+                    }
                 } else {
                     let value = if ins.op == .Neg && custom_complex(vm.heap, v) { complex_negate(mut vm, v) }
                                 else { unary_op(mut vm, ins.op, v) }
@@ -438,7 +446,10 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .BitAnd | .BitOr | .Xor | .Shl | .Shr | .CaseEq | .Match | .NotMatch => {
                 let a = vm.regs[base + y]
                 let b = if ins.immediate { Value.Int(z.to_i64()) } else { vm.regs[base + z] }
-                let result = if a is .Int(i) && b is .Int(j) {
+                let scope = vm.frames[fi].refinements
+                let result = if scope != 0 && ins.w != 0 && refined_lookup(vm, scope, dispatch_class(vm, a), ins.w) is .Some(m) {
+                    invoke_method(mut vm, m, a, [b], .Nil)
+                } else if a is .Int(i) && b is .Int(j) {
                     int_op(mut vm, ins.op, i, j)
                 } else if ins.w != 0 && (a is .Object(_) | .Class(_)) && (find_method(vm, a, ins.w).is_some() ||
                           (a is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
@@ -455,7 +466,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .Define => {
                 let name = vm.code.functions[y].name
                 if z == 0 {
-                    install_method(mut vm, f.owner, name, Method { owner: f.owner, lexical: f.lexical, id: y })
+                    install_method(mut vm, f.owner, name, Method { owner: f.owner, lexical: f.lexical, refinements: vm.frames[fi].refinements, id: y })
                 } else {
                     let obj = if z == 1 { f.receiver } else { vm.regs[x] }
                     define_singleton(mut vm, obj, name, y, lexical_scope(f))
@@ -529,7 +540,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && find_method(vm, recv, y) is .Some(m) &&
                    m.kind == .Ruby && (!explicit || visible(vm, m, f.receiver)) {
                     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
-                    let callee = Frame { fun: m.id, owner: m.owner, lexical: m.lexical, receiver: recv, given, dest: x, callee: y }
+                    let callee = Frame { fun: m.id, owner: m.owner, lexical: m.lexical, refinements: m.refinements, receiver: recv, given, dest: x, callee: y }
                     vm.frames[fi].pc = pc
                     if push_frame(mut vm, callee, x + 1, z) { return .Enter }
                 } else {

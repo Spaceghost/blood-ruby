@@ -16,6 +16,7 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     let b = Builder { literals: outer.literals }
     let body = if n.k == .Seq { id } else if n.k == .For { n.b } else { n.a }
     b.fun.is_block = n.k == .Block || n.k == .For
+    b.fun.is_script = n.k == .Seq
     b.fun.is_class = n.k == .Class || n.k == .Module
     // The synthetic eval block can capture locals but is never a break
     // target. Real blocks nested inside it are ordinary transfer targets.

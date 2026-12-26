@@ -430,6 +430,7 @@ end
 "##)
     if result == .True && vm.constants.lookup("Zlib") is .Some(.Class(k)) {
         vm.zlib_class = k
+        native_methods(mut vm, k, "adler32 crc32 crc_table", .Private)
         let owner = singleton_owner(mut vm, .Class(k))
         native_methods(mut vm, owner, "adler32 crc32 crc_table inflate deflate gunzip __gzip __inflate_raw __deflate_raw", .Public)
     }

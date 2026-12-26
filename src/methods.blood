@@ -45,7 +45,8 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
 priv fn define_singleton(mut vm: Vm, obj: Value, name: u64, fun: u64, lexical: u64) {
     let owner = singleton_owner(mut vm, obj)
     if vm.code.names[name] is "[]" | "[]=" { vm.custom_index = true }
-    if owner != NO_SLOT { vm.classes[owner].methods.insert(name, Method { owner, id: fun, lexical }) }
+    let refinements = current_refinements(vm)
+    if owner != NO_SLOT { vm.classes[owner].methods.insert(name, Method { owner, id: fun, lexical, refinements }) }
 }
 
 priv fn install_method(mut vm: Vm, k: u64, name: u64, method: Method) {
@@ -111,6 +112,7 @@ priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value
         return .Symbol(called)
     }
     let .Proc(id) = closure else { return problem(mut vm, "ArgumentError", "expected a block or Proc") }
+    if vm.heap.cells[id].refined_proc { return problem(mut vm, "ArgumentError", "cannot define method from a refined Proc") }
     let text = method_text(vm, arg_at(args, 0))
     if text.is_empty() { return problem(mut vm, "TypeError", "expected a method name") }
     let called = symbol_id(mut vm, text)
@@ -118,7 +120,7 @@ priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value
         install_method(mut vm, k, called, Method { owner: k, id: called, kind: .Callback, closure, called })
         return .Symbol(called)
     }
-    let method = Method { owner: k, id: vm.heap.cells[id].meta, kind: .Closure, closure, called, lexical: proc_scope(vm, id) }
+    let method = Method { owner: k, id: vm.heap.cells[id].meta, kind: .Closure, closure, called, lexical: proc_scope(vm, id), refinements: vm.heap.cells[id].refinements }
     install_method(mut vm, k, called, method)
     .Symbol(called)
 }
@@ -126,8 +128,13 @@ priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value
 priv fn eval_block(mut vm: Vm, obj: Value, owner: u64, block: Value, args: [Value]) -> Value needs { RubyRuntime } {
     let .Proc(id) = block else { return problem(mut vm, "ArgumentError", "expected a block") }
     if vm.heap.cells[id].callback != .Ruby { return call_block(mut vm, block, args) }
+    let refinements = vm.heap.cells[id].refinements
+    if vm.classes[owner].refines != NO_SLOT {
+        let source = vm.classes[owner].provider
+        refinements = activate_refinements(mut vm, refinements, source)
+    }
     let f = Frame {
-        fun: vm.heap.cells[id].meta, outer: vm.heap.cells[id].items[0],
+        fun: vm.heap.cells[id].meta, outer: vm.heap.cells[id].items[0], refinements,
         receiver: obj, owner, lexical: proc_scope(vm, id), home: vm.heap.cells[id].home, block,
         given: vm.heap.cells[id].items[2],
     }

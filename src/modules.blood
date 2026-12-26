@@ -67,6 +67,7 @@ priv fn super_method(vm: Vm, recv: Value, owner: u64, name: u64) -> Option<Metho
     let order = ancestors(vm, start)
     let past = false
     for k in order {
+        if k == vm.classes[owner].refines { past = true }
         if past && vm.classes[k].methods.lookup(name) is .Some(m) {
             return if m.id == NO_SLOT { .None } else { .Some(m) }
         }
@@ -116,6 +117,14 @@ priv fn attach_module(mut vm: Vm, module_id: u64, name: str, target: Value) -> V
 }
 
 priv fn mix_modules(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if recv is .Class(k) && vm.classes[k].refines != NO_SLOT && name != "extend" {
+        return problem(mut vm, "TypeError", "Refinement#$name has been removed")
+    }
+    for arg in args {
+        if arg is .Class(m) && vm.classes[m].refines != NO_SLOT {
+            return problem(mut vm, "TypeError", "refinement module is not allowed")
+        }
+    }
     if args.is_empty() { return wrong_count(mut vm, 0, 1) }
     for arg in args {
         let .Class(id) = arg else { return problem(mut vm, "TypeError", "expected a module") }

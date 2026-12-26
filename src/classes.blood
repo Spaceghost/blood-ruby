@@ -210,6 +210,9 @@ priv fn math_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
 }
 
 priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if name is "refine" | "refinements" | "used_refinements" | "used_modules" | "import_methods" | "target" {
+        if refinement_api(mut vm, k, name, args, block) is .Some(value) { return value }
+    }
     if k == vm.complex_class && (name is "rect" | "rectangular" | "polar") {
         return complex_construct(mut vm, name, args)
     }

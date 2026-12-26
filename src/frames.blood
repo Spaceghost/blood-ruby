@@ -89,7 +89,7 @@ priv fn make_proc(mut vm: Vm, fi: u64, fun: u64) -> Value {
     let frame = vm.frames[fi]
     let env = capture_frame(mut vm, fi)
     let cell = Cell {
-        klass: frame.owner, meta: fun, home: frame.home,
+        klass: frame.owner, meta: fun, home: frame.home, refinements: frame.refinements,
         items: [env, frame.receiver, frame.given, .Symbol(frame.called)],
     }
     if frame.lexical != NO_SLOT && frame.lexical != frame.owner { cell.items.push(.Class(frame.lexical)) }
@@ -227,7 +227,7 @@ priv fn proc_frame(vm: Vm, id: u64, given: Value, dest: u64) -> Frame {
     let fun = vm.heap.cells[id].meta
     let passed = if vm.code.functions[fun].block != NO_SLOT { given } else { vm.heap.cells[id].items[2] }
     Frame {
-        fun, dest, outer: vm.heap.cells[id].items[0],
+        fun, dest, outer: vm.heap.cells[id].items[0], refinements: vm.heap.cells[id].refinements,
         receiver: vm.heap.cells[id].items[1], given: passed,
         owner: vm.heap.cells[id].klass, lexical: proc_scope(vm, id), home: vm.heap.cells[id].home,
         lambda: vm.heap.cells[id].flag, block: .Proc(id),
@@ -240,6 +240,10 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
         m.owner == vm.classes[vm.random_class].eigen) {
         let name = vm.code.names[m.id].clone()
         return random_method(mut vm, recv, name, args)
+    }
+    if m.kind == .Native && m.owner == vm.zlib_class {
+        let name = vm.code.names[m.id].clone()
+        return zlib_transform(mut vm, name, args)
     }
     if m.kind == .Native && m.owner == vm.comparable {
         let name = vm.code.names[m.id].clone()
@@ -269,10 +273,10 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
     if m.kind == .Closure {
         let outer = vm.heap.cells[cell_id(m.closure)].items[0]
         let block_given = vm.heap.cells[cell_id(m.closure)].items[2] != .Nil
-        let f = Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, given: block, outer, lambda: true, called: m.called, block_given }
+        let f = Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, refinements: m.refinements, given: block, outer, lambda: true, called: m.called, block_given }
         return call_frame(mut vm, f, args)
     }
-    let f = Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, given: block }
+    let f = Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, refinements: m.refinements, given: block }
     call_frame(mut vm, f, args)
 }
 
@@ -587,6 +591,6 @@ priv fn sent_frame(vm: Vm, recv: Value, ins: Instruction, x: u64) -> Option<Fram
         return .None
     }
     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x+ins.z+1] } else { Value.Nil }
-    .Some(Frame { fun: method.id, owner: method.owner, lexical: method.lexical, receiver: recv,
+    .Some(Frame { fun: method.id, owner: method.owner, lexical: method.lexical, refinements: method.refinements, receiver: recv,
                   given, dest: x, callee: sym })
 }

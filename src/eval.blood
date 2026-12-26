@@ -8,7 +8,7 @@ priv fn binding_at(mut vm: Vm, fi: u64) -> Value {
     let frame = vm.frames[fi]
     let env = capture_frame(mut vm, fi)
     let record = Cell {
-        klass: vm.binding_class, extra: env, meta: frame.owner, home: frame.home,
+        klass: vm.binding_class, extra: env, meta: frame.owner, home: frame.home, refinements: frame.refinements,
         items: [.Nil, frame.receiver, .Nil, frame.given, .Nil, .Symbol(frame.called)],
     }
     .Object(alloc(mut vm.heap, record))
@@ -120,7 +120,7 @@ priv fn eval_in(mut vm: Vm, id: u64, source: Value, location: [Value]) -> Value 
         vm.heap.cells[id].extra = opened
     }
     let f = Frame {
-        fun, outer: env, env: opened, receiver: vm.heap.cells[id].items[1],
+        fun, outer: env, env: opened, refinements: vm.heap.cells[id].refinements, receiver: vm.heap.cells[id].items[1],
         given: vm.heap.cells[id].items[3], owner: vm.heap.cells[id].meta, home: vm.heap.cells[id].home,
         called: if vm.heap.cells[id].items[5] is .Symbol(sym) { sym } else { 0 },
     }

@@ -23,7 +23,8 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         if owner == "Complex" { return " marshal_dump " }
         if owner == "Class" { return " inherited initialize " }
         if owner == "BasicObject" { return " initialize " }
-        if owner == "Module" { return " ruby2_keywords " }
+        if owner == "Module" { return " ruby2_keywords using refine " }
+        if owner == "Refinement" { return " import_methods " }
         if owner == "Kernel" { return "${kernel_functions()} respond_to_missing?" }
         return ""
     }
@@ -72,7 +73,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Integer" => " size chr bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ next pred upto downto ",
         "Float" => " to_i to_f nan? finite? infinite? ceil floor round ",
         "Symbol" => " empty? size length name id2name to_s to_sym intern to_proc [] slice upcase downcase capitalize swapcase succ next start_with? end_with? match match? =~ casecmp casecmp? encoding == === <=> ",
-        "Proc" => " call yield [] arity parameters source_location lambda? to_proc curry ruby2_keywords ",
+        "Proc" => " call refined yield [] arity parameters source_location lambda? to_proc curry ruby2_keywords ",
         "Fiber" => " resume alive? blocking? storage storage= raise kill ",
         "Module" => """
              name singleton_class? autoload autoload? ancestors included_modules include prepend include? const_get const_set const_defined?
@@ -110,6 +111,9 @@ priv fn instance_query(mut vm: Vm, k: u64, query: str, args: [Value]) -> Value {
     let required: u64 = if listing { 0 } else { 1 }
     if args.len() < required || args.len() > required+1 { return wrong_count(mut vm, args.len(), required) }
     let chain: Vec<u64> = if args.len() == required || truth(args[required]) { ancestors(vm, k) } else { [k] }
+    if vm.classes[k].refines != NO_SLOT && (args.len() == required || truth(args[required])) {
+        for owner in ancestors(vm, vm.classes[k].refines) { chain.push(owner) }
+    }
     // Object#private_methods(false) includes methods defined directly on
     // the object's class as well as those on its singleton class.
     if args.len() > required && !truth(args[required]) &&
@@ -181,6 +185,7 @@ priv fn instance_definition(vm: Vm, k: u64, sym: u64) -> Option<Method> {
 priv fn import_method(vm: Vm, k: u64, sym: u64) -> Option<Method> {
     if instance_definition(vm, k, sym) is .Some(method) { return .Some(method) }
     if vm.classes[k].is_module && !vm.classes[k].methods.contains(sym) {
+        if vm.classes[k].refines != NO_SLOT { return instance_definition(vm, vm.classes[k].refines, sym) }
         return instance_definition(vm, 0, sym)
     }
     .None
@@ -232,6 +237,11 @@ priv fn instance_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
     if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
     let text = method_text(vm, args[0])
     let sym = symbol_id(mut vm, text)
+    let scope = current_refinements(vm)
+    if scope != 0 && refined_lookup(vm, scope, k, sym) is .Some(entry) &&
+       (name == "instance_method" || entry.visibility == .Public) {
+        return method_object(mut vm, sym, entry, .Nil, false)
+    }
     if instance_definition(vm, k, sym) is .Some(entry) &&
        (name == "instance_method" || entry.visibility == .Public) {
         return method_object(mut vm, sym, entry, .Nil, false)

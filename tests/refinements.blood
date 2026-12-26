@@ -1,0 +1,165 @@
+namespace blood_ruby
+
+test "refinements capture lexical definitions, bindings and blocks without changing global lookup" {
+    check_ruby(r##"
+        module Shortcuts
+          refine String do
+            def stamp
+              "#{self}!"
+            end
+            def reverse
+              "[" + super + "]"
+            end
+          end
+        end
+        module Consumer
+          def self.before
+            "x".respond_to?(:stamp)
+          end
+          using Shortcuts
+          CALLBACK = ->(x) { x.stamp }
+          METHOD = "xyz".method(:reverse)
+          CONTEXT = binding
+          def self.after
+            ["a".stamp, "yo".reverse, ["b"].map(&:stamp)]
+          end
+        end
+        p [Consumer.before, Consumer.after, "abc".reverse]
+        p [Consumer::CALLBACK.call("x"), Consumer::METHOD.call, eval('"in".stamp',Consumer::CONTEXT)]
+        module Consumer
+          p "x".respond_to?(:stamp)
+        end
+        p ["x".respond_to?(:stamp), Module.used_refinements]
+        "##, "[false, [\"a!\", \"[oy]\", [\"b!\"]], \"cba\"]\n[\"x!\", \"[zyx]\", \"in!\"]\nfalse\n[false, []]\n")?
+}
+
+test "pattern deconstruction and singleton case equality respect refinements" {
+    check_ruby(r##"
+        labels = Module.new do
+          refine Array do
+            def deconstruct
+              [:total, size]
+            end
+          end
+          refine Hash do
+            def deconstruct_keys(keys)
+              { count: size }
+            end
+          end
+          refine Array.singleton_class do
+            def ===(x)
+              Hash === x
+            end
+          end
+        end
+        Module.new do
+          using labels
+          [5, 6, 7] => [:total, n]
+          { x: 1 } => { count: }
+          p [n, count, ({} in Array), Module.used_refinements.length]
+        end
+        p [([] in []), ({} in Array), Module.used_refinements]
+        "##, "[3, 1, true, 3]\n[true, false, []]\n")?
+}
+
+test "Proc refined isolates operators, array access and nested lambdas" {
+    check_ruby(r##"
+        module Loud
+          refine String do
+            def box
+              "[#{upcase}]"
+            end
+          end
+          refine Integer do
+            def +(other)
+              times = self * other
+              "product #{times}"
+            end
+          end
+          refine Array do
+            def [](i)
+              "item #{i}"
+            end
+          end
+        end
+        plain = ->(a) { [a + 3, [a][0], "hey".respond_to?(:box)] }
+        fancy = plain.refined(Loud)
+        p [plain.call(4), fancy.call(4), fancy.dup.call(2), fancy.lambda?, fancy.arity]
+        g = -> { ->(s){ s.box } }.refined(Loud).call
+        p g.call("hi")
+        p ->{ %w[a b].map(&:box) }.refined(Loud).call
+        p [1+2, "hi".respond_to?(:box)]
+        begin
+          Class.new { define_method(:test, fancy) }
+        rescue ArgumentError
+          puts "cannot install"
+        end
+        "##, "[[7, 4, false], [\"product 12\", \"item 0\", true], [\"product 6\", \"item 0\", true], true, 1]\n\"[HI]\"\n[\"[A]\", \"[B]\"]\n[3, false]\ncannot install\n")?
+}
+
+test "symbol procs use the invoking refinement scope" {
+    check_ruby(r##"
+        module Names
+          refine Integer do
+            def token
+              "v#{self}"
+            end
+          end
+        end
+        old = :token.to_proc
+        class Site
+          using Names
+          MAPPER = :token.to_proc
+          def self.can(pr)
+            pr.call(7)
+          rescue NoMethodError
+            :hidden
+          end
+        end
+        p Site.can(old)
+        p Site.can(Site::MAPPER)
+        begin
+          p Site::MAPPER.call(11)
+        rescue NoMethodError
+          puts "outside"
+        end
+        p 3.respond_to?(:token)
+        "##, "\"v7\"\n\"v7\"\noutside\nfalse\n")?
+}
+
+test "a refined alias and super reach the underlying class while a subclass wins" {
+    check_ruby(r##"
+        class Label
+          def word
+            "parent"
+          end
+        end
+        class Child < Label
+          def word
+            "child"
+          end
+        end
+        module Extras
+          def mark
+            tag + "!"
+          end
+          def tag
+            "new"
+          end
+        end
+        module Marks
+          refine Label do
+            import_methods Extras
+            alias base word
+            def word
+              mark + super
+            end
+          end
+        end
+        module User
+          using Marks
+          p [Label.new.word, Label.new.base, Child.new.word, Label.instance_method(:word).owner.target]
+        end
+        p [Label.new.word, Label.new.respond_to?(:mark)]
+        "##, "[\"new!parent\", \"parent\", \"child\", Label]\n[\"parent\", false]\n")?
+}

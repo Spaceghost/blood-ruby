@@ -41,6 +41,8 @@ priv struct Cell {
     // check text length, so pure appends need no counter update.
     meta: u64 = 0
     home: u64 = 0
+    refinements: u64 = 0
+    refined_proc: bool = false
     flag: bool = false
     frozen: bool = false
     marked: bool = false

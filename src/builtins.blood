@@ -87,6 +87,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
     if (name == "include" || name == "prepend") && recv is .Object(id) && vm.heap.cells[id].klass == 0 && vm.heap.cells[id].flag {
         return mix_modules(mut vm, .Class(0), name, args)
     }
+    if name == "using" { return use_module(mut vm, recv, args) }
     if name == "extend" { return mix_modules(mut vm, recv, name, args) }
     if name == "gem" { return activate_gem(mut vm, args) }
     if name == "require" || name == "require_relative" || name == "load" {

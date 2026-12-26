@@ -1,0 +1,190 @@
+namespace blood_ruby
+
+// A scope is an immutable, ordered list of refinement modules. Methods,
+// blocks and bindings capture its index, never the caller's later changes.
+// The method tables themselves stay live when a refinement is reopened.
+priv fn init_refinements(mut vm: Vm) {
+    let k = create_class(mut vm, "Refinement", 14, false)
+    vm.refinement_class = k
+    native_methods(mut vm, k, "target", .Public)
+    native_methods(mut vm, k, "import_methods", .Private)
+    native_methods(mut vm, 14, "refinements", .Public)
+    let owner = singleton_owner(mut vm, .Class(14))
+    native_methods(mut vm, owner, "used_refinements used_modules", .Public)
+}
+
+priv fn current_refinements(vm: Vm) -> u64 {
+    if vm.frames.is_empty() { 0 } else { vm.frames[vm.frames.len()-1].refinements }
+}
+
+priv fn activate_refinements(mut vm: Vm, prior: u64, source: u64) -> u64 {
+    let list: Vec<u64> = []
+    for module_id in ancestors(vm, source) {
+        for body in vm.refinement_modules {
+            if vm.classes[body].provider == module_id { list.push(body) }
+        }
+    }
+    if list.is_empty() { return prior }
+    if prior != 0 {
+        for body in vm.refinement_scopes[prior-1] { if !list.contains(body) { list.push(body) } }
+    }
+    for i in 0..vm.refinement_scopes.len() {
+        let previous = vm.refinement_scopes[i]
+        if previous.len() != list.len() { continue }
+        let same = for j in 0..list.len() {
+            if previous[j] != list[j] { break false }
+        } else { true }
+        if same { return i+1 }
+    }
+    vm.refinement_scopes.push(list)
+    vm.refinement_scopes.len()
+}
+
+priv fn refined_lookup(vm: Vm, scope: u64, start: u64, name: u64) -> Option<Method> {
+    if scope == 0 { return .None }
+    for k in ancestors(vm, start) {
+        for body in vm.refinement_scopes[scope-1] {
+            if vm.classes[body].refines != k { continue }
+            if vm.classes[body].methods.lookup(name) is .Some(m) {
+                return if m.id == NO_SLOT { .None } else { .Some(m) }
+            }
+        }
+        // A method on a subclass or the object's singleton class wins
+        // over a refinement targeting an ancestor.
+        if vm.classes[k].methods.contains(name) { return .None }
+    }
+    .None
+}
+
+priv fn use_module(mut vm: Vm, recv: Value, args: [Value]) -> Value {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let fi = vm.frames.len()-1
+    let frame = vm.frames[fi]
+    let fun = vm.code.functions[frame.fun]
+    let main = recv is .Object(id) && vm.heap.cells[id].klass == 0 && vm.heap.cells[id].flag
+    if !(recv is .Class(_)) && !main { return no_method(mut vm, recv, "using") }
+    if frame.block is .Proc(id) && vm.heap.cells[id].refined_proc {
+        return problem(mut vm, "RuntimeError", "using is not permitted in a refined Proc")
+    }
+    if main && frame.receiver != recv { return problem(mut vm, "RuntimeError", "main.using is permitted only at toplevel") }
+    if !fun.is_class && !fun.is_block && !fun.is_script {
+        let label = if main { "main." } else { "Module#" }
+        return problem(mut vm, "RuntimeError", "${label}using is not permitted in methods")
+    }
+    if !(args[0] is .Class(k) && vm.classes[k].is_module) {
+        let kind = class_name(vm, args[0])
+        return problem(mut vm, "TypeError", "wrong argument type $kind (expected Module)")
+    }
+    let .Class(source) = args[0] else { return .Nil }
+    let scope = activate_refinements(mut vm, frame.refinements, source)
+    vm.frames[fi].refinements = scope
+    recv
+}
+
+priv fn define_refinement(mut vm: Vm, provider: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .Class(target) = args[0] else {
+        let label = class_name(vm, args[0])
+        return problem(mut vm, "TypeError", "wrong argument type $label (expected Class or Module)")
+    }
+    if !(block is .Proc(_)) { return problem(mut vm, "ArgumentError", "no block given") }
+    let body = NO_SLOT
+    for id in vm.refinement_modules {
+        if vm.classes[id].provider == provider && vm.classes[id].refines == target { body = id; break }
+    }
+    if body == NO_SLOT {
+        body = vm.classes.len()
+        vm.classes.push(Klass { name: "", parent: 0, is_module: true, refines: target, provider })
+        vm.refinement_modules.push(body)
+        // New targets are visible to sibling definitions, while an existing
+        // external using keeps precisely the targets it originally imported.
+        let siblings = vm.refinement_modules.clone()
+        for other in siblings {
+            if vm.classes[other].provider != provider || other == body { continue }
+            let keys = vm.classes[other].methods.keys_view().to_vec()
+            for key in keys {
+                let .Some(m) = vm.classes[other].methods.lookup(key) else { continue }
+                let refinements = activate_refinements(mut vm, m.refinements, provider)
+                vm.classes[other].methods.insert(key, Method { refinements, ..m })
+            }
+        }
+    }
+    let _ = eval_block(mut vm, .Class(body), body, block, [])
+    .Class(body)
+}
+
+priv fn import_methods(mut vm: Vm, body: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    for arg in args {
+        if !(arg is .Class(k) && vm.classes[k].is_module) {
+            let kind = class_name(vm, arg)
+            return problem(mut vm, "TypeError", "wrong argument type $kind (expected Module)")
+        }
+    }
+    let refinements = current_refinements(vm)
+    for arg in args {
+        let .Class(k) = arg else { continue }
+        let label = if vm.classes[k].name.is_empty() { "#<Module:0x$k>" } else { vm.classes[k].name.clone() }
+        if !vm.classes[k].chain.is_empty() {
+            let line = string_value(mut vm.heap, "warning: $label has ancestors, but Refinement#import_methods doesn't import their methods")
+            vm.roots.push(line)
+            let _ = print_args(mut vm, .Nil, "warn", [line])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        let native = native_names(label, false).split_whitespace()
+        if !native.is_empty() {
+            let first = native[0].clone()
+            return problem(mut vm, "ArgumentError", "Can't import method which is not defined with Ruby code: $label#$first")
+        }
+        let keys = vm.classes[k].methods.keys_view().to_vec()
+        for key in keys {
+            let .Some(m) = vm.classes[k].methods.lookup(key) else { continue }
+            if m.id == NO_SLOT { continue }
+            if m.kind != .Ruby {
+                let name = vm.code.names[key].clone()
+                return problem(mut vm, "ArgumentError", "Can't import method which is not defined with Ruby code: $label#$name")
+            }
+            vm.classes[body].methods.insert(key, Method { owner: body, refinements, ..m })
+        }
+    }
+    .Class(body)
+}
+
+priv fn refinement_api(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Option<Value> needs { RubyRuntime } {
+    if name == "refine" { return .Some(define_refinement(mut vm, k, args, block)) }
+    if name == "import_methods" && vm.classes[k].refines != NO_SLOT { return .Some(import_methods(mut vm, k, args)) }
+    if !args.is_empty() { return .None }
+    if name == "target" && vm.classes[k].refines != NO_SLOT { return .Some(.Class(vm.classes[k].refines)) }
+    let items: Vec<Value> = []
+    if name == "refinements" {
+        for id in vm.refinement_modules { if vm.classes[id].provider == k { items.push(.Class(id)) } }
+    } else if k == 14 && (name == "used_refinements" || name == "used_modules") {
+        let scope = current_refinements(vm)
+        if scope != 0 {
+            for id in vm.refinement_scopes[scope-1] {
+                let which = if name == "used_modules" { vm.classes[id].provider } else { id }
+                if !items.contains(.Class(which)) { items.push(.Class(which)) }
+            }
+        }
+    } else { return .None }
+    .Some(array_value(mut vm.heap, items))
+}
+priv fn refined_proc(mut vm: Vm, recv: Value, args: [Value]) -> Value {
+    if args.is_empty() { return recv }
+    let id = cell_id(recv)
+    if vm.heap.cells[id].callback != .Ruby {
+        return problem(mut vm, "ArgumentError", "cannot apply refinements to non-Ruby Proc")
+    }
+    let refinements = vm.heap.cells[id].refinements
+    for arg in args {
+        if arg is .Class(k) && vm.classes[k].is_module {
+            refinements = activate_refinements(mut vm, refinements, k)
+        } else {
+            let kind = class_name(vm, arg)
+            return problem(mut vm, "TypeError", "wrong argument type $kind (expected Module)")
+        }
+    }
+    let copy = duplicate(mut vm, recv, false)
+    vm.heap.cells[cell_id(copy)].refinements = refinements
+    vm.heap.cells[cell_id(copy)].refined_proc = true
+    copy
+}

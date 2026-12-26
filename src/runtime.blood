@@ -10,6 +10,7 @@ priv enum Visibility { Public, Private, Protected, ModuleFunction }
 priv struct Method {
     owner: u64
     lexical: u64 = NO_SLOT
+    refinements: u64 = 0
     id: u64
     kind: MethodKind = .Ruby
     visibility: Visibility = .Public
@@ -34,6 +35,8 @@ priv struct Klass {
     members: Vec<Member> = []
     keyword_init: Value = .Nil
     data_layout: bool = false
+    refines: u64 = NO_SLOT
+    provider: u64 = NO_SLOT
 }
 
 @derive(Copy, Eq)
@@ -87,6 +90,7 @@ priv struct Frame {
     block_given: bool = false
     break_block: u64 = NO_SLOT
     lexical: u64 = NO_SLOT
+    refinements: u64 = 0
 }
 
 priv struct Vm {
@@ -96,6 +100,9 @@ priv struct Vm {
     features: Features = Features {}
     basic: u64 = 0
     kernel: u64 = 0
+    refinement_class: u64 = NO_SLOT
+    refinement_modules: Vec<u64> = []
+    refinement_scopes: Vec<Vec<u64>> = []
     exception_class: u64 = 0
     load_error_class: u64 = 0
     system_exit_class: u64 = 0
@@ -321,6 +328,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     rebuild_chains(mut vm)
     pattern_errors(mut vm, std_error)
     init_complex(mut vm)
+    init_refinements(mut vm)
     let io_error = create_class(mut vm, "IOError", std_error, false)
     let _ = create_class(mut vm, "EOFError", io_error, false)
     let system_error = create_class(mut vm, "SystemCallError", std_error, false)
@@ -379,7 +387,7 @@ priv fn class_of(vm: Vm, v: Value) -> u64 {
         .Array(i) => if vm.heap.cells[i].klass == 0 { 9 } else { vm.heap.cells[i].klass },
         .Hash(i) => if vm.heap.cells[i].klass == 0 { 10 } else { vm.heap.cells[i].klass },
         .Range(i) => if vm.heap.cells[i].klass == 0 { 11 } else { vm.heap.cells[i].klass },
-        .Proc(_) => 12, .Class(k) => if vm.classes[k].is_module { 14 } else { 1 },
+        .Proc(_) => 12, .Class(k) => if vm.classes[k].refines != NO_SLOT { vm.refinement_class } else if vm.classes[k].is_module { 14 } else { 1 },
         .Object(i) => vm.heap.cells[i].klass, .Env(_) => 0,
     }
 }
@@ -419,6 +427,10 @@ priv fn lookup_method(vm: Vm, class_id: u64, name: u64, singleton: bool) -> Opti
 }
 
 priv fn find_method(vm: Vm, recv: Value, name: u64) -> Option<Method> {
+    if !vm.refinement_scopes.is_empty() {
+        let scope = current_refinements(vm)
+        if scope != 0 && refined_lookup(vm, scope, dispatch_class(vm, recv), name) is .Some(m) { return .Some(m) }
+    }
     let obj = cell_id(recv)
     if obj != NO_SLOT && vm.heap.cells[obj].singleton != NO_SLOT {
         return lookup_method(vm, vm.heap.cells[obj].singleton, name, false)
@@ -447,9 +459,18 @@ priv fn wrong_count(mut vm: Vm, given: u64, want: u64) -> Value {
 }
 
 priv fn no_method(mut vm: Vm, recv: Value, name: str) -> Value {
-    let klass = class_name(vm, recv)
+    let target = match recv {
+        .Class(k) => {
+            let kind = if vm.classes[k].is_module { "module" } else { "class" }
+            let label = if vm.classes[k].name.is_empty() { qualified(vm, k, "").replace("::", "") }
+                        else { vm.classes[k].name.clone() }
+            "$kind $label"
+        },
+        .Nil | .True | .False => show_value(vm, recv, true),
+        _ => "an instance of ${class_name(vm, recv)}",
+    }
     let sym = vm.code.symbols.lookup(name) ?? NO_SLOT
-    let result = problem(mut vm, "NoMethodError", "undefined method '$name' for $klass")
+    let result = problem(mut vm, "NoMethodError", "undefined method '$name' for $target")
     vm.signal.missing = sym
     result
 }

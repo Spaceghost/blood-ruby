@@ -284,6 +284,7 @@ priv fn load_feature(mut vm: Vm, feature: str, options: LoadOptions) -> Value ne
         std.sys.IoError { .. } => { return problem(mut vm, "LoadError", "cannot read $file") },
         std.Malformed { .. } => { return problem(mut vm, "SyntaxError", "expected UTF-8 in $file") },
     }
+    let first_fun = vm.code.functions.len()
     let fun = compile_file(mut vm.code, file, source) catch {
         Syntax { line, col, msg } => { return problem(mut vm, "SyntaxError", "$file:$line:$col: $msg") }
     }
@@ -300,6 +301,7 @@ priv fn load_feature(mut vm: Vm, feature: str, options: LoadOptions) -> Value ne
             else { construct(mut vm, 14, [], .Nil) }
         let .Class(namespace_id) = scope else { return .Nil }
         owner = namespace_id
+        for i in first_fun..vm.code.functions.len() { vm.code.functions[i].wrapper = owner }
         receiver = duplicate(mut vm, receiver, true)
         let _ = attach_module(mut vm, owner, "extend_object", receiver)
         if vm.signal.kind != .Normal { return .Nil }

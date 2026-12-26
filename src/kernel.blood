@@ -139,7 +139,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "ruby2_keywords_hash" | "ruby2_keywords_hash?" => obj is .Class(k) && inherits(vm, k, 10),
         "parameters" | "arity" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class || class_of(vm, obj) == vm.unbound_class,
         "call" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class,
-        "lambda?" | "ruby2_keywords" => obj is .Proc(_),
+        "lambda?" | "ruby2_keywords" | "refined" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_r" | "to_c" => numeric(obj) || (obj is .String(_) | .Nil | .Complex(_)),
         "to_int" => numeric(obj),
@@ -400,6 +400,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             let entry = instance_definition(vm, owner, sym) ?? Method { owner, id: sym, kind: .Native }
             .Some(method_object(mut vm, sym, entry, recv, true))
         },
+        "refined" if recv is .Proc(_) => .Some(refined_proc(mut vm, recv, args)),
         "to_proc" if recv is .Proc(_) => .Some(recv),
         "to_proc" if class_of(vm, recv) == vm.method_class || recv is .Symbol(_) => {
             let bound = Cell { callback: .Bound, extra: recv, flag: true }

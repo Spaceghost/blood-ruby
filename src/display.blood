@@ -175,7 +175,7 @@ priv fn show_value(vm: Vm, v: Value, inspect: bool) -> str {
 
 priv fn output_text(mut vm: Vm, v: Value, inspect: bool) -> str needs { RubyRuntime } {
     let name = if inspect { "inspect" } else { "to_s" }
-    if v is .Object(_) && vm.code.symbols.lookup(name) is .Some(sym) && find_method(vm, v, sym) is .Some(m) {
+    if (v is .Object(_) || current_refinements(vm) != 0) && vm.code.symbols.lookup(name) is .Some(sym) && find_method(vm, v, sym) is .Some(m) {
         let result = invoke_method(mut vm, m, v, [], .Nil)
         if result is .String(id) { return vm.heap.cells[id].text.clone() }
         if vm.signal.kind != .Normal { return "" }
