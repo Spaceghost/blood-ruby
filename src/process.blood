@@ -38,7 +38,7 @@ priv fn process_field(field: str, radix: u8) -> Option<i64> needs { std.sys.Fs }
 }
 
 priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { std.sys.Clock, std.sys.Fs } {
-    if std.os.target() is .Wasm { return no_method(mut vm, .Class(k), name) }
+    if std.os.target() is .Wasm && name != "clock_gettime" { return no_method(mut vm, .Class(k), name) }
     if name is "euid" | "egid" | "uid" | "gid" | "ppid" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         if name == "euid" && std.os.current_euid() is .Some(id) { return .Int(id.to_i64()) }

@@ -288,13 +288,13 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let space_methods = singleton_owner(mut vm, .Class(space))
     native_methods(mut vm, space_methods, "define_finalizer undefine_finalizer garbage_collect each_object", .Public)
     init_weak_map(mut vm)
-    if !(std.os.target() is .Wasm) {
-        let process = create_class(mut vm, "Process", 0, true)
-        let methods = singleton_owner(mut vm, .Class(process))
-        native_methods(mut vm, methods, "clock_gettime pid ppid uid euid gid egid", .Public)
-        vm.constants.insert("Process::CLOCK_REALTIME", .Int(0))
-        vm.constants.insert("Process::CLOCK_MONOTONIC", .Int(1))
-    }
+    let process = create_class(mut vm, "Process", 0, true)
+    let process_methods = singleton_owner(mut vm, .Class(process))
+    // The playground exposes only the deterministic clocks backed by its fixed time.
+    let process_api = if std.os.target() is .Wasm { "clock_gettime" } else { "clock_gettime pid ppid uid euid gid egid" }
+    native_methods(mut vm, process_methods, process_api, .Public)
+    vm.constants.insert("Process::CLOCK_REALTIME", .Int(0))
+    vm.constants.insert("Process::CLOCK_MONOTONIC", .Int(1))
     vm.io_class = create_class(mut vm, "IO", 0, false)
     let io = vm.io_class
     vm.file_class = create_class(mut vm, "File", io, false)
