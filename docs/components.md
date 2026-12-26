@@ -15,8 +15,8 @@ Keep the default source for Rails and the rest of your dependencies.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.6.0", require: false
-  gem "blood-ruby-activesupport", "0.6.0"
+  gem "blood-ruby-inflector", "0.7.0", require: false
+  gem "blood-ruby-activesupport", "0.7.0"
 end
 ```
 
@@ -37,7 +37,7 @@ BloodRuby::ActiveSupport.enabled?(:titleize)    # => true
 | CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | 24 methods on 3.2+, 23 on 3.1 |
 | JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | 14 methods covering naming, whitespace, indentation and truncation |
 | TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `pluralize`, `singularize`, `underscore`, `humanize`, `titleize`, `squish`, `squish!`, `indent`, `indent!`, `strip_heredoc`, `truncate_words` and `truncate_bytes` |
-| Blood Ruby 0.7.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 20 methods, with the three ERB helpers available on request |
+| Blood Ruby 0.8.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 20 methods, with the three ERB helpers available on request |
 
 The prebuilt packages target x86-64 Linux with glibc 2.31 or newer.
 On that target CRuby and JRuby can use the prebuilt gems without installing
@@ -49,7 +49,8 @@ and test locally. The Java package requires a compatible `libbru` on other
 hosts. Platforms outside the table have not been verified.
 
 Use component gems 0.4.0 with Blood Ruby 0.4 and 0.5, and 0.5.0 with
-Blood Ruby 0.6. The 0.6.0 gems use the byte repair routines in Blood Ruby 0.7.
+Blood Ruby 0.6. Use 0.6.0 with Blood Ruby 0.7. The 0.7.0 gems use the
+truncation helpers in Blood Ruby 0.8.
 
 On JRuby, the default selection adds `camelize` and `parameterize` to the TruffleRuby list. Use
 `BloodRuby::ActiveSupport::DEFAULTS` to inspect the local selection.
@@ -104,8 +105,8 @@ the Rails contract requires identity. String subclasses, including
 | `strip_heredoc` | Space and tab prefixes, with line endings and frozen state preserved | Unsupported encodings |
 | `remove`, `remove!` | One literal string pattern | Regular expressions, multiple patterns, frozen mutation |
 | `truncate` | Character counts with the default omission | Custom options and lengths below three |
-| `truncate_words` | Default separator and omission, positive ordinary counts | Leading whitespace and custom options |
-| `truncate_bytes` | Default UTF-8 ellipsis with grapheme-aware cuts, including combining marks and emoji | Scripts with differing grapheme rules, custom omissions and too-small budgets |
+| `truncate_words` | Whitespace and nonempty literal separators, including repeated delimiters, leading whitespace and custom omission strings | Regular expression separators, unusual counts and custom option objects |
+| `truncate_bytes` | Grapheme-aware cuts with a UTF-8 suffix or `nil`, including combining marks and emoji | Scripts with differing grapheme rules and budgets smaller than the suffix |
 | `xml_name_escape` | Already safe ASCII names, preserving identity | Any name requiring escaping |
 | `unwrapped_html_escape` | Return an unchanged, plain ASCII string on CRuby 3.2+ | HTML metacharacters, non-ASCII input, subclasses and other runtimes |
 | `html_escape_once` | Escape plain HTML text and preserve existing entities in a SafeBuffer | Subclasses and unsupported encodings |
@@ -136,8 +137,8 @@ tools/build-components.sh
 export GEM_HOME="$(mktemp -d)"
 export GEM_PATH="$GEM_HOME"
 gem install activesupport -v 7.2.4 --no-document
-gem install --local --no-document pkg/components/blood-ruby-inflector-0.6.0.gem
-gem install --local --no-document pkg/components/blood-ruby-activesupport-0.6.0.gem
+gem install --local --no-document pkg/components/blood-ruby-inflector-0.7.0.gem
+gem install --local --no-document pkg/components/blood-ruby-activesupport-0.7.0.gem
 ruby tools/check-components.rb
 ruby tools/test-inflector.rb
 bin/blood-ruby tools/check-components.rb
@@ -148,12 +149,13 @@ also runs six Rails test files on 7.2.4, 8.0.5.2 and 8.1.4.1. On CRuby
 4.1.0, all 2,182 tests and 9,207 assertions passed in each configuration
 with zero skips.
 
-The direct API check runs on all four interpreters. The ActiveSupport
-comparison suite runs inside the host Rails runtime. Across 14 combinations
-of engine and ActiveSupport version, the 0.6.0 pre-release check compared
-361,807 results per combination, including opt-in and custom rule cases.
-Passing a Redmine source
-directory adds real identifiers to its randomized strings and edge cases.
+The direct API check runs on all four interpreters. The 0.7.0 release
+passed 396,337 comparisons for each combination of CRuby 4.1, JRuby and
+TruffleRuby with the three ActiveSupport versions. Five additional CRuby
+builds from 3.1 through 4.0 each passed 382,975 comparisons on ActiveSupport
+7.2.4. The suite also tests opt-in methods, custom rules, GC and concurrency.
+Passing a Redmine source directory adds real identifiers to its randomized
+strings and edge cases.
 For a local Bundler installation, put the two gems in `vendor/cache` and
 use `bundle install --local`. A Gemfile `path:` dependency skips compilation.
 

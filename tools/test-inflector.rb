@@ -390,6 +390,37 @@ boundaries = clusters.map { |s| "ok#{s}xyz" }
 cuts = (3..28).to_h { |limit| [limit, ->(s) { s.truncate_bytes(limit) }] }
 comparisons += compare_group(adapter, boundaries, cuts)
 
+# Literal separators use the same minimum one-character match as Rails'
+# atomic groups, including leading and adjacent delimiters. Preserve regex
+# and option object behavior when no fast path applies.
+delims = [" ", ".", "::", "||", ".*", "\0", "\n", "•", "切", "🗝️", "<br>"]
+split_text = ["", "a", "a..b..c", "::a::::b::", "a\r\nb c", " leading whitespace   ",
+              "👩🏽‍💻•é•語", "a\0\0z", "a::b::c".html_safe, "a::b::c".b, "a\xFF".b.force_encoding("UTF-8")]
+delims.each do |sep|
+  split_text.concat([sep, sep * 6, "#{sep}a#{sep}b#{sep}", "a#{sep}#{sep}b#{sep}c"])
+end
+split_text.concat(Array.new(320) do
+  separator = delims.sample(random: rng)
+  Array.new(rng.rand(1..10)) { ["", "z", "œ", "👩🏽‍💻", "切", " ", "\n", separator].sample(random: rng) }.join(separator)
+end)
+ops = { suffix: ->(s) { s.truncate_words(2, omission: "…") },
+        none: ->(s) { s.truncate_words(1, omission: "") },
+        blank_separator: ->(s) { s.truncate_words(3, separator: "") },
+        regular: ->(s) { s.truncate_words(2, separator: /\s*::\s*/, omission: "!") },
+        default_hash: ->(s) { s.truncate_words(2, Hash.new("::")) },
+        default_proc: ->(s) { s.truncate_words(2, Hash.new { |_, key| key == :separator ? "::" : "er" }) },
+        overridden: ->(s) { s.truncate_words(2, {}.tap { |o| def o.[](k) = k == :separator ? "::" : "er" }) } }
+delims.each do |sep|
+  ops[[:single, sep]] = ->(s) { s.truncate_words(1, separator: sep) }
+  ops[[:pair, sep]] = ->(s) { s.truncate_words(2, separator: sep, omission: " !") }
+  ops[[:multiple, sep]] = ->(s) { s.truncate_words(4, { separator: sep, omission: "漢" }) }
+end
+comparisons += compare_group(adapter, split_text, ops)
+["", "!", "…", "👩🏽‍💻", "\0", nil, false].each do |suffix|
+  cuts = [0, 1, 2, 4, 7, 12, 15, 21, 31].to_h { |n| [n, ->(s) { s.truncate_bytes(n, omission: suffix) }] }
+  comparisons += compare_group(adapter, boundaries.first(300) + split_text.first(10), cuts)
+end
+
 entities = %w[& &foo; &a1; &1; &; &amp &amp; &#; &#10; &#0; &#x; &#x01; &#XbC; &#Xf0g; &#x12 &é;]
 html = [("<&\"'" * 2000), ("&" * 8192), "&" + "z" * 8192 + ";", "&&&&&x;", "<script>\u0000</script>"]
 html.concat(labels.first(40)).concat(entities)

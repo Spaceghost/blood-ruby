@@ -157,7 +157,7 @@ def installed_adapter
 
   script = File.join(__dir__, "vm-adapter.rb")
   reference, err, ok = Open3.capture3("timeout", "60", "bundle", "exec", "ruby", script, "stock")
-  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 95
+  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 110
   actual, err, ok = Open3.capture3(env, "timeout", "60", BIN, script, "adapter")
   raise "Blood Ruby adapter failed: #{err}" unless ok.success?
   raise "installed ActiveSupport observations differ" unless reference == actual

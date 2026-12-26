@@ -87,6 +87,16 @@ pub fn bru_titleize(input: [u8], mut out: [u8], keep_id: u8) -> i64 {
     titleize_ascii(input, mut out, keep_id != 0)
 }
 
+@export("bru_word_prefix")
+pub fn bru_word_prefix(input: [u8], count: i64, separator: [u8]) -> i64 {
+    word_prefix(input, count, separator)
+}
+
+@export("bru_byte_prefix")
+pub fn bru_byte_prefix(input: [u8], limit: i64, omission: u64) -> i64 {
+    byte_prefix(input, limit, omission)
+}
+
 @export("bru_truncate_words")
 pub fn bru_truncate_words(input: [u8], mut out: [u8], words: i64) -> i64 {
     truncate_words_text(input, mut out, words)

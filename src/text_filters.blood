@@ -129,32 +129,61 @@ test "ASCII text filters preserve line endings and decline ambiguous cases" {
     assert strip_heredoc_text("  \t\n \t\r\n", mut out) == 8
     assert squish_text("abc", mut out[..1]) < 0
 }
-// The default Rails word separator is /\s+/. A trailing separator after
-// the last requested word counts as a break. Leading whitespace, custom
-// options and out-of-range regular expression quantifiers stay with Rails.
-priv fn truncate_words_text(input: [u8], mut out: [u8], words: i64) -> i64 {
-    if words < 1 || words > 100000 || out.len() < input.len()+3 { return -1 }
-    if input.len() > 0 && ascii_space(input[0]) { return -1 }
+// Return the exclusive byte offset of the last word. An empty separator
+// selects Rails' default /\s+/. The adapter sends actual empty literals,
+// custom regexps and out-of-range repeat counts to Rails.
+priv fn word_prefix(input: [u8], count: i64, separator: [u8]) -> i64 {
+    if count < 1 || count > 100000 || separator.len() > 32 { return -1 }
     let at: u64 = 0
-    let seen: i64 = 0
-    let space = true
-    for c in input {
-        if ascii_space(c) {
-            if seen == words {
-                out[at] = '.'
-                out[at+1] = '.'
-                out[at+2] = '.'
-                return (at+3).to_i64()
-            }
-            space = true
-        } else {
-            if space { seen += 1 }
-            space = false
+    let words = count
+    if separator.len() == 0 {
+        // .+? must consume one character even for leading whitespace.
+        // No UTF-8 continuation byte can match an ASCII whitespace byte.
+        at = 1
+        while at < input.len() {
+            if ascii_space(input[at]) {
+                words -= 1
+                if words == 0 { return at.to_i64() }
+                while at < input.len() && ascii_space(input[at]) { at += 1 }
+            } else { at += 1 }
         }
-        out[at] = c
-        at += 1
+    } else {
+        // Each atomic .+? in Rails' pattern consumes at least one character
+        // before the next literal can match, even at adjacent separators.
+        // A valid UTF-8 separator cannot start at a continuation byte.
+        while at < input.len() {
+            at += 1
+            while at+separator.len() <= input.len() {
+                if input[at] == separator[0] && input[at..at+separator.len()] == separator { break }
+                at += 1
+            }
+            if at+separator.len() > input.len() { break }
+            words -= 1
+            if words == 0 { return at.to_i64() }
+            at += separator.len()
+        }
     }
-    at.to_i64()
+    input.len().to_i64()
+}
+
+priv fn truncate_words_text(input: [u8], mut out: [u8], words: i64) -> i64 {
+    let base = word_prefix(input, words, [])
+    if base < 0 { return -1 }
+    let size = base.to_u64()
+    let end = if size == input.len() { size } else { size+3 }
+    if out.len() < end { return -1 }
+    for i in 0..size { out[i] = input[i] }
+    for i in size..end { out[i] = '.' }
+    end.to_i64()
+}
+
+test "word truncation accepts literal and multibyte delimiters" {
+    assert word_prefix("one::two::three", 2, "::") == 8
+    assert word_prefix("a..b..c", 2, ".") == 4
+    assert word_prefix("a••b•c", 2, "•") == 8
+    assert word_prefix("a|", 1, "|") == 1
+    assert word_prefix("red \n\tblue green", 2, []) == 10
+    assert word_prefix("one::two::", 3, "::") == 10
 }
 
 test "truncate_words applies the ASCII word boundary to validated text" {
@@ -164,7 +193,9 @@ test "truncate_words applies the ASCII word boundary to validated text" {
     assert n > 0 && std.bytes.to_str(out[..n.to_u64()])? == "ab   c..."
     assert truncate_words_text("ab  ", mut out, 1) == 5
     assert truncate_words_text("ab", mut out, 1) == 2
-    assert truncate_words_text(" ab", mut out, 2) == -1
+    assert truncate_words_text(" ab", mut out, 2) == 3
+    assert truncate_words_text("  ab cd", mut out, 1) == 4 && std.bytes.to_str(out[..4])? == " ..."
+    assert truncate_words_text("  ab cd", mut out, 2) == 7 && std.bytes.to_str(out[..7])? == "  ab..."
     assert truncate_words_text("ab 中", mut out, 1) == 5
 }
 
@@ -224,16 +255,12 @@ priv fn shared_grapheme_window(input: [u8], first: u64, cut: u64) -> bool {
 // Two neighboring ASCII bytes are always a boundary except for CRLF.
 // Otherwise walk whole clusters from a known boundary. The active
 // cluster may include many codepoints before the byte at the cut.
-priv fn truncate_bytes_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
+priv fn byte_prefix(input: [u8], limit: i64, omission: u64) -> i64 {
     if limit < 0 { return -1 }
     let n = limit.to_u64()
-    if n >= input.len() {
-        if out.len() < input.len() { return -1 }
-        for i in 0..input.len() { out[i] = input[i] }
-        return input.len().to_i64()
-    }
-    if n < 3 || out.len() < n { return -1 }
-    let cut = n-3
+    if n >= input.len() { return input.len().to_i64() }
+    if n < omission { return -1 }
+    let cut = n-omission
     if cut > 0 {
         if input[cut] >= 128 || input[cut-1] >= 128 {
             let at = cut
@@ -252,7 +279,26 @@ priv fn truncate_bytes_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
             cut = at
         } else if input[cut-1] == '\r' && input[cut] == '\n' { cut -= 1 }
     }
+    cut.to_i64()
+}
+
+test "byte truncation reserves any omission before choosing a grapheme" {
+    assert byte_prefix("a\r\nline", 2, 0) == 1
+    assert byte_prefix("ok👩🏽‍💻hello", 12, 2) == 2
+    assert byte_prefix("éword", 4, 1) == 3
+    assert byte_prefix("short", 5, 9) == 5
+    assert byte_prefix("short", 3, 4) == -1
+    assert byte_prefix("short", 3, 3) == 0
+}
+
+priv fn truncate_bytes_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
+    let base = byte_prefix(input, limit, 3)
+    if base < 0 { return -1 }
+    let cut = base.to_u64()
+    if out.len() < cut { return -1 }
     for i in 0..cut { out[i] = input[i] }
+    if cut == input.len() { return base }
+    if out.len() < cut+3 { return -1 }
     out[cut] = 226
     out[cut+1] = 128
     out[cut+2] = 166

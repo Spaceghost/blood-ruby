@@ -65,13 +65,81 @@ module BloodRuby
       end
 
       def truncate_bytes(count, omission: DEFAULT)
-        return super unless omission.equal?(DEFAULT)
-        BloodRuby::Inflector.truncate_bytes(self, count) || super(count)
+        return BloodRuby::Inflector.truncate_bytes(self, count) || super(count) if omission.equal?(DEFAULT)
+        return super unless BloodRuby::Inflector.respond_to?(:truncate_bytes_with)
+        BloodRuby::Inflector.truncate_bytes_with(self, count, omission || "") || super
       end
 
-      def truncate_words(count, options = DEFAULT)
-        return super unless options.equal?(DEFAULT)
-        BloodRuby::Inflector.truncate_words(self, count) || super(count)
+      if RUBY_ENGINE == "truffleruby"
+        # Truffle compiles the fixed regexp and small String#index loops
+        # efficiently. Avoid both a dynamic regexp and several FFI buffers.
+        def truncate_words(count, options = DEFAULT)
+          unless Integer === count && count.between?(1, 100_000) &&
+              instance_of?(String) && encoding == Encoding::UTF_8 && valid_encoding? &&
+              singleton_methods.empty?
+            return super(count) if options.equal?(DEFAULT)
+            return super
+          end
+          separator = nil
+          suffix = "..."
+          unless options.equal?(DEFAULT)
+            return super unless Hash === options && options.instance_of?(Hash) &&
+              !options.default_proc && options.singleton_methods.empty?
+            separator = options[:separator] || nil
+            suffix = options[:omission] || suffix
+            return super unless String === suffix && suffix.instance_of?(String) && suffix.encoding == Encoding::UTF_8
+          end
+          # Repeated character indexing on a long multibyte string can
+          # rescan its prefix. Use Blood's one-pass byte scan for long cuts.
+          if count > 16
+            return BloodRuby::Inflector.truncate_words(self, count) || super(count) if options.equal?(DEFAULT)
+            return BloodRuby::Inflector.truncate_words_with(self, count, suffix, separator) || super
+          end
+          at = 0
+          if separator
+            return super unless String === separator && separator.instance_of?(String) && !separator.empty? &&
+              separator.encoding == Encoding::UTF_8 && separator.valid_encoding? && separator.singleton_methods.empty?
+            size = separator.length
+            while true
+              offset = index(separator, at + 1)
+              return dup unless offset
+              count -= 1
+              return self[0, offset] + suffix if count.zero?
+              at = offset + size
+            end
+          else
+            while true
+              offset = index(/\s+/, at + 1)
+              return dup unless offset
+              count -= 1
+              return self[0, offset] + suffix if count.zero?
+              at = Regexp.last_match.end(0)
+            end
+          end
+        end
+      else
+        def truncate_words(count, options = DEFAULT)
+          return BloodRuby::Inflector.truncate_words(self, count) || super(count) if options.equal?(DEFAULT)
+          return super unless Hash === options && options.instance_of?(Hash) && !options.default_proc &&
+            options.singleton_methods.empty? && BloodRuby::Inflector.respond_to?(:truncate_words_with)
+          sep = options[:separator] || nil
+          # Limit repeated character indexing to short sequences of literal delimiters.
+          if RUBY_ENGINE == "jruby" && sep && Integer === count && count.between?(1, 16) &&
+              String === sep && sep.instance_of?(String) && !sep.empty? && sep.encoding == Encoding::UTF_8 &&
+              instance_of?(String) && encoding == Encoding::UTF_8 && valid_encoding? && sep.valid_encoding? &&
+              singleton_methods.empty? && sep.singleton_methods.empty?
+            at = 0
+            size = sep.length
+            while true
+              offset = index(sep, at + 1)
+              return dup unless offset
+              count -= 1
+              return self[0, offset] + (options[:omission] || "...") if count.zero?
+              at = offset + size
+            end
+          end
+          BloodRuby::Inflector.truncate_words_with(self, count, options[:omission] || "...", sep) || super
+        end
       end
     end
 

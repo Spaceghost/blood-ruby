@@ -127,7 +127,7 @@ def collect(directory, cpu):
         verify(probe["load"][name]["match"], f"Failed Rails load probe {name}")
     verify(probe["decimal"]["rows"] == 11 and len(probe["decimal"]["output_sha256"]) == 64,
            "Incomplete BigDecimal comparison")
-    verify(probe["installed"]["methods"] == 23 and probe["installed"]["observations"] == 95 and
+    verify(probe["installed"]["methods"] == 23 and probe["installed"]["observations"] == 110 and
            len(probe["installed"]["sha256"]) == 64, "Incomplete installed adapter comparison")
     verify(probe["inflections"]["modes"] == list(MODES) and
            probe["inflections"]["comparisons"] == probe["inflections"]["inputs"] * 13 > 0,

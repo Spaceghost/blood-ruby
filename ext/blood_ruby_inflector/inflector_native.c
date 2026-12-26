@@ -252,6 +252,51 @@ static VALUE truncate_bytes(VALUE self, VALUE word, VALUE bytes)
     return transform(word, TRUNCATE_BYTES, FIX2LONG(bytes), 0);
 }
 
+/* Allocate only the returned prefix and suffix. Keep any Ruby objects with
+ * custom state or application-defined coercions on the Rails path. */
+static int plain_utf8(VALUE text)
+{
+    return plain_string(text) && rb_enc_get_index(text) == rb_utf8_encindex() &&
+           !rb_ivar_count(text) && valid_text(text, rb_utf8_encindex());
+}
+
+static VALUE append_omission(VALUE word, int64_t cut, VALUE omission)
+{
+    if (bru_last_trap_code() || cut < 0 || cut > RSTRING_LEN(word))
+        return Qnil;
+    if (cut == RSTRING_LEN(word))
+        return rb_str_dup(word);
+    VALUE prefix = rb_str_subseq(word, 0, (long)cut);
+    return rb_str_append(prefix, omission);
+}
+
+static VALUE truncate_words_with(VALUE self, VALUE word, VALUE count, VALUE omission, VALUE separator)
+{
+    if (!FIXNUM_P(count) || !plain_utf8(word) || !plain_utf8(omission))
+        return Qnil;
+    const uint8_t *bytes = (const uint8_t *)"";
+    size_t size = 0;
+    if (!NIL_P(separator)) {
+        if (!plain_utf8(separator) || RSTRING_LEN(separator) == 0)
+            return Qnil;
+        bytes = (const uint8_t *)RSTRING_PTR(separator);
+        size = RSTRING_LEN(separator);
+    }
+    int64_t cut = bru_word_prefix((const uint8_t *)RSTRING_PTR(word), RSTRING_LEN(word),
+                                  FIX2LONG(count), bytes, size);
+    RB_GC_GUARD(separator);
+    return append_omission(word, cut, omission);
+}
+
+static VALUE truncate_bytes_with(VALUE self, VALUE word, VALUE count, VALUE omission)
+{
+    if (!FIXNUM_P(count) || !plain_utf8(word) || !plain_utf8(omission))
+        return Qnil;
+    int64_t cut = bru_byte_prefix((const uint8_t *)RSTRING_PTR(word), RSTRING_LEN(word),
+                                  FIX2LONG(count), RSTRING_LEN(omission));
+    return append_omission(word, cut, omission);
+}
+
 static VALUE json_escape(VALUE self, VALUE word)
 {
     return transform(word, JSON_ESCAPE, 0, 0);
@@ -383,6 +428,17 @@ static VALUE string_truncate_words(int argc, VALUE *argv, VALUE self)
         if (!NIL_P(answer))
             return answer;
     }
+    else if (argc == 2 && RB_TYPE_P(argv[1], T_HASH) && RBASIC_CLASS(argv[1]) == rb_cHash &&
+             rb_method_basic_definition_p(rb_cHash, rb_intern("[]")) &&
+             NIL_P(rb_funcall(argv[1], rb_intern("default_proc"), 0))) {
+        VALUE sep = rb_hash_aref(argv[1], ID2SYM(rb_intern("separator")));
+        VALUE suffix = rb_hash_aref(argv[1], ID2SYM(rb_intern("omission")));
+        if (!RTEST(suffix))
+            suffix = rb_utf8_str_new_cstr("...");
+        VALUE answer = truncate_words_with(Qnil, self, argv[0], suffix, RTEST(sep) ? sep : Qnil);
+        if (!NIL_P(answer))
+            return answer;
+    }
     return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
 }
 
@@ -392,6 +448,16 @@ static VALUE string_truncate_bytes(int argc, VALUE *argv, VALUE self)
         VALUE answer = truncate_bytes(Qnil, self, argv[0]);
         if (!NIL_P(answer))
             return answer;
+    }
+    else if (argc == 2 && rb_keyword_given_p() && RB_TYPE_P(argv[1], T_HASH) && RHASH_SIZE(argv[1]) == 1) {
+        VALUE suffix = rb_hash_lookup2(argv[1], ID2SYM(rb_intern("omission")), Qundef);
+        if (suffix != Qundef) {
+            if (!RTEST(suffix))
+                suffix = rb_utf8_str_new_cstr("");
+            VALUE answer = truncate_bytes_with(Qnil, self, argv[0], suffix);
+            if (!NIL_P(answer))
+                return answer;
+        }
     }
     return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
 }
@@ -467,6 +533,8 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "parameterize", parameterize, 3);
     rb_define_singleton_method(mod, "humanize", humanize, 3);
     rb_define_singleton_method(mod, "titleize", titleize, 2);
+    rb_define_singleton_method(mod, "truncate_words_with", truncate_words_with, 4);
+    rb_define_singleton_method(mod, "truncate_bytes_with", truncate_bytes_with, 3);
     rb_define_singleton_method(mod, "truncate_words", truncate_words, 2);
     rb_define_singleton_method(mod, "truncate_bytes", truncate_bytes, 2);
     rb_define_singleton_method(mod, "json_escape", json_escape, 1);

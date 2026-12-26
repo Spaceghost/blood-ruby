@@ -17,7 +17,7 @@ module BloodInflectorBuild
         Package {
             name: "blood_ruby"
             entry: "blood_ruby.main"
-            ffi: Ffi { symbols: ["bru_dasherize", "bru_html_escape_once", "bru_html_unchanged", "bru_tidy_bytes", "bru_indent", "bru_remove", "bru_truncate", "bru_inflect_number", "bru_underscore", "bru_camelize", "bru_blank", "bru_xml_name", "bru_squish", "bru_strip_heredoc", "bru_parameterize", "bru_humanize", "bru_titleize", "bru_truncate_words", "bru_truncate_bytes", "bru_json_escape"] }
+            ffi: Ffi { symbols: ["bru_dasherize", "bru_html_escape_once", "bru_html_unchanged", "bru_tidy_bytes", "bru_indent", "bru_remove", "bru_truncate", "bru_inflect_number", "bru_underscore", "bru_camelize", "bru_blank", "bru_xml_name", "bru_squish", "bru_strip_heredoc", "bru_parameterize", "bru_humanize", "bru_titleize", "bru_truncate_words", "bru_truncate_bytes", "bru_word_prefix", "bru_byte_prefix", "bru_json_escape"] }
         }
       BLOOD
       # Give the isolated build its own workspace and a private runtime prefix.

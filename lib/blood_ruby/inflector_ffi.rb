@@ -41,6 +41,8 @@ module BloodRuby
       attach_function :bru_parameterize, transform + [:uint8, :uint8], :int64
       attach_function :bru_humanize, transform + [:uint8, :uint8], :int64
       attach_function :bru_titleize, transform + [:uint8], :int64
+      attach_function :bru_byte_prefix, input + [:int64, :uint64], :int64
+      attach_function :bru_word_prefix, input + [:int64] + input, :int64
       attach_function :bru_truncate_words, transform + [:int64], :int64
       attach_function :bru_truncate_bytes, transform + [:int64], :int64
       attach_function :bru_json_escape, transform, :int64
@@ -140,6 +142,25 @@ module BloodRuby
         transform(word, :bru_truncate_bytes, count)
       end
 
+      def truncate_words_with(word, count, omission, separator)
+        return unless Integer === count && count.between?(1, 100_000)
+        text = utf8_snapshot(word)
+        suffix = utf8_snapshot(omission)
+        delim = separator.nil? ? "" : utf8_snapshot(separator)
+        return unless text && suffix && delim && (separator.nil? || !delim.empty?)
+        size = Native.bru_word_prefix(text, text.bytesize, count, delim, delim.bytesize)
+        append_omission(text, size, suffix)
+      end
+
+      def truncate_bytes_with(word, count, omission)
+        return unless Integer === count && count.between?(0, 0x7fff_ffff)
+        text = utf8_snapshot(word)
+        suffix = utf8_snapshot(omission)
+        return unless text && suffix
+        size = Native.bru_byte_prefix(text, text.bytesize, count, suffix.bytesize)
+        append_omission(text, size, suffix)
+      end
+
       def json_escape(word)
         transform(word, :bru_json_escape)
       end
@@ -196,6 +217,16 @@ module BloodRuby
       # byte snapshot and keep the original object out of the native call.
       def snapshot(s)
         String.new(s) if plain?(s)
+      end
+
+      def utf8_snapshot(value)
+        text = snapshot(value)
+        text if text && text.encoding == Encoding::UTF_8 && text.valid_encoding?
+      end
+
+      def append_omission(text, size, suffix)
+        return unless Native.bru_last_trap_code.zero? && size.between?(0, text.bytesize)
+        size == text.bytesize ? text : text.byteslice(0, size) << suffix
       end
 
       def valid_text?(s)
