@@ -273,6 +273,32 @@ vec3 pendant(vec3 ray, vec3 root, out float depth) {
   return vec3(-1.);
 }
 
+// Offset-print registration lines and variable-size halftone dots. Evaluate
+// in sensor coordinates to leave the plate still as the ruby moves.
+float printMark(vec2 p) {
+  vec2 v=mat2(.845,-.535,.535,.845)*p;
+  float alpha = 0.;
+  float rough = noise(floor(gl_FragCoord.xy*.82));
+  float a = length(v/vec2(1.39,.75));
+  float b = length((v+vec2(.04,.06))/vec2(1.28,.945));
+  float c = length((v-vec2(.12,.17))/vec2(1.55,.61));
+  float dashes = sin(172.*atan(v.y,v.x)+8.*rough*.12);
+  alpha += (.36+.36*step(.16,dashes)) * exp(-abs(a-1.)*224.);
+  alpha += (.12+.85*step(-.24,dashes)) * exp(-abs(b-1.)*260.);
+  alpha += .28*exp(-abs(c-1.)*380.);
+  // A diagonal ink throw on both sides with a sharp falloff at the edges.
+  vec2 q = v*vec2(38.,37.);
+  vec2 cell = floor(q);
+  float ink = noise(cell);
+  float w = exp(-sq((v.y+.29+.17*sin(v.x*4.5))/.159)) * smoothstep(.56,.98,v.x);
+  w += .64*exp(-sq((v.y-.286+.15*sin(v.x*5.))/.104)) * smoothstep(.74,1.12,-v.x);
+  float size = (.46+.35*ink)*w;
+  float r=length(fract(q)-.5+(ink-.5)*.14);
+  alpha += (.63+.35*ink)*(1.-smoothstep(size-.045,size+.1,r))*sat(w*5.);
+  if (rough>.965 && ink>.41) alpha += .38*w;
+  return sat(alpha*(.64+rough*.7))*(1.-smoothstep(1.22,1.378,max(abs(p.x),abs(p.y))));
+}
+
 void main() {
   vec3 center = vec3(0.,light.y,0.);
   vec3 view = normalize(vec3(sensor,-EYE.z));
@@ -288,7 +314,13 @@ void main() {
     vec3 blood = pendant(view,tip,z);
     if (blood.r>=0. && z>depth) { c=blood; depth=z; }
   }
-  if (c.r<0.) discard;
+  if (c.r<0.) {
+    float ink = printMark(sensor);
+    if (ink<.004) discard;
+    gl_FragDepth = .99;
+    color = vec4(vec3(.95,.03,.06)*light.z,ink);
+    return;
+  }
   gl_FragDepth = .5-depth*.14;
   color = vec4(c+grain(gl_FragCoord.xy),1.);
 }`
