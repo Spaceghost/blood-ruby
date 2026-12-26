@@ -170,6 +170,11 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
        (enumerable_name(name) || name == "with_index" || name == "with_object") {
         return user_enumerate(mut vm, recv, name, args, block)
     }
+    if recv is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class {
+        if name == "name" { return string_value(mut vm.heap, vm.heap.cells[i].text.clone()) }
+        if name == "ascii_compatible?" { return .True }
+        if name == "dummy?" { return .False }
+    }
     if recv is .Class(k) { return class_method(mut vm, k, name, args, block) }
     if recv is .String(i) { return string_method(mut vm, i, name, args, block) }
     if recv is .Array(i) { return array_method(mut vm, i, name, args, block) }

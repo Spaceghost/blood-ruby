@@ -83,6 +83,7 @@ priv struct Vm {
     features: Features = Features {}
     regexp_class: u64 = 0
     match_class: u64 = 0
+    encoding_class: u64 = 0
     rational_class: u64 = 0
     enum_class: u64 = 0
     enumerable: u64 = 0
@@ -183,6 +184,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("Regexp::IGNORECASE", .Int(1))
     vm.constants.insert("Regexp::EXTENDED", .Int(2))
     vm.constants.insert("Regexp::MULTILINE", .Int(4))
+    init_encodings(mut vm, std_error)
     let _ = create_class(mut vm, "ObjectSpace", 0, true)
     vm.io_class = create_class(mut vm, "IO", 0, false)
     let io = vm.io_class

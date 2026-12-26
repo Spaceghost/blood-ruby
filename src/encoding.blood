@@ -1,0 +1,238 @@
+namespace blood_ruby
+
+@derive(Copy, Eq)
+priv enum Charset { Utf8, Ascii, Binary }
+
+priv fn encoding_key(enc: Charset) -> str {
+    match enc {
+        .Utf8 => "Encoding::UTF_8", .Ascii => "Encoding::US_ASCII", .Binary => "Encoding::ASCII_8BIT",
+    }
+}
+
+priv fn encoding_name(enc: Charset) -> str {
+    match enc {
+        .Utf8 => "UTF-8", .Ascii => "US-ASCII", .Binary => "ASCII-8BIT",
+    }
+}
+
+priv fn init_encodings(mut vm: Vm, error: u64) {
+    let cls = create_class(mut vm, "Encoding", 0, false)
+    vm.encoding_class = cls
+    let parent = create_class(mut vm, "EncodingError", error, false)
+    let _ = create_class(mut vm, "Encoding::CompatibilityError", parent, false)
+    let _ = create_class(mut vm, "Encoding::InvalidByteSequenceError", parent, false)
+    let _ = create_class(mut vm, "Encoding::UndefinedConversionError", parent, false)
+    let names: Vec<Charset> = [.Utf8, .Ascii, .Binary]
+    for enc in names {
+        let value = Value.Object(alloc(mut vm.heap, Cell { klass: cls, encoding: enc, text: encoding_name(enc), frozen: true }))
+        vm.constants.insert(encoding_key(enc), value)
+        if enc == .Binary { vm.constants.insert("Encoding::BINARY", value) }
+        if enc == .Ascii { vm.constants.insert("Encoding::ASCII", value) }
+    }
+}
+
+priv fn charset(vm: Vm, arg: Value) -> Option<Charset> {
+    if arg is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class { return .Some(vm.heap.cells[i].encoding) }
+    if arg is .String(i) {
+        let name = vm.heap.cells[i].text.upper().replace("_", "-")
+        if name is "UTF-8" | "UTF8" | "EXTERNAL" | "FILESYSTEM" | "LOCALE" { return .Some(.Utf8) }
+        if name is "ASCII" | "US-ASCII" { return .Some(.Ascii) }
+        if name is "ASCII-8BIT" | "BINARY" { return .Some(.Binary) }
+    }
+    .None
+}
+
+priv fn encoding_class_method(mut vm: Vm, name: str, args: [Value]) -> Value {
+    if name == "default_internal" { return .Nil }
+    if name == "default_external" { return vm.constants.lookup("Encoding::UTF_8") ?? .Nil }
+    if name == "find" {
+        let .Some(enc) = charset(vm, arg_at(args, 0)) else { return problem(mut vm, "ArgumentError", "unknown encoding name") }
+        return vm.constants.lookup(encoding_key(enc)) ?? .Nil
+    }
+    no_method(mut vm, .Class(vm.encoding_class), name)
+}
+
+// Blood's str is always UTF-8. For binary data and malformed input use
+// one scalar per octet. The flag keeps a raw FF distinct from U+00FF.
+// Always reconstruct the original bytes before reinterpreting an encoding.
+priv fn octet_text(bytes: [u8]) -> str {
+    let text = ""
+    for byte in bytes { text.push_scalar(byte.to_u32()) }
+    text
+}
+
+priv fn append_bytes(mut bytes: Vec<u8>, text: str, octets: bool) {
+    if octets {
+        for c in text.chars() { bytes.push(c.to_u8()) }
+    } else {
+        for i in 0..text.len() { bytes.push(text.byte(i)) }
+    }
+}
+
+priv fn string_bytes(cell: Cell) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(cell.text.len())
+    append_bytes(mut bytes, cell.text, cell.octets)
+    bytes
+}
+
+priv fn bytesize(cell: Cell) -> u64 {
+    if cell.octets { cell.text.char_count() } else { cell.text.len() }
+}
+
+priv fn replace_bytes(mut cell: Cell, bytes: [u8], enc: Charset) {
+    cell.encoding = enc
+    cell.octets = false
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) {
+        if enc == .Utf8 || text.is_ascii() {
+            cell.text = text
+            return
+        }
+    }
+    cell.octets = true
+    cell.text = octet_text(bytes)
+}
+
+priv fn encoded_value(mut heap: Heap, bytes: [u8], enc: Charset) -> Value {
+    let cell = Cell {}
+    replace_bytes(mut cell, bytes, enc)
+    .String(alloc(mut heap, cell))
+}
+
+priv fn string_copy(mut heap: Heap, id: u64) -> Value {
+    let cell = Cell { text: heap.cells[id].text.clone(), octets: heap.cells[id].octets, encoding: heap.cells[id].encoding }
+    .String(alloc(mut heap, cell))
+}
+
+priv fn string_like(mut heap: Heap, id: u64, move text: str) -> Value {
+    let enc = heap.cells[id].encoding
+    if !heap.cells[id].octets { return .String(alloc(mut heap, Cell { text, encoding: enc })) }
+    let bytes: Vec<u8> = []
+    append_bytes(mut bytes, text, true)
+    encoded_value(mut heap, bytes, enc)
+}
+
+priv fn inspect_string(cell: Cell) -> str {
+    if !cell.octets && cell.encoding != .Binary { return quoted_text(cell.text) }
+    let out = "\""
+    let bytes = string_bytes(cell)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes[i]
+        if cell.encoding == .Utf8 && c >= 128 {
+            let width = utf8_span(bytes, i)
+            if width != 0 { i += width; continue }
+        }
+        if c >= 127 || (cell.encoding == .Binary && c < 32 && !(c is 7 | 8 | 9 | 10 | 11 | 12 | 13 | 27)) {
+            if i > start {
+                let part = quoted_text(std.text.from_utf8_slice(bytes[start..i]) ?? "")
+                out.push(part[1..part.len()-1])
+            }
+            out.push("\\x")
+            out.push_scalar(std.enc.hex_digit_upper(c.to_u64() >> 4).to_u32())
+            out.push_scalar(std.enc.hex_digit_upper(c.to_u64() & 15).to_u32())
+            start = i+1
+        }
+        i += 1
+    }
+    if start < bytes.len() {
+        let part = quoted_text(std.text.from_utf8_slice(bytes[start..]) ?? "")
+        out.push(part[1..part.len()-1])
+    }
+    out.push("\"")
+    out
+}
+
+priv fn bytes_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
+    let enc = vm.heap.cells[id].encoding
+    let first = arg_at(args, 0)
+    if name == "encoding" { return vm.constants.lookup(encoding_key(enc)) ?? .Nil }
+    if name == "valid_encoding?" { return boolean(enc == .Binary || !vm.heap.cells[id].octets) }
+    if name == "ascii_only?" { return boolean(vm.heap.cells[id].text.is_ascii()) }
+    if name == "bytesize" { return .Int(bytesize(vm.heap.cells[id]).to_i64()) }
+    if name == "getbyte" && !vm.heap.cells[id].octets {
+        let s = vm.heap.cells[id].text
+        let i = offset(s.len(), int_or(first, 0))
+        return if i < s.len() { .Int(s.byte(i).to_i64()) } else { .Nil }
+    }
+    let bytes = string_bytes(vm.heap.cells[id])
+    if name == "b" { return encoded_value(mut vm.heap, bytes, .Binary) }
+    if name == "byteslice" {
+        let second = arg_at(args, 1)
+        if first is .Int(i) && args.len() == 1 {
+            let n = offset(bytes.len(), i)
+            if n >= bytes.len() { return .Nil }
+            return encoded_value(mut vm.heap, bytes[n..n+1], enc)
+        }
+        let .Some(bounds) = interval(vm.heap, first, second, bytes.len()) else { return .Nil }
+        return encoded_value(mut vm.heap, bytes[bounds.0..bounds.1], enc)
+    }
+    if name == "getbyte" || name == "setbyte" {
+        let n = offset(bytes.len(), int_or(first, 0))
+        if name == "getbyte" { return if n < bytes.len() { .Int(bytes[n].to_i64()) } else { .Nil } }
+        if n >= bytes.len() { return problem(mut vm, "IndexError", "index out of string") }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+        let .Int(byte) = arg_at(args, 1) else { return problem(mut vm, "TypeError", "expected an integer") }
+        bytes[n] = byte.to_u8()
+        replace_bytes(mut vm.heap.cells[id], bytes, enc)
+        return .Int(byte)
+    }
+    let .Some(target) = charset(vm, first) else { return problem(mut vm, "ArgumentError", "unknown encoding name") }
+    if name != "force_encoding" && enc != target && !vm.heap.cells[id].text.is_ascii() {
+        return problem(mut vm, "Encoding::UndefinedConversionError", "cannot represent non-ASCII character")
+    }
+    if name == "encode" { return encoded_value(mut vm.heap, bytes, target) }
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+    replace_bytes(mut vm.heap.cells[id], bytes, target)
+    .String(id)
+}
+
+priv fn concat_bytes(mut vm: Vm, i: u64, j: u64, in_place: bool) -> Value {
+    let enc = vm.heap.cells[i].encoding
+    let other = vm.heap.cells[j].encoding
+    if enc != other && !vm.heap.cells[j].text.is_ascii() {
+        if !vm.heap.cells[i].text.is_ascii() {
+            return problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings")
+        }
+        enc = other
+    }
+    let bytes = string_bytes(vm.heap.cells[i])
+    append_bytes(mut bytes, vm.heap.cells[j].text, vm.heap.cells[j].octets)
+    if !in_place { return encoded_value(mut vm.heap, bytes, enc) }
+    replace_bytes(mut vm.heap.cells[i], bytes, enc)
+    .String(i)
+}
+// In a partially malformed UTF-8 string Ruby still groups the well-formed
+// subsequences. Only a bad leading or continuation byte takes a slot alone.
+priv fn utf8_span(bytes: [u8], pos: u64) -> u64 {
+    let lead = bytes[pos]
+    if lead < 128 { return 1 }
+    if lead < 194 || lead > 244 { return 0 }
+    let width: u64 = if lead < 224 { 2 } else if lead < 240 { 3 } else { 4 }
+    if bytes.len() - pos < width { return 0 }
+    if (try std.text.from_utf8_slice(bytes[pos..pos+width])) is .Ok(_) { return width }
+    0
+}
+
+priv fn octet_indices(bytes: [u8]) -> Vec<u64> {
+    let indices: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < bytes.len() {
+        at += std.num.max(1, utf8_span(bytes, at))
+        indices.push(at)
+    }
+    indices
+}
+
+priv fn malformed_slice(mut vm: Vm, id: u64, key: Value, length: Value) -> Value {
+    let bytes = string_bytes(vm.heap.cells[id])
+    let indices = octet_indices(bytes)
+    let len = indices.len()-1
+    if key is .Int(x) && length == .Nil {
+        let i = offset(len, x)
+        if i >= len { return .Nil }
+        return encoded_value(mut vm.heap, bytes[indices[i]..indices[i+1]], .Utf8)
+    }
+    let .Some(bounds) = interval(vm.heap, key, length, len) else { return .Nil }
+    encoded_value(mut vm.heap, bytes[indices[bounds.0]..indices[bounds.1]], .Utf8)
+}

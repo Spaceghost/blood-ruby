@@ -212,14 +212,26 @@ priv fn binary(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
         if op == .Mul && b is .Int(times) {
             if times < 0 { return problem(mut vm, "ArgumentError", "negative argument") }
             if times.to_u64() > 268435456 / std.num.max(1, s.len()) { return too_large(mut vm) }
-            return string_value(mut vm.heap, std.text.repeat(s, times.to_u64()))
+            return string_like(mut vm.heap, i, std.text.repeat(s, times.to_u64()))
         }
         if op == .Shl && vm.heap.cells[i].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
         if op == .Shl && b is .Int(code) && code >= 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) {
+            if vm.heap.cells[i].encoding == .Binary && code > 255 { return problem(mut vm, "RangeError", "out of char range") }
+            if vm.heap.cells[i].octets || vm.heap.cells[i].encoding == .Binary {
+                let bytes = string_bytes(vm.heap.cells[i])
+                let enc = vm.heap.cells[i].encoding
+                if enc == .Binary { bytes.push(code.to_u8()) } else { let _ = bytes.push_scalar(code.to_u32()) }
+                replace_bytes(mut vm.heap.cells[i], bytes, enc)
+                return a
+            }
             vm.heap.cells[i].text.push_scalar(code.to_u32())
             return a
         }
         if b is .String(j) {
+            if (op == .Add || op == .Shl) && (vm.heap.cells[i].octets || vm.heap.cells[j].octets ||
+               vm.heap.cells[i].encoding != .Utf8 || vm.heap.cells[j].encoding != .Utf8) {
+                return concat_bytes(mut vm, i, j, op == .Shl)
+            }
             let other = vm.heap.cells[j].text.clone()
             if op == .Add {
                 s.push(other)

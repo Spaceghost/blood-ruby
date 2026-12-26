@@ -105,6 +105,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs } {
                 vm.regs[x] = ratio_value(mut vm, n, d)
             },
             .Float => vm.regs[x] = .Float(std.f64.from_bits(y)),
+            .Octets => vm.regs[x] = .String(alloc(mut vm.heap, Cell { text: vm.code.names[y].clone(), octets: true })),
             .Text => vm.regs[x] = string_value(mut vm.heap, vm.code.names[y].clone()),
             .Symbol => vm.regs[x] = .Symbol(y),
             .Receiver => vm.regs[x] = f.receiver,
@@ -200,12 +201,22 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs } {
             },
             .Join => {
                 let text = ""
+                let raw = false
+                let enc = Charset.Utf8
                 for i in 0..y {
                     let value = vm.regs[x + i]
-                    text.push(output_text(mut vm, value, false))
+                    let part = output_text(mut vm, value, false)
                     if vm.signal.kind != .Normal { break }
+                    let octets = value is .String(j) && vm.heap.cells[j].octets
+                    if octets && !raw { text = octet_text(text); raw = true }
+                    if value is .String(j) && !part.is_ascii() { enc = vm.heap.cells[j].encoding }
+                    if raw && !octets { text.push(octet_text(part)) } else { text.push(part) }
                 }
-                vm.regs[x] = string_value(mut vm.heap, text)
+                if raw {
+                    let bytes: Vec<u8> = []
+                    append_bytes(mut bytes, text, true)
+                    vm.regs[x] = encoded_value(mut vm.heap, bytes, enc)
+                } else { vm.regs[x] = string_value(mut vm.heap, text) }
             },
             .Range => {
                 let items: Vec<Value> = [vm.regs[x], vm.regs[x + 1]]

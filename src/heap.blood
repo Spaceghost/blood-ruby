@@ -25,6 +25,8 @@ priv enum Callback { Ruby, Bound, Curry, Iterate }
 // Only hashes allocate bins. The string and vector defaults allocate nothing.
 priv struct Cell {
     text: str = ""
+    encoding: Charset = .Utf8
+    octets: bool = false
     large: std.bigint.BigInt = std.bigint.BigInt.zero()
     items: Vec<Value> = []
     bins: Vec<u64> = []
@@ -141,7 +143,8 @@ priv fn value_equal(h: Heap, a: Value, b: Value, depth: u64) -> bool {
     if b is .Big(i) && a is .Float(f) { return h.cells[i].large.to_f64() == f }
     if a is .Int(i) && b is .Float(f) { return i.to_f64() == f }
     if b is .Int(i) && a is .Float(f) { return i.to_f64() == f }
-    if a is .String(i) && b is .String(j) { return h.cells[i].text == h.cells[j].text }
+    if a is .String(i) && b is .String(j) { return h.cells[i].octets == h.cells[j].octets && h.cells[i].text == h.cells[j].text &&
+        (h.cells[i].encoding == h.cells[j].encoding || h.cells[i].text.is_ascii()) }
     if (a is .Array(_) && b is .Array(_)) || (a is .Range(_) && b is .Range(_)) {
         let left = cell_id(a)
         let right = cell_id(b)

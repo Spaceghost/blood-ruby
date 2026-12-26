@@ -324,3 +324,25 @@ test "rational literals preserve exact decimal hours and negative division" {
         end
         """, "[(23/60), (1/1)]\n[(17/500), (255/1), (8/1), (1/8), (1/4), (3602879701896397/36028797018963968), (1/3)]\n[Rational, -7, 12, \"-7/12\", true, true]\n[(17/12), (-7/1), (17/12), (-1/3), (-24/7), 0, -1, 0, (-583/1000)]\n[[-2, (1/2)], (9/4), (3927/1250), (-600/1)]\n[true, false, 2, 4, 24]\nZeroDivisionError\n")?
 }
+test "octets round trip across UTF-8 boundaries and binary slices" {
+    check_ruby(r##"
+        s = "a\xD1\x80\xff"
+        p [s.size, s.bytesize, s.bytes, s.encoding.name, s.valid_encoding?]
+        p [s.b.size, s.b.encoding.name, s.b.valid_encoding?, s[1].bytes, s.b[-1].ord]
+        p ["\xff" == "ÿ", "é".b.bytes, "é".byteslice(0,1).valid_encoding?]
+        p [("\xc3" + "\xa9").bytes, "\xc3#{"\xa9"}".valid_encoding?, "\x80#{3}".bytes]
+        b = "a".b << 200
+        p [b.bytes, b.setbyte(-1, 0xff), b.bytes, b.force_encoding("UTF-8").valid_encoding?]
+        p ["foo".each_byte.to_a, s.chars.map(&:bytes), s.b[1,2].bytes]
+        "##, "[3, 4, [97, 209, 128, 255], \"UTF-8\", false]\n[4, \"ASCII-8BIT\", true, [209, 128], 255]\n[false, [195, 169], false]\n[[195, 169], true, [128, 51]]\n[[97, 200], 255, [97, 255], false]\n[[102, 111, 111], [[97], [209, 128], [255]], [209, 128]]\n")?
+}
+
+test "chunked and sliding windows enumerate without losing a short tail" {
+    check_ruby("""
+        p (1..6).each_slice(4).to_a
+        p [1,2,3,4].each_cons(3).to_a
+        p [1,2,3,4].each_slice(2) { |a,b| break a+b if a > 2 }
+        p [1,2,3,4].each_cons(2).map { |a,b| b-a }
+        p ["a","b"].each_cons(3).to_a
+        """, "[[1, 2, 3, 4], [5, 6]]\n[[1, 2, 3], [2, 3, 4]]\n7\n[1, 1, 1]\n[]\n")?
+}

@@ -422,6 +422,10 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
             }
             simple(mut b, .Float, dst, v.to_bits(), ln)
         },
+        .Octets => {
+            let name = intern(mut prog, n.text)
+            simple(mut b, .Octets, dst, name, ln)
+        },
         .String | .Symbol => {
             let name = intern(mut prog, n.text)
             simple(mut b, if n.k == .String { .Text } else { .Symbol }, dst, name, ln)

@@ -62,6 +62,9 @@ priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value 
             }
             return .Nil
         }
+        if vm.heap.cells[id].octets && vm.heap.cells[id].encoding == .Utf8 {
+            return malformed_slice(mut vm, id, key, length)
+        }
         let len = vm.heap.cells[id].text.char_count()
         let lo: u64 = 0
         let hi: u64 = 0
@@ -77,7 +80,7 @@ priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value 
         let start = char_pos(vm.heap.cells[id].text, lo)
         let stop = char_pos(vm.heap.cells[id].text, hi)
         let value = vm.heap.cells[id].text[start..stop].clone()
-        return string_value(mut vm.heap, value)
+        return string_like(mut vm.heap, id, value)
     }
     if recv is .Int(i) && key is .Int(bit) {
         if bit < 0 { return .Int(0) }
@@ -104,9 +107,25 @@ priv fn index_write(mut vm: Vm, recv: Value, key: Value, value: Value) -> Value 
         return value
     }
     if recv is .String(id) && key is .Int(x) && value is .String(other) {
+        if vm.heap.cells[id].octets || vm.heap.cells[other].octets {
+            let enc = vm.heap.cells[id].encoding
+            let bytes = string_bytes(vm.heap.cells[id])
+            let indices: Vec<u64> = []
+            if enc == .Utf8 { indices = octet_indices(bytes) }
+            let len = if enc == .Utf8 { indices.len()-1 } else { bytes.len() }
+            let pos = offset(len, x)
+            if pos > len { return problem(mut vm, "IndexError", "index $x out of string") }
+            let lo = if enc == .Utf8 { indices[pos] } else { pos }
+            let hi = if pos == len { lo } else if enc == .Utf8 { indices[pos+1] } else { pos+1 }
+            let out = bytes.slice(0, lo)
+            append_bytes(mut out, vm.heap.cells[other].text, vm.heap.cells[other].octets)
+            for i in hi..bytes.len() { out.push(bytes[i]) }
+            replace_bytes(mut vm.heap.cells[id], out, enc)
+            return value
+        }
         let len = vm.heap.cells[id].text.char_count()
         let pos = offset(len, x)
-        if pos >= len { return problem(mut vm, "IndexError", "index $x out of string") }
+        if pos > len { return problem(mut vm, "IndexError", "index $x out of string") }
         let lo = char_pos(vm.heap.cells[id].text, pos)
         let hi = char_pos(vm.heap.cells[id].text, pos + 1)
         let text = vm.heap.cells[id].text[..lo].clone()

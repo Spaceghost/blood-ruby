@@ -18,6 +18,7 @@ priv struct Token {
     line: u64
     col: u64
     space: bool
+    raw: bool = false
 }
 
 priv struct Scanner {
@@ -146,10 +147,11 @@ priv fn quoted(mut l: Scanner, s: str, mode: u8, space: bool, depth: u64) fails 
                 let kind: Tk = if interp {
                     if first { .Head } else { .Middle }
                 } else if first { .Text } else { .Tail }
+                let raw = false
                 let value = std.text.from_utf8_slice(part) catch {
-                    std.Malformed { .. } => { fail lex_error(l, "string must be valid UTF-8") }
+                    std.Malformed { .. } => { raw = true; octet_text(part) }
                 }
-                l.tokens.push(Token { kind, s: value, line, col, space })
+                l.tokens.push(Token { kind, s: value, line, col, space, raw })
                 if words && boundary {
                     l.tokens.push(Token { kind: .Op, s: ",", line, col, space: false })
                 }
@@ -238,10 +240,11 @@ priv fn character(mut l: Scanner, s: str, space: bool) fails { Syntax } {
             l.pos += 1
         }
     }
+    let raw = false
     let value = std.text.from_utf8_slice(part) catch {
-        std.Malformed { .. } => { fail lex_error(l, "character must be valid UTF-8") }
+        std.Malformed { .. } => { raw = true; octet_text(part) }
     }
-    l.tokens.push(Token { kind: .Text, s: value, line, col, space })
+    l.tokens.push(Token { kind: .Text, s: value, line, col, space, raw })
 }
 
 priv fn read_number(mut l: Scanner, s: str) -> Tk {

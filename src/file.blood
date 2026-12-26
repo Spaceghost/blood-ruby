@@ -21,9 +21,9 @@ priv fn file_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs
         }
         return string_value(mut vm.heap, path)
     }
-    if !(name == "read" || name == "write" || name == "exist?" || name == "dirname" ||
+    if !(name == "read" || name == "binread" || name == "binwrite" || name == "write" || name == "exist?" || name == "dirname" ||
          name == "basename" || name == "expand_path") { return no_method(mut vm, .Class(k), name) }
-    let count: u64 = if name == "write" { 2 } else { 1 }
+    let count: u64 = if name == "write" || name == "binwrite" { 2 } else { 1 }
     if args.len() != count && !(name == "expand_path" && args.len() == 2) {
         return wrong_count(mut vm, args.len(), count)
     }
@@ -31,19 +31,20 @@ priv fn file_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs
     let file = vm.heap.cells[i].text.clone()
     if file.contains("\0") { return problem(mut vm, "ArgumentError", "path name contains null byte") }
     if name == "exist?" { return boolean(std.sys.Fs.exists(file) ?? false) }
-    if name == "read" {
-        let text = std.sys.Fs.read_text(file) catch {
-            std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, file) },
-            std.Malformed { .. } => { return problem(mut vm, "ArgumentError", "expected UTF-8 text in $file") },
-        }
-        return string_value(mut vm.heap, text)
-    }
-    if name == "write" {
-        let text = show_value(vm, args[1], false)
-        std.sys.write_text(file, text) catch {
+    if name == "read" || name == "binread" {
+        let bytes = std.sys.Fs.read(file) catch {
             std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, file) }
         }
-        return .Int(text.len().to_i64())
+        return encoded_value(mut vm.heap, bytes, if name == "read" { .Utf8 } else { .Binary })
+    }
+    if name == "write" || name == "binwrite" {
+        let bytes: Vec<u8> = []
+        if args[1] is .String(j) { bytes = string_bytes(vm.heap.cells[j]) }
+        else { append_bytes(mut bytes, show_value(vm, args[1], false), false) }
+        std.sys.Fs.write(file, bytes) catch {
+            std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, file) }
+        }
+        return .Int(bytes.len().to_i64())
     }
     if name == "basename" {
         let leaf = std.path.file_name(file) ?? file.clone()

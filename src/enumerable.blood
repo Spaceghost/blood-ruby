@@ -67,7 +67,7 @@ priv fn iter_item(mut vm: Vm, it: Iteration, i: u64, name: str) -> Value {
 
 priv fn enumerable_name(name: str) -> bool {
     match name {
-        "each" | "reverse_each" | "each_pair" | "each_with_index" | "each_with_object" |
+        "each" | "each_slice" | "each_cons" | "reverse_each" | "each_pair" | "each_with_index" | "each_with_object" |
         "each_key" | "each_value" | "map" | "map!" | "collect" | "collect!" | "flat_map" |
         "keep_if" | "delete_if" | "reject!" | "select!" | "filter!" |
         "filter_map" | "select" | "filter" | "reject" | "find" | "detect" | "find_index" |
@@ -106,6 +106,14 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     let .Some(it) = iteration(vm, recv, name, args) else { return no_method(mut vm, recv, name) }
     if it.step == 0 { return problem(mut vm, "ArgumentError", "step can't be 0") }
     let first = arg_at(args, 0)
+    let windows = name == "each_slice" || name == "each_cons"
+    let size = int_or(first, 0)
+    if windows {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        if !(first is .Int(_)) { return problem(mut vm, "TypeError", "expected an integer") }
+        if size <= 0 { return problem(mut vm, "ArgumentError", "invalid size") }
+        if block == .Nil { return enumerator(mut vm, recv, name, args) }
+    }
     let reducing = name == "inject" || name == "reduce"
     let grouping = name == "group_by" || name == "tally"
     let transform = name == "map" || name == "collect" || name == "map!" || name == "collect!"
@@ -152,7 +160,7 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     vm.roots.push(out)
     vm.roots.push(other)
     let keys: Vec<Value> = []
-    let acc = if has_base { first } else if name == "sum" { Value.Int(0) } else { Value.Nil }
+    let acc = if windows { array_value(mut vm.heap, []) } else if has_base { first } else if name == "sum" { Value.Int(0) } else { Value.Nil }
     let best = Value.Nil
     let count: i64 = 0
     let dropping = name == "drop_while"
@@ -181,6 +189,22 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
             }
         }
         vm.roots[root + 2] = item
+        if windows {
+            let buffer = cell_id(acc)
+            vm.heap.cells[buffer].items.push(item)
+            if vm.heap.cells[buffer].items.len() == size.to_u64() {
+                let rest: Vec<Value> = []
+                if name == "each_cons" { rest = vm.heap.cells[buffer].items.slice(1, size.to_u64()) }
+                let next = array_value(mut vm.heap, rest)
+                vm.roots[root + 2] = next
+                let _ = call_block(mut vm, block, [acc])
+                if vm.signal.kind != .Normal { return .Nil }
+                acc = next
+                vm.roots[root] = acc
+            }
+            i += 1
+            continue
+        }
         if reducing {
             if i == 0 && !has_base {
                 acc = item
@@ -301,6 +325,12 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
             }
         }
         i += 1
+    }
+    if windows {
+        if name == "each_slice" && !vm.heap.cells[cell_id(acc)].items.is_empty() {
+            let _ = call_block(mut vm, block, [acc])
+        }
+        return recv
     }
     if reducing || compare || name == "sum" { return acc }
     if name == "partition" { return array_value(mut vm.heap, [out, other]) }

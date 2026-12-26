@@ -4,7 +4,7 @@ namespace blood_ruby
 // growing the arena, including through mutually recursive expression parsers.
 @derive(Copy, Eq, Show)
 priv enum Form {
-    Nil, True, False, Receiver, Int, Float, Rational, String, Symbol, Interpolate,
+    Nil, True, False, Receiver, Int, Float, Rational, String, Octets, Symbol, Interpolate,
     Name, Ivar, Global, Const, Array, Hash, Pair, Range, Send, SafeSend,
     Unary, Binary, Assign, Parallel, Seq, If, While, For, Case, When,
     Return, Break, Next, Redo, Def, Class, Module, Block, Param, Yield, Super,

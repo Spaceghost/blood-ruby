@@ -84,9 +84,9 @@ priv fn text_array(mut h: Heap, parts: Vec<str>) -> Value {
     array_value(mut h, items)
 }
 
-priv fn string_parts(mut vm: Vm, name: str, text: str, args: [Value]) -> Value {
+priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -> Value {
     let sep_arg = arg_at(args, 0)
-    let sep = if sep_arg is .String(id) { vm.heap.cells[id].text.clone() } else { " " }
+    let sep = if sep_arg is .String(separator) { vm.heap.cells[separator].text.clone() } else { " " }
     let items: Vec<Value> = []
     if name == "split" && sep != "" {
         let limit = int_or(arg_at(args, 1), 0)
@@ -108,7 +108,18 @@ priv fn string_parts(mut vm: Vm, name: str, text: str, args: [Value]) -> Value {
             i = end
         }
     } else if name == "bytes" || name == "each_byte" {
-        for i in 0..text.len() { items.push(.Int(text.byte(i).to_i64())) }
+        if vm.heap.cells[id].octets {
+            for c in text.chars() { items.push(.Int(c.to_i64())) }
+        } else {
+            for i in 0..text.len() { items.push(.Int(text.byte(i).to_i64())) }
+        }
+    } else if vm.heap.cells[id].octets && vm.heap.cells[id].encoding == .Utf8 {
+        if name == "codepoints" || name == "each_codepoint" { return problem(mut vm, "ArgumentError", "invalid byte sequence in UTF-8") }
+        let bytes = string_bytes(vm.heap.cells[id])
+        let indices = octet_indices(bytes)
+        for i in 1..indices.len() {
+            items.push(encoded_value(mut vm.heap, bytes[indices[i-1]..indices[i]], .Utf8))
+        }
     } else {
         for c in text.chars() {
             if name == "codepoints" || name == "each_codepoint" {
@@ -116,7 +127,7 @@ priv fn string_parts(mut vm: Vm, name: str, text: str, args: [Value]) -> Value {
             } else {
                 let s = ""
                 s.push_scalar(c)
-                items.push(string_value(mut vm.heap, s))
+                items.push(string_like(mut vm.heap, id, s))
             }
         }
     }
@@ -141,7 +152,7 @@ priv fn changed_text(mut vm: Vm, id: u64, name: str, move value: str) -> Value {
         vm.heap.cells[id].text = value
         return .String(id)
     }
-    string_value(mut vm.heap, value)
+    string_like(mut vm.heap, id, value)
 }
 
 priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
@@ -151,8 +162,16 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                                  name == "gsub" || name == "gsub!") {
         return regexp_string(mut vm, id, name, args, block)
     }
-    if name == "bytesize" { return .Int(vm.heap.cells[id].text.len().to_i64()) }
-    if name == "length" || name == "size" { return .Int(vm.heap.cells[id].text.char_count().to_i64()) }
+    if name is "encoding" | "ascii_only?" | "valid_encoding?" | "bytesize" | "getbyte" | "setbyte" |
+               "b" | "byteslice" | "force_encoding" | "encode" | "encode!" {
+        return bytes_method(mut vm, id, name, args)
+    }
+    if name == "length" || name == "size" {
+        if vm.heap.cells[id].octets && vm.heap.cells[id].encoding == .Utf8 {
+            return .Int(octet_indices(string_bytes(vm.heap.cells[id])).len().to_i64() - 1)
+        }
+        return .Int(vm.heap.cells[id].text.char_count().to_i64())
+    }
     if name == "empty?" { return boolean(vm.heap.cells[id].text.is_empty()) }
     if name == "concat" {
         for v in args {
@@ -183,10 +202,6 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         "index" | "rindex" => {
             let idx = if name == "index" { s.find(needle) ?? NO_SLOT } else { s.rfind(needle) ?? NO_SLOT }
             if idx == NO_SLOT { .Nil } else { .Int(s[..idx].char_count().to_i64()) }
-        },
-        "getbyte" => {
-            let i = offset(s.len(), int_or(first, 0))
-            if i < s.len() { .Int(s.byte(i).to_i64()) } else { .Nil }
         },
         "ord" => {
             if s.is_empty() { return problem(mut vm, "ArgumentError", "empty string") }
@@ -249,7 +264,9 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             changed_text(mut vm, id, name, out)
         },
         "split" | "lines" | "chars" | "bytes" | "codepoints" | "each_line" | "each_char" | "each_byte" | "each_codepoint" => {
-            let result = string_parts(mut vm, name, s, args)
+            if name.starts_with("each_") && block == .Nil { return enumerator(mut vm, recv, name, args) }
+            let result = string_parts(mut vm, id, name, s, args)
+            if vm.signal.kind != .Normal { return .Nil }
             if block != .Nil {
                 vm.roots.push(result)
                 let _ = enumerate(mut vm, result, "each", args, block)
