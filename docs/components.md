@@ -6,6 +6,22 @@
 in this repository. Neither installs a different Ruby or changes the global
 `ruby` command.
 
+## Use the preview index
+
+With Blood, Clang and CRuby development headers on the build machine, an
+existing Rails app can fetch both gems from the project's own index. Keep
+the custom source scoped to these gems in the Gemfile.
+
+```ruby
+source "https://spacegho.st/blood-ruby/" do
+  gem "blood-ruby-inflector", "0.1.0", require: false
+  gem "blood-ruby-activesupport", "0.1.0", require: false
+end
+```
+
+Run `bundle install` and [enable one method](#enable-one-method).
+The packages are previews hosted by this project.
+
 ## Local install
 
 Install Blood 0.0.23, Clang and the development headers for your CRuby.
@@ -49,7 +65,11 @@ gem "blood-ruby-activesupport", "0.1.0", require: false
 Run `bundle install --local --no-cache`. Bundler installs the inflector
 dependency and compiles the native extension from its packaged source.
 A Gemfile `path:` entry skips that build. Use the same packages in each
-deployment environment. Then try a single method in an initializer.
+deployment environment.
+
+## Enable one method
+
+Try a single method in an initializer.
 
 ```ruby
 require "blood_ruby/active_support"

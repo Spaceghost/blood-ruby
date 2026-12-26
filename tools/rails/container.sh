@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$PWD" == /redmine && "$RAILS_ENV" == test && "$BUNDLE_FROZEN" == true ]]
+ruby_on_core() { taskset -c "$BR_CPU" bundle exec ruby "$@"; }
+adapter=(-I/out/adapter/gems/blood-ruby-inflector-0.1.0/lib:/out/adapter/gems/blood-ruby-activesupport-0.1.0/lib)
+artifacts=(/artifacts/blood-ruby-{inflector,activesupport}-0.1.0.gem)
+install_adapter() {
+  BLOOD_RUBY_INFLECTOR_LIB=/artifacts gem install --local --force --ignore-dependencies \
+    --install-dir /out/adapter --no-document "${artifacts[@]}"
+  sha256sum "${artifacts[@]}" >"/out/$1.sha256"
+}
+case "$1" in
+  install)
+    bundle install --jobs 2 --retry 2
+    ;;
+  setup)
+    bundle exec rake db:migrate >/out/migrate.log
+    bundle exec ruby -Itest test/unit/issue_test.rb --seed 42 >/out/fixtures.log
+    tail -3 /out/fixtures.log
+    ;;
+  test)
+    install_adapter tests
+    bundle exec ruby "${adapter[@]}" /work/test-inflector.rb /redmine | tee /out/parity.log
+    files=(test/unit/{issue,project}_test.rb test/unit/lib/redmine/pagination_test.rb
+           test/functional/{account,projects,issues}_controller_test.rb)
+    for mode in stock adapter; do
+      extra=()
+      if [[ $mode == adapter ]]; then extra=("${adapter[@]}" -r/work/rails/activate.rb); fi
+      bundle exec ruby -Itest "${extra[@]}" -e 'ARGV.shift(Integer(ARGV.shift)).each { |file| require File.expand_path(file) }' \
+        "${#files[@]}" "${files[@]}" --seed 42 --verbose >"/out/$mode.log" 2>&1 ||
+        { tail -35 "/out/$mode.log"; exit 1; }
+      tail -3 "/out/$mode.log"
+    done
+    ;;
+  probe|quick)
+    flags=()
+    if [[ $1 == quick ]]; then flags=(--quick); fi
+    taskset -c "$BR_CPU" ruby --disable-gems /work/rails/probe.rb "${flags[@]}"
+    echo "$BR_CPU" >"/out/$1.cpu"
+    ;;
+  measure)
+    install_adapter measure
+    export ROUNDS=7
+    ruby_on_core /work/rails/requests.rb trace /out/calls.json
+    for mode in stock adapter; do
+      ruby_on_core "${adapter[@]}" /work/rails/replay.rb "$mode" /out/calls.json "/out/replay-$mode.json"
+    done
+    for i in 0 1 2 3; do
+      export ORDER_SEED=$((27182+i))
+      modes=(stock adapter)
+      if (( i % 2 )); then modes=(adapter stock); fi
+      for mode in "${modes[@]}"; do
+        ruby_on_core "${adapter[@]}" /work/rails/requests.rb "$mode" "/out/requests-$mode-$i.json"
+      done
+    done
+    echo "$BR_CPU" >/out/measure.cpu
+    ;;
+  *) exit 2 ;;
+esac

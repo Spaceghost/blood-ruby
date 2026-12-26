@@ -1,0 +1,114 @@
+# frozen_string_literal: true
+
+# Runs in the isolated Redmine container. Only the driver uses CRuby stdlib.
+require "digest"
+require "json"
+require "open3"
+require "rbconfig"
+
+BIN = ENV.fetch("BR", "/blood-ruby/blood-ruby")
+HOME_DIR = "/opt/gems/ruby/#{RbConfig::CONFIG.fetch("ruby_version")}"
+AS = "#{HOME_DIR}/gems/activesupport-7.2.4/lib"
+RAILS = "#{HOME_DIR}/gems/railties-7.2.4/lib"
+RUBY = [RbConfig.ruby, "--disable-gems"].freeze
+BLOOD = [BIN].freeze
+GEMS = { "GEM_HOME" => HOME_DIR, "GEM_PATH" => HOME_DIR }.freeze
+ROUNDS = Integer(ENV.fetch("DIRECT_ROUNDS", "9"))
+WORKLOAD = File.join(__dir__, "workload.rb")
+
+def elapsed
+  Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+end
+
+def syntax(root, dirs)
+  paths = dirs.flat_map { |dir| Dir.glob("#{root}/#{dir}/**/*.rb") }.sort
+  raise "missing corpus: #{root}" if paths.empty?
+  invalid = []
+  rejected = {}
+  paths.each do |path|
+    short = path.delete_prefix("#{root}/").delete_prefix("./")
+    _, error, status = Open3.capture3(*RUBY, "-c", path)
+    unless status.success?
+      raise "reference failed: #{error}" unless error.match?(/syntax|parse error/i)
+      invalid << short
+      next
+    end
+    _, error, status = Open3.capture3("timeout", "5", BIN, "-c", path)
+    next if status.success?
+    raise "interpreter crashed or timed out on #{path}" if status.signaled? || status.exitstatus > 2
+    rejected[short] = error.lines.first.to_s.strip.delete_prefix("#{root}/").slice(0, 300)
+  end
+  total = paths.size - invalid.size
+  { files: paths.size, non_ruby: invalid, ruby: total, blood_ruby: total - rejected.size, rejected: rejected }
+end
+
+# Avoid process startup in the hot loop. For one-shot runs include process
+# creation, loading the original libraries, one result and process exit.
+def direct(name, loops)
+  results = { iterations: loops, processes: {}, output: nil }
+  runners = { "ruby" => RUBY, "blood-ruby" => BLOOD }
+  runners.each_key { |key| results[:processes][key] = { process_ns: [], loops_ns: [] } }
+  expected = nil
+  (ROUNDS + 1).times do |i|
+    keys = runners.keys
+    keys.reverse! if i.odd?
+    keys.each do |key|
+      argv = [*runners.fetch(key), "-Ilib", "-I#{AS}", WORKLOAD, name]
+      start = elapsed
+      out, err, status = Open3.capture3(*argv, "0", "0")
+      ns = elapsed - start
+      raise "#{key} failed #{name}: #{err}" unless status.success? && !out.empty?
+      expected ||= out
+      raise "#{key} output mismatch for #{name}: #{out.inspect}" unless out == expected
+      results[:processes][key][:process_ns] << ns if i.positive?
+    end
+  end
+  # Two separate hot runs in reverse order to avoid always warming the
+  # CPU with the same implementation. Each process performs its own warmup.
+  [runners.keys, runners.keys.reverse].each do |keys|
+    keys.each do |key|
+      out, err, status = Open3.capture3(*runners.fetch(key), "-Ilib", "-I#{AS}", WORKLOAD, name, ROUNDS.to_s, loops.to_s)
+      lines = out.lines
+      raise "#{key} failed #{name}: #{err}" unless status.success? && lines.shift == expected
+      samples = lines.map { |line| Integer(line, 10) }
+      raise "incomplete hot samples" unless samples.size == ROUNDS && samples.all?(&:positive?)
+      results[:processes][key][:loops_ns].concat(samples)
+    end
+  end
+  results[:output] = expected.strip
+  results
+end
+
+def boot(name, require_path, code)
+  ruby, err, status = Open3.capture3("bundle", "exec", "ruby", "-r#{require_path}", "-e", code)
+  raise "reference #{name} failed: #{err}" unless status.success? && !ruby.strip.empty?
+  out, err, status = Open3.capture3(GEMS, "timeout", "30", BIN, "-r#{require_path}", "-e", code)
+  raise "#{name} crashed or timed out" if status.signaled? || status.exitstatus > 2
+  { reference: ruby.strip, match: status.success? && ruby == out, exit: status.exitstatus,
+    output: out.strip.slice(0, 300), error: err.lines.first.to_s.strip.delete_prefix("#{HOME_DIR}/gems/").slice(0, 300) }
+end
+
+abort "run in Redmine test mode" unless ENV["RAILS_ENV"] == "test" && File.file?("config/environment.rb")
+abort "need at least 3 samples" if ROUNDS < 3
+$stdout.sync = true
+result = {
+  ruby: RUBY_DESCRIPTION, binary_sha256: Digest::SHA256.file(BIN).hexdigest,
+  parser: {}, load: {}, direct: {}
+}
+unless ARGV.include?("--quick")
+  { redmine: [".", %w[app lib config]], activesupport: [AS, ["."]], railties: [RAILS, ["."]] }.each do |key, (root, dirs)|
+    item = syntax(root, dirs)
+    result[:parser][key] = item
+    puts "#{key} parsed #{item[:blood_ruby]}/#{item[:ruby]}, #{item[:non_ruby].size} reference exclusions"
+  end
+  result[:load][:redmine] = boot("Redmine", "./config/environment", "puts Rails.version")
+  result[:load][:inflector] = boot("inflector", "active_support/inflector", 'puts ActiveSupport::Inflector.underscore("HTTPServer")')
+  result[:load].each { |key, item| puts "#{key} load: #{item[:match] ? 'pass' : item[:error]}" }
+end
+{ "permissions" => 1000, "diff" => 200, "text" => 500, "grouping" => 1000, "concern" => 2500 }.each do |name, loops|
+  data = direct(name, loops)
+  result[:direct][name] = data
+  puts "#{name} verified across #{ROUNDS} fresh and #{ROUNDS * 2} warm samples per runtime"
+end
+destination = ARGV.include?("--quick") ? "/out/quick.json" : "/out/probe.json"
+File.write(destination, JSON.pretty_generate(result))

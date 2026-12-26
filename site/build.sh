@@ -6,9 +6,15 @@ export LC_ALL=C
 if [[ ${1:-} != --skip-compile ]]; then make build wasm; fi
 dir=site/dist
 mkdir -p "$dir/files" "$dir/results"
-cp results/{single,batch,bootstrap}.json "$dir/results/"
+cp results/{single,batch,bootstrap,redmine}.json "$dir/results/"
 cp -a site/public/. "$dir/"
 cp bin/blood-ruby.wasm "$dir/"
+tools/build-components.sh
+mkdir -p "$dir/gems"
+for file in pkg/components/blood-ruby-{inflector,activesupport}-0.1.0.gem; do
+    cp "$file" "$dir/files/"
+    cp "$file" "$dir/gems/"
+done
 cp -a notices "$dir/"
 opts=(--sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner)
 tar "${opts[@]}" -cf - notices -C bin blood-ruby | gzip -n > "$dir/files/blood-ruby-linux-x64.tar.gz"
@@ -17,7 +23,9 @@ src_metadata=$(mktemp -d)
 trap 'rm -r "$src_metadata"' EXIT
 sed 's|(site/public/blood-ruby.png)|(https://spacegho.st/blood-ruby/blood-ruby.png)|' README.md > "$src_metadata/README.md"
 sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
-         bench/*.rb bench/expected.json results/*.json results/README.md tools/*.sh tools/*.py tools/*.rb tools/zruby-revision tools/release gem/RELEASE.md
+         bench/*.rb bench/expected.json results/*.json results/*.md tools/*.sh tools/*.py tools/*.rb tools/zruby-revision tools/release tools/portable-cc
+         tools/rails/{redmine,Redmine.lock,*.sh,*.rb,*.py,README.md} docs/*.md blood-ruby-*.gemspec lib/blood_ruby/*.rb
+         ext/blood_ruby_inflector/{*.rb,*.c,*.blood.in} gem/RELEASE.md
          gem/*.gemspec gem/README.md gem/examples/*.rb gem/lib/*.rb gem/lib/bloodshot/*.rb gem/test/*.rb gem/exe/*)
 tar "${opts[@]}" --transform='s,^,blood-ruby/,' -cf - "${sources[@]}" -C "$src_metadata" README.md | gzip -n > "$dir/files/blood-ruby-src.tar.gz"
 ./site/build-gem.sh

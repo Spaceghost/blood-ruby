@@ -13,5 +13,5 @@ mkdir -p "$dir/files" "$dir/gems"
 cp "pkg/$file" "$dir/files/"
 cp "pkg/$file" "$dir/gems/"
 gem generate_index --compact --directory "$dir"
-# Include only the preview binaries, gem, and published film if present.
+# Cover every downloadable archive, component gem and film present in this build.
 (cd "$dir/files" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)

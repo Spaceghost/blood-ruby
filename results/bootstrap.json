@@ -3,13 +3,13 @@
     "blood-ruby": "blood-ruby 0.1.0 (Blood Ruby interpreter)",
     "cruby": "ruby 4.1.0 (2026-12-25 revision 149c31e378) +PRISM [x86_64-linux]",
     "mruby": "mruby 4.1.1 (2026-12-10)",
-    "zruby": "zruby 0.0.0 (2026-12-22T23:28:22-08:00 HEAD f728c1b) [x86_64-linux]"
+    "zruby": "zruby 0.0.0 (2026-12-25T18:18:12-08:00 HEAD c3964b6) [x86_64-linux]"
   },
   "executables_sha256": {
-    "blood-ruby": "d79d2572d27db22964df8941c660fc269aaed6569e2a6eea9d467eccd6febd9a",
+    "blood-ruby": "e2c555ebc01608be9fb083a8edf5632cd7fb4883eed6802e125dcda367089844",
     "cruby": "5d199b5c5fc660a0926e5f66ba62db9c93e81be3c171eaedd0b189bfdc33aebd",
     "mruby": "eb866c7ab5b5985b46f6c69fa7b82309d327eec24b7c2371d4eb15f659ee074a",
-    "zruby": "c0bd186f46d3c2955197a88b71983edac284deaa640ed404fdb5fddfd1a08777"
+    "zruby": "1372a806aa6b5efd0c2627aeb0fcbbb9a1e1d8a04bbc0e24b7e2bbaf087401bc"
   },
   "timeout_seconds": 3.0,
   "suites": {
@@ -140,9 +140,18 @@
         "blood-ruby": 37,
         "cruby": 37,
         "mruby": 29,
-        "zruby": 37
+        "zruby": 34
       },
       "failures": {
+        "51": {
+          "zruby": "error"
+        },
+        "119": {
+          "zruby": "error"
+        },
+        "146": {
+          "zruby": "error"
+        },
         "182": {
           "mruby": "mismatch"
         },
@@ -175,7 +184,7 @@
         "blood-ruby": 49,
         "cruby": 49,
         "mruby": 40,
-        "zruby": 49
+        "zruby": 48
       },
       "failures": {
         "259": {
@@ -204,6 +213,9 @@
         },
         "343": {
           "mruby": "error"
+        },
+        "546": {
+          "zruby": "error"
         }
       }
     },
@@ -281,8 +293,8 @@
       "error": 21
     },
     "zruby": {
-      "pass": 676,
-      "error": 4
+      "pass": 672,
+      "error": 8
     }
   }
 }

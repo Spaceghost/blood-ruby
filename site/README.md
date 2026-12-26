@@ -15,7 +15,11 @@ Use a recent RubyGems with `rubygems-generate_index` for the hosted gem index.
 `./site/build-gem.sh` produces both the compact and classic formats.
 The site build assembles a static tree using the current source, the native CLI,
 the WASI playground and the checked-in results. Rerun `make compare` after VM changes
-to refresh the charts.
+and [the Redmine suite](../tools/rails/README.md) to refresh the charts. Keep
+the same native binary for the measurements and the download. Use
+`site/build.sh --skip-compile` to package an already measured build.
+`python3 site/check-build.py` verifies that the packaged Linux executable,
+component gems and published samples have matching hashes.
 
 ```sh
 site/build.sh

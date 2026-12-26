@@ -75,11 +75,31 @@ library. The browser uses a fresh in-memory filesystem on every run.
 
 ## Use one component in a CRuby application
 
-[Two local gemspecs](docs/components.md) expose the same Blood inflection
+[Two preview gems](docs/components.md) expose the same Blood inflection
 code used by the VM. Install the CRuby bridge, opt into `underscore` or
 `camelize`, and keep the rest of ActiveSupport. Requiring the adapter has
 no effect until you call `BloodRuby::ActiveSupport.install!`. The interpreter
 also provides `require "blood_ruby/inflector"` directly.
+
+## Rails status
+
+[Run the Redmine experiment](tools/rails/README.md) or
+[see the measurements](results/redmine.md). Redmine 6.1.7 uses Rails 7.2.4
+and an in-process SQLite database with its own fixtures. The isolated runner
+tests three questions.
+
+- Can the interpreter compile and execute real Ruby libraries? It runs
+  Redmine's permission mapper and diff/patch code, plus ActiveSupport
+  text filters, grouping and concerns. The full Rails boot is still blocked.
+- Can a Rails app use part of the VM today? The opt-in inflector runs
+  inside CRuby. Stock and component runs use the same six Redmine test files.
+- Does the component speed up the app? The runner times both a replay of
+  real inflections and six complete Rack requests. The two measurements
+  have different scopes.
+
+[Inspect the samples](results/redmine.json) ·
+[Explore timings](https://spacegho.st/blood-ruby#rails) ·
+[Install a component](docs/components.md)
 
 ## Inside the VM
 
@@ -94,8 +114,9 @@ for syntax, `src/compiler.blood` for lowering, `src/vm.blood` for bytecode
 dispatch, and `src/heap.blood` for memory management.
 
 Try arrays, hashes, iterators, modules, inheritance, exceptions, closures,
-regular expressions and big integers. This is a Ruby subset under active
-development. Expect differences in parsing, dispatch, numeric conversions,
+regular expressions, binary strings, exact rationals and big integers.
+This is a Ruby subset under active development. Expect differences in
+parsing, dispatch, numeric conversions,
 encodings, error messages and the core library. Thread, Fiber, native
 extensions and the full Ruby standard library are unsupported. Run trusted
 programs only. Native execution has no resource limits or security sandbox.

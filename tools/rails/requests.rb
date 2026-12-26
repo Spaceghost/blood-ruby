@@ -1,0 +1,94 @@
+# frozen_string_literal: true
+
+# Boot the unmodified Redmine tree. Replay a real public project, issue,
+# list, dashboard and login through Rack in-process. No listening socket.
+require "json"
+require "digest"
+
+mode = ARGV.fetch(0)
+def now
+  Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+end
+def allocated
+  GC.stat(:total_allocated_objects)
+end
+
+start = now
+case mode
+when "trace"
+  require "active_support/inflector"
+  module Calls
+    LOG = { "underscore" => [], "camelize" => [] }
+    def underscore(value)
+      LOG["underscore"] << value.dup if value.instance_of?(String)
+      super
+    end
+
+    def camelize(value, upper = true)
+      if value.instance_of?(String)
+        LOG["camelize"] << [value.dup, !!upper && upper != :lower]
+      end
+      super
+    end
+  end
+  ActiveSupport::Inflector.singleton_class.prepend(Calls)
+when "adapter"
+  require_relative "activate"
+when "stock"
+  # No additional requires or monkey patches.
+else
+  abort "unknown mode"
+end
+require File.expand_path("config/environment", Dir.pwd)
+boot = now - start
+raise "test environment required" unless Rails.env.test?
+raise "expected project fixtures" unless Project.find(1).identifier == "ecookbook" && Issue.exists?(1)
+
+paths = %w[/ /login /projects /issues /issues/1 /projects/ecookbook]
+def fetch_page(path)
+  env = Rack::MockRequest.env_for(path)
+  before = allocated
+  start = now
+  status, headers, body = Rails.application.call(env)
+  html = +""
+  begin
+    body.each { |part| html << part }
+  ensure
+    body.close if body.respond_to?(:close)
+  end
+  ns = now - start
+  count = allocated - before
+  raise "#{path} failed: #{status}" unless status == 200 && headers["content-type"].start_with?("text/html")
+  title = html[/<title>(.*?)<\/title>/, 1]
+  raise "no page title for #{path}" if title.to_s.empty?
+  # Ignore request-specific cookies, timestamps, CSRF tokens and nonces.
+  # Match the rendered structure, title and status before timing comparisons.
+  tags = html.scan(/<\/?[a-z0-9-]+/i)
+  raise "incomplete page for #{path}" if tags.size < 50
+  [ns, count, [status, title, Digest::SHA256.hexdigest(tags.join(" "))]]
+end
+
+signatures = paths.to_h { |path| [path, fetch_page(path).last] }
+if mode == "trace"
+  File.write(ARGV.fetch(1), JSON.generate(Calls::LOG))
+  puts Calls::LOG.transform_values(&:size).inspect
+  exit
+end
+samples = paths.to_h { |path| [path, { ns: [], allocations: [] }] }
+rng = Random.new(Integer(ENV.fetch("ORDER_SEED", 27182)))
+Integer(ENV.fetch("ROUNDS", 7)).times do
+  paths.shuffle(random: rng).each do |path|
+    ns, count, signature = fetch_page(path)
+    raise "structure changed for #{path}" unless signatures.fetch(path) == signature
+    samples[path][:ns] << ns
+    samples[path][:allocations] << count
+  end
+end
+data = {
+  mode: mode, ruby: RUBY_DESCRIPTION, rails: Rails.version,
+  redmine: Redmine::VERSION.to_s, sqlite: ActiveRecord::Base.connection.select_value("SELECT sqlite_version()"),
+  fixtures: { projects: Project.count, issues: Issue.count, users: User.count },
+  boot_ns: boot, signatures: signatures, samples: samples
+}
+File.write(ARGV.fetch(1), JSON.pretty_generate(data))
+puts "#{mode}: #{paths.size} routes rendered, #{samples.values.first[:ns].size} samples per route"

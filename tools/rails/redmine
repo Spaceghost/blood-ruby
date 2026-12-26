@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Host entry point. Only setup contacts Redmine.org, Docker Hub and RubyGems.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mode=${1:-all}
+case "$mode" in
+  setup|test|probe|quick|measure|report|all) ;;
+  *) echo 'usage: tools/rails/redmine [setup|test|probe|quick|measure|report|all]' >&2; exit 2 ;;
+esac
+cache=${BR_RAILS_HOME:-"$HOME/.cache/blood-ruby"}
+mkdir -p "$cache"
+cache=$(realpath "$cache")
+name=redmine-6.1.7
+app=$cache/$name
+gems=$app-gems
+out=$app-report
+sha256=607d24bcbcb44665d3423ec214818150a61167c1d4e1a0d2b5ec020d766a85e3
+image=docker.io/library/ruby@sha256:7ee644f4110175f6cf5da2e0ec1c3187926d000cda906a841d6abf4e70e944a6
+engine=${CONTAINER_ENGINE:-podman}
+cpu=${BR_CPU:-$(awk '/^Cpus_allowed_list/ {sub(/^.*[,-]/,"",$2);print $2}' /proc/self/status)}
+[[ "$cpu" =~ ^[0-9]+$ ]] || { echo "Invalid CPU number" >&2; exit 1; }
+mkdir -p "$out" "$gems" bin pkg/components
+
+database() {
+  printf '%s\n' 'test:' '  adapter: sqlite3' '  database: db/blood_ruby.sqlite3' '  pool: 5' '  timeout: 5000'
+}
+
+if [[ $mode == all || $mode == setup ]]; then
+  if [[ ! -f $app.tar.gz ]]; then
+    curl --fail --location --proto '=https' --retry 3 "https://www.redmine.org/releases/$name.tar.gz" -o "$app.tar.gz.part"
+    echo "$sha256  $app.tar.gz.part" | sha256sum -c -
+    mv "$app.tar.gz.part" "$app.tar.gz"
+  fi
+  echo "$sha256  $app.tar.gz" | sha256sum -c -
+  if [[ ! -e "$app" ]]; then
+    stage=$(mktemp -d "$cache/unpack.XXXXXXXX")
+    tar -xzf "$app.tar.gz" -C "$stage" --no-same-owner
+    database > "$stage/$name/config/database.yml"
+    cp tools/rails/Redmine.lock "$stage/$name/Gemfile.lock"
+    mv "$stage/$name" "$app"
+    rmdir "$stage"
+  fi
+  "$engine" image inspect "$image" >/dev/null 2>&1 || "$engine" pull "$image"
+fi
+if ! cmp -s "$app/Gemfile.lock" tools/rails/Redmine.lock || ! database | cmp -s - "$app/config/database.yml"; then
+  echo "Expected an isolated Redmine test checkout. Run setup with a fresh BR_RAILS_HOME." >&2
+  exit 1
+fi
+if [[ $mode == all || $mode == test || $mode == measure ]]; then
+  tools/build-components.sh --archive
+fi
+if [[ $mode == all || $mode == probe || $mode == quick ]]; then
+  if [[ ! -x bin/blood-ruby ]]; then BLOOD_CC="$PWD/tools/portable-cc" make build; fi
+fi
+container() {
+  local net=(--network=none)
+  if [[ $1 == install ]]; then net=(); fi
+  "$engine" run --rm --pull=never "${net[@]}" --security-opt=label=disable \
+    --security-opt=no-new-privileges --cap-drop=all --pids-limit=256 \
+    -e BUNDLE_PATH=/opt/gems -e BUNDLE_WITHOUT=development:minimagick -e BUNDLE_FROZEN=true \
+    -e RAILS_ENV=test -e TZ=UTC -e LANG=C.UTF-8 -e BR_CPU="$cpu" \
+    -v "$app:/redmine" -v "$gems:/opt/gems" -v "$out:/out" \
+    -v "$PWD/bin:/blood-ruby:ro" -v "$PWD/pkg/components:/artifacts:ro" \
+    -v "$PWD/tools:/work:ro" -w /redmine "$image" bash /work/rails/container.sh "$1"
+}
+if [[ $mode == setup || $mode == all ]]; then
+  container install
+  container setup
+fi
+if [[ $mode == all ]]; then
+  for stage in test probe measure; do container "$stage"; done
+elif [[ $mode != report && $mode != setup ]]; then
+  container "$mode"
+fi
+if [[ $mode == all || $mode == report ]]; then
+  python3 tools/rails/report.py "$out" --cpu "$cpu"
+fi

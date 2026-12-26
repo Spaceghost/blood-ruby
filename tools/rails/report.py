@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Validate the Redmine runs and publish raw samples plus their medians."""
+
+import argparse
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+from statistics import median
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[2]
+RESULTS = ROOT / "results"
+MODES = ("stock", "adapter")
+PAIRS = 4
+ROUNDS = 7
+
+
+def verify(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def tests(log):
+    text = log.read_text()
+    m = re.search(r"^(\d+) runs, (\d+) assertions, 0 failures, 0 errors, (\d+) skips", text, re.M)
+    verify(m, f"Incomplete or failing test run in {log}")
+    count, assertions, skips = map(int, m.groups())
+    names = sorted(re.findall(r"^Skipped:\n(\S+) \[", text, re.M))
+    # A deprecation warning can separate the test name from its duration.
+    verified = sorted(re.findall(r"^(\S+#\S+) = ", text, re.M))
+    verify(len(re.findall(r"[\d.]+ s = [S.]$", text, re.M)) == count, "Missing test outcomes")
+    verify(len(names) == skips and count > 0 and len(verified) == count, f"Missing verbose tests in {log}")
+    return dict(tests=count, assertions=assertions, failures=0, errors=0, skipped=names,
+                cases_sha256=sha256("\n".join(verified).encode()).hexdigest())
+
+
+def direct_summary(probe):
+    rows = {}
+    for name, result in probe["direct"].items():
+        verify(result["output"] and result["iterations"] > 0, f"No output from {name}")
+        row = rows[name] = {}
+        for mode in ("ruby", "blood-ruby"):
+            samples = result["processes"][mode]
+            verify(len(samples["loops_ns"]) == 2 * len(samples["process_ns"]) >= 6, "Incomplete direct run")
+            row[mode] = {
+                "process_ms": median(samples["process_ns"]) / 1e6,
+                "call_us": median(samples["loops_ns"]) / result["iterations"] / 1000,
+            }
+    return rows
+
+
+def replay_summary(replays):
+    rows = {}
+    verify(replays["stock"].keys() == replays["adapter"].keys(), "Different replays")
+    for method, before in replays["stock"].items():
+        after = replays["adapter"][method]
+        for key in ("calls", "unique", "repeats", "inputs_sha256", "outputs_sha256"):
+            verify(before[key] == after[key], f"{key} mismatch in {method}")
+        row = rows[method] = {"calls": before["calls"]}
+        for mode, data in zip(MODES, (before, after)):
+            n = data["calls"] * data["repeats"]
+            verify(n > 0 and len(data["ns"]) == len(data["allocations"]) == 7, f"Missing {method} samples")
+            row[mode] = {"ns": median(data["ns"]) / n, "allocations": median(data["allocations"]) / n}
+        row["speedup"] = row["stock"]["ns"] / row["adapter"]["ns"]
+    return rows
+
+
+def request_summary(runs):
+    first = runs["stock"][0]
+    keys = list(first["signatures"])
+    verify(len(keys) == 6 and all(s[0] == 200 for s in first["signatures"].values()), "Missing HTTP 200")
+    results = {}
+    for mode, blocks in runs.items():
+        for block in blocks:
+            verify(block["mode"] == mode, "Wrong request mode")
+            for name in ("ruby", "redmine", "rails", "sqlite", "fixtures", "signatures"):
+                verify(first[name] == block[name], f"Request mismatch in {name}")
+            verify(set(keys) == block["samples"].keys(), "Route mismatch")
+            for item in block["samples"].values():
+                verify(len(item["ns"]) == len(item["allocations"]) == ROUNDS, "Incomplete route samples")
+        totals = [sum(b["samples"][path]["ns"][i] for path in keys) for b in blocks for i in range(ROUNDS)]
+        results[mode] = {
+            "boot_ms": median(b["boot_ns"] for b in blocks) / 1e6,
+            "six_pages_ms": median(totals) / 1e6,
+            "pages": {
+                path: {
+                    "ms": median(t for b in blocks for t in b["samples"][path]["ns"]) / 1e6,
+                    "allocations": median(t for b in blocks for t in b["samples"][path]["allocations"]),
+                } for path in keys
+            },
+        }
+    return results
+
+
+def collect(directory, cpu):
+    for key in ("probe", "measure"):
+        verify(int((directory / f"{key}.cpu").read_text()) == cpu, f"CPU mismatch in {key}")
+    builds = (directory / "tests.sha256").read_text()
+    verify((directory / "measure.sha256").read_text() == builds, "Different gem builds under test and timing")
+    gems = {}
+    for line in builds.splitlines():
+        checksum, path = line.split()
+        name = Path(path).name
+        verify(digest(ROOT / "pkg" / "components" / name) == checksum, f"Stale local {name}")
+        gems[name] = checksum
+    runs = {mode: [read(directory / f"requests-{mode}-{i}.json") for i in range(PAIRS)] for mode in MODES}
+    replay = {mode: read(directory / f"replay-{mode}.json") for mode in MODES}
+    suite = {mode: tests(directory / f"{mode}.log") for mode in MODES}
+    verify(suite["stock"] == suite["adapter"], "Stock and adapter tests or skips differ")
+    probe = read(directory / "probe.json")
+    single = read(RESULTS / "single.json")
+    verify(probe["binary_sha256"] == digest(ROOT / "bin/blood-ruby") ==
+           single["executables_sha256"]["blood-ruby"], "Rerun the direct probe and four-way benchmarks on the same binary")
+    verify(probe["ruby"] == runs["stock"][0]["ruby"], "Different CRuby versions")
+    comparison = int((directory / "parity.log").read_text().split()[0])
+    verify(comparison > 0, "No adapter parity checks")
+    revision = subprocess.check_output(
+        ["git", "log", "-1", "--format=%H", "--", "src", "package.blood", "package.lock"], cwd=ROOT, text=True
+    ).strip() if (ROOT / ".git").exists() else None
+    return {
+        "utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "runtime_commit": revision, "sha256": probe["binary_sha256"], "cpu": cpu, "cpu_model": single["cpu_model"],
+        "gems": gems, "lock_sha256": digest(ROOT / "tools/rails/Redmine.lock"),
+        "versions": {k: runs["stock"][0][k] for k in ("ruby", "redmine", "rails", "sqlite", "fixtures")},
+        "parser": probe["parser"], "load": probe["load"], "tests": suite, "comparisons": comparison,
+        "summary": {"direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
+        "samples": {"direct": probe["direct"], "replay": replay, "requests": runs},
+    }
+
+
+def markdown(data):
+    v, summary = data["versions"], data["summary"]
+    tests = data["tests"]["adapter"]
+    rev = data["runtime_commit"]
+    commit = f"[`{rev[:7]}`](https://github.com/Spaceghost/blood-ruby/commit/{rev})" if rev else "local build"
+    scan = "\n".join(f"| {k} | {v['blood_ruby']} / {v['ruby']} | {len(v['non_ruby'])} |" for k, v in data["parser"].items())
+    boot = "\n".join(f"- **{k}** " + ("returned the reference output." if item["match"] else
+                     f"stopped at `{item['error'] or 'unexpected output'}`.") for k, item in data["load"].items())
+    warm = "\n".join(
+        f"| {k} | {r['ruby']['process_ms']:.3f} | {r['blood-ruby']['process_ms']:.3f} | "
+        f"{r['ruby']['call_us']:.3f} | {r['blood-ruby']['call_us']:.3f} |"
+        for k, r in summary["direct"].items())
+    replay = "\n".join(
+        f"| `{k}` | {r['calls']} | {r['stock']['ns']:.0f} | {r['adapter']['ns']:.0f} | {r['speedup']:.2f}× | "
+        f"{r['stock']['allocations']:.2f} → {r['adapter']['allocations']:.2f} |"
+        for k, r in summary["replay"].items())
+    stock, adapter = [summary["requests"][m] for m in MODES]
+    pages = "\n".join(
+        f"| `{path}` | {r['ms']:.2f} | {adapter['pages'][path]['ms']:.2f} |"
+        for path, r in stock["pages"].items())
+    skipped = "\n".join(f"- `{s}`" for s in tests["skipped"])
+    notes = "There was no overall page speedup in this run." if adapter["six_pages_ms"] >= stock["six_pages_ms"] else \
+        "The adapter's median was lower in this run. Small differences can reflect run-to-run variation."
+    return f"""# Running Redmine with blood-ruby
+
+Measured on {data['utc'][:10]} UTC with blood-ruby {commit} on {data['cpu_model']}, logical CPU {data['cpu']}.
+[Raw measurements](redmine.json) · [Reproduce the experiment](../tools/rails/README.md) · [Four-way comparison](README.md)
+
+The app is [Redmine {v['redmine']}](https://www.redmine.org/projects/redmine/wiki/Download)
+on Rails {v['rails']} and SQLite {v['sqlite']}. The reference is `{v['ruby']}`.
+Tests use the app's own fixtures and run offline without a web server or external database.
+
+## Direct interpreter
+
+{boot}
+
+A syntax check compiles the file without loading its dependencies. Each denominator counts
+files accepted by CRuby `-c`. The Redmine generator template containing ERB tags fails
+that check and is excluded.
+
+| Corpus | Compiled by blood-ruby | Excluded by CRuby |
+|---|---:|---:|
+{scan}
+
+Both interpreters run [the same workloads](../tools/rails/workload.rb) against the original
+Redmine and ActiveSupport source files. The driver compares their answers before accepting
+timings. CRuby runs with RubyGems disabled and no JIT. These are individual library calls.
+
+| Workload | CRuby fresh ms | blood-ruby fresh ms | CRuby warm µs | blood-ruby warm µs |
+|---|---:|---:|---:|---:|
+{warm}
+
+Fresh times include startup, source parsing, loading, one result, output and exit.
+We discard the first pair and report the median of nine subsequent pairs in alternating order.
+Warm times are medians of 18 samples from two processes, divided by loop count.
+Each process warms up with ten calls. Only the loop runs inside the monotonic timer.
+
+## CRuby with an opt-in Blood component
+
+The [two preview gems](../docs/components.md) replace selected ActiveSupport operations
+inside CRuby. Both configurations ran **{tests['tests']:,} tests and {tests['assertions']:,} assertions**
+with zero failures, zero errors and {len(tests['skipped'])} identical skips. The adapter
+also passed {data['comparisons']:,} comparisons against the original methods.
+
+A separate boot and one request per route recorded real ActiveSupport inputs. We replayed
+them in order, including duplicates, and verified matching input and output hashes.
+The table shows medians of seven samples with at least 20,000 operations per sample.
+
+| Method | Calls in trace | Stock ns/call | Adapter ns/call | Speedup | Objects/call |
+|---|---:|---:|---:|---:|---:|
+{replay}
+
+## End-to-end requests on CRuby
+
+Each process loads the unmodified app and warms all six routes. We alternate stock and
+adapter order across four pairs of processes. Each pair uses the same seven seeded
+shuffles. All responses passed status, page title and HTML tag sequence checks.
+The check allows dynamic form tokens, cookies and timestamps to differ.
+
+| Median elapsed ms | Stock | With adapter |
+|---|---:|---:|
+| Boot | {stock['boot_ms']:.2f} | {adapter['boot_ms']:.2f} |
+{pages}
+| **Six-page round** | **{stock['six_pages_ms']:.2f}** | **{adapter['six_pages_ms']:.2f}** |
+
+Each path has 28 timed observations per configuration. The final row takes the median of
+the 28 round totals. {notes} A faster individual method may account for very little
+of a request. This is a local, single-client experiment in the Rails test environment.
+
+### Shared skips
+
+{skipped}
+"""
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser()
+    cli.add_argument("directory", type=Path, nargs="?")
+    cli.add_argument("--cpu", type=int)
+    opt = cli.parse_args()
+    raw = RESULTS / "redmine.json"
+    if opt.directory:
+        report = collect(opt.directory, opt.cpu)
+        raw.write_text(json.dumps(report, indent=2) + "\n")
+    else:
+        report = read(raw)
+    (RESULTS / "redmine.md").write_text(markdown(report))
+    print("Wrote results/redmine.md")

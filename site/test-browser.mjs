@@ -53,6 +53,25 @@ try {
     assert.match(await page.getAttribute('#program','href'),/fibonacci\.rb$/)
     assert.match(await page.textContent('#units'),metric==='rss' ? /MiB/ : /ms/)
   }
+  await page.waitForSelector('.rail-sheet')
+  const progress = await page.evaluate(async () => (await fetch('/blood-ruby/results/redmine.json')).json())
+  assert.equal(progress.sha256, await page.evaluate(async () =>
+    (await (await fetch('/blood-ruby/results/single.json')).json()).executables_sha256['blood-ruby']))
+  assert((await page.textContent('#adapter-summary')).includes(progress.tests.adapter.tests.toLocaleString('en-US')))
+  assert.equal(await page.textContent('#rail-figure'), progress.summary.replay.underscore.speedup.toFixed(2)+'×')
+  for (const metric of ['pages','fresh','warm','replay']) {
+    await page.click('[data-rails="'+metric+'"]')
+    const expectedRows = metric==='pages' ? 7 : Object.keys(progress.summary[metric==='replay'?'replay':'direct']).length
+    assert.equal(await page.locator('#rail-values tr').count(),expectedRows)
+    assert.equal(await page.locator('#rail-values progress').count(),2*expectedRows)
+    assert.equal(await page.getAttribute('[data-rails="'+metric+'"]','aria-pressed'),'true')
+    assert(!/NaN|undefined/.test(await page.innerText('#rails')))
+    if (metric==='warm') assert.equal(await page.textContent('#rail-figure'),progress.summary.direct.diff['blood-ruby'].call_us.toFixed(2))
+    for (const width of [320,375,720,940,1440]) {
+      await page.setViewportSize({width,height:800})
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,metric+' overflow at '+width)
+    }
+  }
   for (const width of [320,375,430,720,800,950,1024,1440]) {
     await page.setViewportSize({width,height:800})
     const content = await page.evaluate(()=>document.documentElement.scrollWidth)

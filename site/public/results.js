@@ -33,6 +33,9 @@ async function charts() {
   const [single,batch,checks] = await Promise.all(['single','batch','bootstrap'].map(load))
   const total = Object.values(checks.suites).reduce((sum,suite)=>sum+suite.cases,0)
   const repo = 'https://github.com/Spaceghost/blood-ruby'
+  const passed = checks.totals['blood-ruby'].pass
+  $('run-label').textContent = single.utc.slice(0,10)+' UTC / Linux / '+single.architecture+' / '+passed+' of '+total+' selected Ruby tests passed'
+  $('bootstrap-summary').textContent = 'This build passed '+passed+' of '+total+' selected CRuby bootstrap cases. The selection covers ten files and only a small part of the language.'
   function update() {
     const tests = metric==='compat', memory = metric==='rss', repeated = metric==='batch'
     const data = repeated?batch:single

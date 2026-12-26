@@ -67,6 +67,7 @@ def main():
 Measured on {cold['utc'][:10]} UTC with {cold['cpu_model']}, {cold['architecture']},
 {cold['os']}. Each timing child inherited affinity to logical CPU {cold['cpu']}.
 See the [build and reproduction instructions](../README.md#compare-the-runtimes).
+For real application workloads, see the [Redmine and ActiveSupport report](redmine.md).
 
 {versions}
 
