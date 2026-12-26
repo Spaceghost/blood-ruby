@@ -166,11 +166,7 @@ priv fn parse_def(mut p: Parser) -> u64 fails { Syntax } {
         }
         p.pos += 1
     }
-    let text = method_name(mut p)?
-    if at(p, "=") && !p.tokens[p.pos].space {
-        text.push("=")
-        p.pos += 1
-    }
+    let text = declaration_name(mut p)?
     let list: Vec<u64> = []
     let parens = accept(mut p, "(")
     if parens {
@@ -299,8 +295,7 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
             return add_node(mut p, Node { k: .Send, text: "to_sym", line, a: value })
         }
         let literal = kind(p) is .Text | .Global | .Ivar
-        let text = if literal { token_text(mut p) } else { method_name(mut p)? }
-        if !literal && !p.tokens[p.pos].space && accept(mut p, "=") { text.push("=") }
+        let text = if literal { token_text(mut p) } else { declaration_name(mut p)? }
         return add_node(mut p, Node { k: .Symbol, line, text })
     }
     if accept(mut p, "->") {
@@ -331,7 +326,7 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
             if at(p, ":") {
                 list.push(primary(mut p, false)?)
             } else {
-                let text = method_name(mut p)?
+                let text = declaration_name(mut p)?
                 list.push(add_node(mut p, Node { k: .Symbol, line, text }))
             }
             if aliasing && list.len() < count { continue }

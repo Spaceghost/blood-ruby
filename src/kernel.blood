@@ -57,6 +57,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         if native_hidden(vm, obj, id) { return false }
     }
     if obj is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) { return true }
+    if obj == .Class(vm.file_class) && name == "for_fd" { return true }
     if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }
     if obj is .Class(k) && (k == vm.file_class || vm.classes[k].name == "FileTest") && file_test(name) { return true }
     if (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && (name is "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") { return true }

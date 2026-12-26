@@ -370,6 +370,66 @@ test "Ruby and native aliases compare by method identity and receiver" {
         "##, "[true, false]\ntrue\ntrue\ntrue\nfalse\n")?
 }
 
+test "File descriptor views share position and respect autoclose without accepting foreign numbers" {
+    check_ruby(r##"
+        File.write("data.txt","abcdef")
+        File.open("data.txt","r+") do |f|
+          sub = File.new(f.fileno,autoclose:false,path:"")
+          p [sub.path, sub.autoclose?, f.fileno == sub.fileno, sub.read(1), f.pos]
+          p [f.read(1), sub.pos]
+          sub.seek(3)
+          sub.write("!")
+          sub.flush
+          p [f.pos, sub.pos]
+          sub.close
+          GC.start
+          p [f.closed?, f.read, sub.closed?]
+          p File.new(f.fileno, autoclose:false).path
+        end
+        p File.read("data.txt")
+        begin
+          File.new(-1)
+        rescue Errno::EBADF, ArgumentError => e
+          p :invalid
+        end
+        begin
+          File.new(1000000)
+        rescue Errno::EBADF
+          p :unowned
+        end
+        "##, "[\"\", false, true, \"a\", 1]\n[\"b\", 2]\n[4, 4]\n[false, \"ef\", true]\nnil\n\"abc!ef\"\n:invalid\n:unowned\n")?
+}
+
+test "setter and bracket aliases and punctuation in quoted heredoc names" {
+    check_ruby(r##"
+        class Threshold
+          attr_accessor :level
+          alias sev_threshold= level=
+          alias sev_threshold level
+          def []=(index,n)
+            @level = index + n
+          end
+          alias put []=
+          undef level=
+        end
+        x = Threshold.new
+        x.sev_threshold = 2
+        p x.level
+        x.put(2, 3)
+        p x.sev_threshold
+        def deliver(text, uplevel:)
+          p [text, uplevel]
+        end
+        deliver <<~";;;", uplevel: 2
+          Warning for #{x.sev_threshold}
+          last line
+        ;;;
+        p <<~'1 for ★'
+          literal #{x}
+        1 for ★
+        "##, "2\n5\n[\"Warning for 5\\nlast line\\n\", 2]\n\"literal \\#{x}\\n\"\n")?
+}
+
 test "Class reflection separates direct subclasses, copies and singleton classes" {
     check_ruby(r##"
         a=Class.new

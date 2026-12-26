@@ -10,14 +10,17 @@ priv fn heredoc(mut l: Scanner, s: str, space: bool, depth: u64) -> bool fails {
     let quote = byte_at(s, at)
     let wrapped = quote is '\'' | '"'
     if wrapped { at += 1 }
-    if !letter(byte_at(s, at)) { return false }
     let start = at
-    while ident(byte_at(s, at)) { at += 1 }
-    let marker = s[start..at].clone()
     if wrapped {
-        if byte_at(s, at) != quote { return false }
-        at += 1
+        // A quoted delimiter may contain punctuation, whitespace or UTF-8.
+        while at < s.len() && byte_at(s, at) != quote && byte_at(s, at) != '\n' { at += 1 }
+        if byte_at(s, at) != quote { fail lex_error(l, "unterminated heredoc identifier") }
+    } else {
+        if !letter(byte_at(s, at)) { return false }
+        while ident(byte_at(s, at)) { at += 1 }
     }
+    let marker = s[start..at].clone()
+    if wrapped { at += 1 }
     let nl = s.find_from("\n", at) ?? NO_SLOT
     if nl == NO_SLOT { return false }
     let from = if l.resume > 0 { l.resume } else { nl + 1 }

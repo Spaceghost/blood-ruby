@@ -388,6 +388,14 @@ priv fn call_args(mut p: Parser) -> Vec<u64> fails { Syntax } {
     []
 }
 
+// Setters are a single name in def, alias, undef and unquoted symbols.
+// Keep '=' separate at call sites so receiver.foo = rhs is an assignment.
+priv fn declaration_name(mut p: Parser) -> str fails { Syntax } {
+    let text = method_name(mut p)?
+    if !p.tokens[p.pos].space && accept(mut p, "=") { text.push("=") }
+    text
+}
+
 priv fn method_name(mut p: Parser) -> str fails { Syntax } {
     if accept(mut p, "[") {
         expect(mut p, "]")?

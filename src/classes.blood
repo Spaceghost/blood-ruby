@@ -160,6 +160,11 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if k == vm.dir_class && (name == "new" || name == "open") {
         return open_directory(mut vm, k, args, if name == "open" { block } else { .Nil })
     }
+    if k == vm.file_class && name == "for_fd" {
+        if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+        if !(args[0] is .Int(_)) { return problem(mut vm, "TypeError", "expected a file descriptor") }
+        return open_stream(mut vm, k, args)
+    }
     if stream_class(vm, k) && (name == "new" || name == "open") {
         return stream_constructor(mut vm, k, args, if name == "open" { block } else { .Nil })
     }

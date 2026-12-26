@@ -1,13 +1,15 @@
 namespace blood_ruby
 
-// The VM owns the descriptors, keyed by stable heap slots. Only Fs.open
-// creates entries. A Ruby integer never confers authority over a host fd.
+// Only Fs.open creates owned descriptors. Integer arguments can wrap an
+// existing File in this VM, never confer authority over a foreign host fd.
 // StringIO shares the cursor and mode logic, with its backing Ruby string
 // kept alive by Cell.extra. Never keep an fd across a call into Ruby.
 @derive(Copy)
 priv struct OpenStream {
     disk: bool = false
     raw: i32 = -1
+    owner: u64 = NO_SLOT
+    autoclose: bool = true
     position: u64 = 0
     line: i64 = 0
     readable: bool = true
@@ -39,6 +41,10 @@ priv fn stream_class(vm: Vm, k: u64) -> bool {
 
 priv fn close_stream(mut vm: Vm, id: u64) -> Value needs { std.sys.Fs } {
     if vm.files.remove(id) is .Some(stream) && stream.disk {
+        if stream.owner != NO_SLOT {
+            if !stream.autoclose { return .Nil }
+            return close_stream(mut vm, stream.owner)
+        }
         std.sys.Fs.close(std.os.from_raw(stream.raw)) catch {
             std.sys.IoError { kind, .. } => {
                 let path = vm.heap.cells[id].text.clone()
@@ -151,6 +157,10 @@ priv fn open_stream(mut vm: Vm, k: u64, args: [Value]) -> Value needs { RubyRunt
     if disk && n == 0 { return wrong_count(mut vm, n, 1) }
     if n > (if disk { 3 } else { 2 }) { return wrong_count(mut vm, n, 2) }
     let mode = if n > 1 { args[1] } else { Value.Nil }
+    if disk && args[0] is .Int(raw) {
+        if n > 2 { return wrong_count(mut vm, n, 2) }
+        return wrap_descriptor(mut vm, k, raw, mode, options)
+    }
     let state = OpenStream { disk, sync: !disk }
     let path: str = ""
     let backing = Value.Nil
@@ -190,7 +200,7 @@ priv fn open_stream(mut vm: Vm, k: u64, args: [Value]) -> Value needs { RubyRunt
         }
     }
     let id = alloc(mut vm.heap, Cell { klass: k, text: path, extra: backing })
-    vm.files.insert(id, state)
+    remember_stream(mut vm, id, state)
     .Object(id)
 }
 
@@ -276,7 +286,7 @@ priv fn stream_read(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value need
     let buf = if arg_at(args, 1) == .Nil { Value.Nil } else { implicit_string(mut vm, args[1]) }
     if vm.signal.kind != .Normal { return .Nil }
     if buf is .String(s) && vm.heap.cells[s].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
-    let .Some(state) = vm.files.lookup(id) else { return problem(mut vm, "IOError", "closed stream") }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     if !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
     let bytes = read_bytes_at(vm, id, state, limit) catch {
         std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
@@ -291,7 +301,7 @@ priv fn stream_read(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value need
     }
     let eof = bytes.is_empty() && ((limit != NO_SLOT && limit > 0) || (!state.disk && vm.heap.cells[id].extra == .Nil))
     state.position += bytes.len()
-    vm.files.insert(id, state)
+    remember_stream(mut vm, id, state)
     if eof && (name is "readchar" | "readbyte" | "sysread" | "readpartial") { return problem(mut vm, "EOFError", "end of file reached") }
     if buf is .String(s) {
         let encoding = if limit == NO_SLOT { state.encoding } else { vm.heap.cells[s].encoding }
@@ -317,7 +327,7 @@ priv fn write_disk(state: OpenStream, pos: u64, bytes: [u8]) needs { std.sys.Fs 
 }
 
 priv fn write_stream_bytes(mut vm: Vm, id: u64, bytes: [u8]) -> Value needs { std.sys.Fs } {
-    let .Some(state) = vm.files.lookup(id) else { return problem(mut vm, "IOError", "closed stream") }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     if !state.writable { return problem(mut vm, "IOError", "not opened for writing") }
     if bytes.is_empty() { return .Int(0) }
     let pos = state.position
@@ -341,7 +351,7 @@ priv fn write_stream_bytes(mut vm: Vm, id: u64, bytes: [u8]) -> Value needs { st
         replace_bytes(mut vm.heap.cells[s], dest, enc)
     } else { return .Int(0) }
     state.position = pos+bytes.len()
-    vm.files.insert(id, state)
+    remember_stream(mut vm, id, state)
     .Int(bytes.len().to_i64())
 }
 
@@ -414,7 +424,7 @@ priv fn ends_record(bytes: [u8], separator: [u8]) -> bool {
 }
 
 priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { std.sys.Fs } {
-    let .Some(state) = vm.files.lookup(id) else { return problem(mut vm, "IOError", "closed stream") }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     if !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
     if mode.limit == 0 { return encoded_value(mut vm.heap, [], state.encoding) }
     let line: Vec<u8> = []
@@ -433,7 +443,7 @@ priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { std.
         if chunk.len() < count { break }
     }
     if !line.is_empty() { state.line = state.line.wrapping_add(1) }
-    vm.files.insert(id, state)
+    remember_stream(mut vm, id, state)
     if line.is_empty() { return .Nil }
     if found && mode.chomp {
         line.truncate(line.len()-mode.separator.len())
@@ -488,7 +498,7 @@ priv fn stream_seek(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value need
             _ => { let .Int(n) = implicit_int(mut vm, args[1]) else { return .Nil }; origin = n },
         }
     }
-    let .Some(state) = vm.files.lookup(id) else { return problem(mut vm, "IOError", "closed stream") }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     let base: u64 = 0
     if origin == 2 {
         base = stream_size(vm, id, state) catch { std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) } }
@@ -498,13 +508,13 @@ priv fn stream_seek(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value need
     if pos < 0 { return problem(mut vm, "Errno::EINVAL", "Invalid argument") }
     state.position = pos.to_u64()
     if name == "rewind" { state.line = 0 }
-    vm.files.insert(id, state)
+    remember_stream(mut vm, id, state)
     if name == "pos=" { .Int(delta) } else { .Int(0) }
 }
 
 priv fn stream_truncate(mut vm: Vm, id: u64, arg: Value) -> Value needs { RubyRuntime } {
     let .Int(n) = implicit_int(mut vm, arg) else { return .Nil }
-    let .Some(state) = vm.files.lookup(id) else { return problem(mut vm, "IOError", "closed stream") }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     if !state.writable { return problem(mut vm, "IOError", "not opened for writing") }
     if n < 0 { return problem(mut vm, "Errno::EINVAL", "Invalid argument") }
     if state.disk {
@@ -566,7 +576,7 @@ priv fn stream_output(mut vm: Vm, target: Value, name: str, args: [Value], mut p
 }
 
 priv fn stream_name(name: str, disk: bool) -> bool {
-    if disk && (name is "path" | "to_path" | "to_io" | "stat" | "lstat" | "binmode?" | "chmod") { return true }
+    if disk && (name is "autoclose?" | "path" | "to_path" | "to_io" | "stat" | "lstat" | "binmode?" | "chmod") { return true }
     if !disk && (name is "string" | "string=" | "closed_read?" | "closed_write?" | "length") { return true }
     name is "close" | "close_read" | "close_write" | "closed?" | "binmode" | "external_encoding" | "internal_encoding" |
         "set_encoding" | "read" | "readpartial" | "sysread" | "getbyte" | "getc" | "readbyte" | "readchar" |
@@ -580,11 +590,14 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let disk = vm.heap.cells[id].klass == vm.file_class
     let recv = Value.Object(id)
     let arg = arg_at(args, 0)
-    if name == "path" || name == "to_path" { return string_value(mut vm.heap, vm.heap.cells[id].text.clone()) }
+    if name == "path" || name == "to_path" {
+        if vm.heap.cells[id].flag { return .Nil }
+        return string_value(mut vm.heap, vm.heap.cells[id].text.clone())
+    }
     if name == "to_io" { return recv }
     if name == "string" { return vm.heap.cells[id].extra }
     if name == "closed?" || name == "closed_read?" || name == "closed_write?" {
-        let .Some(s) = vm.files.lookup(id) else { return .True }
+        let .Some(s) = stream_state(vm, id) else { return .True }
         if name == "closed_read?" { return boolean(!s.readable) }
         if name == "closed_write?" { return boolean(!s.writable) }
         return boolean(!s.readable && !s.writable)
@@ -604,14 +617,14 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let value = if name == "lineno=" || name == "chmod" { implicit_int(mut vm, arg) }
                 else if name == "string=" && arg != .Nil { implicit_string(mut vm, arg) } else { arg }
     if vm.signal.kind != .Normal { return .Nil }
-    let .Some(state) = vm.files.lookup(id) else { return problem(mut vm, "IOError", "closed stream") }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     match name {
         "string=" => {
             vm.heap.cells[id].extra = value
             state.position = 0
             state.line = 0
             if value is .String(s) { state.encoding = vm.heap.cells[s].encoding }
-            vm.files.insert(id, state)
+            remember_stream(mut vm, id, state)
             return value
         },
         "close" | "close_read" | "close_write" => {
@@ -621,7 +634,7 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             if disk { return close_stream(mut vm, id) }
             if name != "close_write" { state.readable = false }
             if name != "close_read" { state.writable = false }
-            vm.files.insert(id, state)
+            remember_stream(mut vm, id, state)
             return .Nil
         },
         "binmode" | "set_encoding" => {
@@ -634,7 +647,7 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                 let bytes = string_bytes(vm.heap.cells[s])
                 replace_bytes(mut vm.heap.cells[s], bytes, state.encoding)
             }
-            vm.files.insert(id, state)
+            remember_stream(mut vm, id, state)
             return recv
         },
         "binmode?" => { return boolean(state.binary) },
@@ -663,10 +676,11 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         "flush" => { return recv },
         "tty?" | "isatty" => { return .False },
         "sync" => { return boolean(state.sync) },
-        "sync=" => { state.sync = !disk || truth(arg); vm.files.insert(id, state); return arg },
+        "sync=" => { state.sync = !disk || truth(arg); remember_stream(mut vm, id, state); return arg },
+        "autoclose?" => { return boolean(state.autoclose) },
         "fileno" => { return if disk { .Int(state.raw.to_i64()) } else { .Nil } },
         "lineno" => { return .Int(state.line) },
-        "lineno=" => { state.line = int_or(value, 0); vm.files.insert(id, state); return value },
+        "lineno=" => { state.line = int_or(value, 0); remember_stream(mut vm, id, state); return value },
         "pos" | "tell" => { return .Int(state.position.to_i64()) },
         "size" | "length" | "eof" | "eof?" => {
             let eof = name == "eof" || name == "eof?"
@@ -751,4 +765,53 @@ priv fn file_transfer(mut vm: Vm, k: u64, name: str, args: [Value], block: Value
     let _ = close_stream(mut vm, id)
     let _ = vm.roots.pop() ?? Value.Nil
     result
+}
+
+// Wrappers retain their owner through Cell.extra. A closed owner never
+// resolves to an unrelated file, even after the OS recycles its number.
+priv fn stream_state(vm: Vm, id: u64) -> Option<OpenStream> {
+    let .Some(state) = vm.files.lookup(id) else { return .None }
+    if state.owner != NO_SLOT {
+        let .Some(owner) = vm.files.lookup(state.owner) else { return .None }
+        state.position = owner.position
+    }
+    .Some(state)
+}
+
+priv fn remember_stream(mut vm: Vm, id: u64, state: OpenStream) {
+    if state.owner != NO_SLOT && vm.files.lookup(state.owner) is .Some(owner) {
+        vm.files.insert(state.owner, OpenStream { position: state.position, ..owner })
+    }
+    vm.files.insert(id, state)
+}
+
+priv fn wrap_descriptor(mut vm: Vm, k: u64, raw: i64, mode: Value, options: Value) -> Value needs { RubyRuntime } {
+    let path_arg = pack_option(vm, options, "path")
+    let path = ""
+    if path_arg != .Nil {
+        let .Some(text) = path_text(mut vm, path_arg) else { return .Nil }
+        path = text
+    }
+    let state = OpenStream { disk: true, autoclose: pack_option(vm, options, "autoclose") != .False }
+    let .Some(_) = stream_flags(mut vm, mode, options, mut state) else { return .Nil }
+    // Finish every Ruby conversion before resolving the descriptor.
+    let base = NO_SLOT
+    vm.files.for_each { id, stream =>
+        if stream.disk && stream.owner == NO_SLOT && stream.raw.to_i64() == raw { base = id }
+    }
+    let .Some(source) = vm.files.lookup(base) else { return problem(mut vm, "Errno::EBADF", "Bad file descriptor") }
+    if mode == .Nil && pack_option(vm, options, "mode") == .Nil {
+        state.readable = source.readable
+        state.writable = source.writable
+    }
+    if (state.readable && !source.readable) || (state.writable && !source.writable) {
+        return problem(mut vm, "Errno::EINVAL", "Invalid argument")
+    }
+    state.append = source.append
+    state.raw = source.raw
+    state.owner = base
+    state.position = source.position
+    let id = alloc(mut vm.heap, Cell { klass: k, text: path, flag: path_arg == .Nil, extra: .Object(base) })
+    vm.files.insert(id, state)
+    .Object(id)
 }

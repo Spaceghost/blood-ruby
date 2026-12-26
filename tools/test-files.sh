@@ -53,6 +53,23 @@ end
   GC.start
 end
 p File.read("hard")
+
+def borrowed_view(file)
+  File.new(file.fileno, "r", autoclose: false)
+end
+File.open("hard") do |f|
+  view = borrowed_view(f)
+  GC.start
+  p [view.read(2), f.read(1), view.tell, view.autoclose?]
+  view.close
+  p [f.closed?, f.read]
+  75.times do
+    borrowed_view(f)
+    GC.start
+  end
+  f.rewind
+  p f.read
+end
 RUBY
 mkdir "$work/ruby" "$work/blood"
 (
