@@ -1,0 +1,13 @@
+{
+  "name": "blood-ruby-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "./build.sh",
+    "test": "node test-browser.mjs",
+    "deploy": "node deploy.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

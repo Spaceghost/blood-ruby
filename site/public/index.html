@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0a0a">
+<title>blood-ruby — A Ruby interpreter written in Blood</title>
+<meta name="description" content="Run Ruby in your browser, inspect register bytecode and take the native interpreter home. A new Ruby implementation in Blood.">
+<link rel="canonical" href="https://spacegho.st/blood-ruby">
+<meta property="og:title" content="blood-ruby">
+<meta property="og:description" content="A Ruby interpreter written in Blood. Run it right here.">
+<meta property="og:url" content="https://spacegho.st/blood-ruby">
+<meta property="og:type" content="website">
+<link rel="icon" href="/blood-ruby/mark.svg">
+<link rel="preload" href="/blood-ruby/fonts/Anton-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="/blood-ruby/fonts/IBMPlexMono-Medium.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="/blood-ruby/style.css">
+<script src="/blood-ruby/app.js" type="module"></script>
+<script src="/blood-ruby/results.js" type="module"></script>
+<script src="/blood-ruby/gem.js" type="module"></script>
+</head>
+<body>
+<a class="skip" href="#play">Skip to the playground</a>
+<header>
+  <a class="wordmark" href="#top" aria-label="blood-ruby home"><img width="22" height="26" src="/blood-ruby/mark.svg" alt="">blood-ruby</a>
+  <nav aria-label="Sections">
+    <a href="#play">Playground</a>
+    <a href="#compare">Results</a>
+    <a href="#build">Download</a>
+    <a class="external" href="https://github.com/Spaceghost/blood-ruby">GitHub ↗</a>
+  </nav>
+</header>
+<main id="top">
+  <section class="hero" aria-labelledby="title">
+    <div class="hero-text">
+      <div class="micro edition"><span class="ink">v0.1.0</span> Experimental interpreter</div>
+      <h1 id="title">blood<span>-ruby</span></h1>
+      <p class="line">A Ruby interpreter written in <a href="https://blood-lang.org">Blood</a>.</p>
+      <p class="intro">From <code>.rb</code> source to register bytecode, in a small native executable. Or right here in your browser.</p>
+      <div class="actions">
+        <a class="button" href="#play">Run Ruby <span>↘</span></a>
+        <a class="text-link" href="#build">Get the build ↓</a>
+      </div>
+    </div>
+    <figure class="specimen" aria-label="An interactive, faceted ruby">
+      <div class="rings"></div>
+      <span class="marker m1">+</span><span class="marker m2">+</span>
+      <span class="marker m3">+</span><span class="marker m4">+</span>
+      <div class="gem-shadow"></div>
+      <div class="art">
+        <canvas id="crystal" aria-label="Ruby model. Drag or use the arrow keys to turn." tabindex="0"></canvas>
+      </div>
+      <figcaption class="micro"><span>Fig. 01 &nbsp; / &nbsp; Brilliant cut</span><button class="motion" hidden>Ⅱ Pause</button></figcaption>
+    </figure>
+  </section>
+
+  <section id="play" class="section">
+    <div class="section-head">
+      <h2>Playground</h2>
+      <p>Same VM, compiled to WebAssembly.<br>Your code stays in this tab.</p>
+    </div>
+    <div class="tabs" aria-label="Example programs">
+      <button data-example="facets" aria-pressed="true">Facets</button>
+      <button data-example="closures" aria-pressed="false">Closures</button>
+      <button data-example="inheritance" aria-pressed="false">Classes</button>
+      <button data-example="primes" aria-pressed="false">Primes</button>
+    </div>
+    <div class="bench">
+      <div class="source">
+        <div class="bar"><label for="code" id="filename">facets.rb</label><button id="reset">Reset ↺</button></div>
+        <div id="editor">
+          <pre id="gutter" aria-hidden="true"></pre>
+          <div id="pad">
+            <pre id="colors" aria-hidden="true"></pre>
+            <textarea id="code" aria-label="Ruby source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">stones = %w[ruby spinel garnet]
+
+stones.each_with_index do |stone, i|
+  cut = "◆" * (i + 1)
+  puts "#{cut} #{stone.upcase}"
+end</textarea>
+          </div>
+        </div>
+        <div class="controls">
+          <button id="run" class="button">▶ &nbsp;Run</button>
+          <span class="shortcut">Ctrl / ⌘ + Enter</span>
+          <button id="copy">Copy code</button>
+        </div>
+      </div>
+      <div class="result">
+        <div class="bar">
+          <div><button id="out" aria-pressed="true">Output</button><button id="dump" aria-pressed="false">Bytecode</button></div>
+          <button id="copy-result" aria-label="Copy result">Copy</button>
+        </div>
+        <pre id="console" tabindex="0" aria-label="Program result" aria-live="polite"></pre>
+        <div class="status"><span id="status" role="status">Loading interpreter…</span><span class="micro">WASM</span></div>
+      </div>
+    </div>
+    <noscript>Enable JavaScript to run examples, or download the command line build below.</noscript>
+    <p class="hint">Edit the source and run it again. Choose <b>Bytecode</b> to see the instructions the VM executes.</p>
+  </section>
+
+  <section id="compare" class="section">
+    <div class="section-head">
+      <h2>Four Rubies</h2>
+      <p>One machine. Identical Ruby programs.<br>Every run checked against the expected output.</p>
+    </div>
+    <div class="tabs" role="group" aria-label="Measurement">
+      <button data-metric="single" aria-pressed="true">One run</button>
+      <button data-metric="batch" aria-pressed="false">10× loop</button>
+      <button data-metric="rss" aria-pressed="false">Peak RSS</button>
+      <button data-metric="compat" aria-pressed="false">Tests</button>
+    </div>
+    <div class="plot" hidden>
+      <div class="options">
+        <label class="micro" for="sample">Workload</label>
+        <select id="sample"></select>
+        <p id="desc"></p>
+        <a id="program" href="https://github.com/Spaceghost/blood-ruby/tree/main/bench">View program ↗</a>
+      </div>
+      <div class="bars" aria-live="polite">
+        <div class="micro" id="units"></div>
+        <div id="runtimes"></div>
+      </div>
+    </div>
+    <p id="method" class="hint">Local measurements from Linux on an Intel Core i7-9700K.</p>
+    <div class="links">
+      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/main/results">Full report and raw data ↗</a>
+      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/main/tools">Reproduce the run ↗</a>
+    </div>
+  </section>
+
+  <section id="build" class="section">
+    <div class="section-head">
+      <h2>Get the build</h2>
+      <p>Early preview. Run trusted scripts only.<br>Ruby language support is still incomplete.</p>
+    </div>
+    <div class="release">
+      <div>
+        <h3>Linux <span> / x86-64-v3</span></h3>
+        <p>Extract the archive, then try a one-liner.</p>
+        <pre><code>./blood-ruby -e 'puts 6 * 7'</code></pre>
+        <a class="button" download href="/blood-ruby/files/blood-ruby-linux-x64.tar.gz">Download .tar.gz ↓</a>
+      </div>
+      <div>
+        <h3>Source <span> / Blood 0.0.21</span></h3>
+        <p>Build from the extracted directory.</p>
+        <pre><code>make build &amp;&amp; make test</code></pre>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-src.tar.gz">Download source ↓</a>
+        <a class="text-link" href="/blood-ruby/files/SHA256SUMS">Checksums ↗</a>
+      </div>
+    </div>
+    <details>
+      <summary>What runs today?</summary>
+      <p>Methods, blocks, closures, arrays, hashes, ranges, classes, modules, exceptions, regular expressions and large integers all work in the examples and tests. The parser, bytecode compiler, virtual machine and garbage collector are written in Blood.</p>
+      <p>This is an independent project. Expect gaps in the language and core library. Thread, Fiber, native extensions and the Ruby standard library are outside this build.</p>
+    </details>
+  </section>
+</main>
+<footer>
+  <a class="wordmark" href="#top"><img width="20" height="24" src="/blood-ruby/mark.svg" alt="">blood-ruby</a>
+  <a href="https://github.com/Spaceghost/blood-ruby">GitHub ↗</a>
+  <a href="https://github.com/anomalyco/blood">Blood ↗</a>
+  <a class="ruby-link" href="https://www.ruby-lang.org/">Ruby ↗</a>
+  <a class="up" href="#top">Top ↑</a>
+</footer>
+</body>
+</html>

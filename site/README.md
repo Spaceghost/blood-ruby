@@ -1,0 +1,43 @@
+# The blood-ruby site
+
+The same Cloudflare Worker serves both
+[spacegho.st/blood-ruby](https://spacegho.st/blood-ruby) and
+[spacegho.st/blood.rb](https://spacegho.st/blood.rb).
+The canonical URL is `/blood-ruby`. The four existing route patterns are
+`spacegho.st/blood-ruby`, `spacegho.st/blood-ruby/*`,
+`spacegho.st/blood.rb` and `spacegho.st/blood.rb/*`.
+Keep these routes separate from the apex site.
+
+## Local preview and checks
+
+Use Node 22 or newer. Build from the repository root with the Blood toolchain.
+The site build assembles a static tree using the current source, the native CLI,
+the WASI playground and the checked-in results. Rerun `make compare` after VM changes
+to refresh the charts.
+
+```sh
+site/build.sh
+npm ci --prefix site
+mkdir -p site/.cloudflare/preview
+ln -sfn ../../dist site/.cloudflare/preview/blood-ruby
+python3 -m http.server --bind 127.0.0.1 --directory site/.cloudflare/preview 38851
+```
+
+Visit [the local page](http://127.0.0.1:38851/blood-ruby/).
+In another terminal, set `CHROME` to the installed browser's executable
+and run `npm test --prefix site`. The test runs real programs through WASI,
+checks errors and timeout handling, and exercises the charts and responsive
+layout. Set `POSTER=public/ruby.webp` to regenerate the static fallback from
+the WebGL shader. Font licenses are in `public/fonts`.
+
+## Release
+
+The production script uses [Workers direct uploads](https://developers.cloudflare.com/workers/static-assets/direct-upload/).
+The upload session covers files in `site/dist/` only. `site/worker.js` handles
+both prefixes with the ASSETS binding. The deployment command updates
+`blood-ruby-site` while leaving DNS, zone settings and routes alone.
+Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the environment.
+Keep credentials out of the tree. After local tests, run
+`node site/deploy.mjs` and verify both public URLs with
+`node site/test-browser.mjs https://spacegho.st/blood.rb` and
+`node site/test-browser.mjs https://spacegho.st/blood-ruby`.

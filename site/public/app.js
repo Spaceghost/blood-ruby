@@ -1,0 +1,154 @@
+const $ = id => document.getElementById(id)
+const code = $('code')
+const examples = {
+  facets: code.value,
+  closures: `def counter(step)
+  value = 0
+  -> { value += step }
+end
+
+next_cut = counter(7)
+5.times { puts next_cut.call }`,
+  inheritance: `class Stone
+  def description
+    "a gemstone"
+  end
+end
+
+class Ruby < Stone
+  def description
+    "#{super} cut in Blood"
+  end
+end
+
+puts Ruby.new.description`,
+  primes: `def prime?(n)
+  i = 2
+  while i * i <= n
+    return false if n % i == 0
+    i += 1
+  end
+  true
+end
+
+p (2..50).select { |n| prime?(n) }`
+}
+let example = 'facets', job, timeout, showingDump = false, version = 0
+let runtime
+const drafts = {...examples}
+
+// Paint tokens under a plain textarea. User code never becomes markup.
+function highlight() {
+  const colors = $('colors')
+  const source = code.value
+  const tokens = /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|%w\[[^\]]*\]|\b(?:class|module|def|return|unless|if|else|while|do|end|super|true|false|nil|puts|p|yield|break|next|self)\b|\b\d+\b/g
+  colors.replaceChildren()
+  let pos = 0
+  for (const hit of source.matchAll(tokens)) {
+    colors.append(source.slice(pos,hit.index))
+    const mark = document.createElement('span')
+    mark.className = hit[0][0]==='#'?'comment':/["'%]/.test(hit[0][0])?'str':/\d/.test(hit[0][0])?'num':'kw'
+    mark.textContent = hit[0]
+    colors.append(mark)
+    pos = hit.index+hit[0].length
+  }
+  colors.append(source.slice(pos)+'\n')
+  $('gutter').textContent = source.split('\n').map((_,i)=>i+1).join('\n')
+  $('editor').classList.add('colored')
+  sync()
+}
+
+function sync() {
+  $('colors').scrollTop = $('gutter').scrollTop = code.scrollTop
+  $('colors').scrollLeft = code.scrollLeft
+}
+
+function terminate() {
+  ++version
+  clearTimeout(timeout)
+  job?.terminate()
+  job = null
+  $('run').textContent = '▶  Run'
+}
+
+function finish({text,status}) {
+  terminate()
+  $('console').textContent = text || '(no output)'
+  $('console').classList.toggle('error',status!==0)
+  $('console').scrollTo(0,0)
+  $('status').textContent = status!==0 ? 'Exit '+status : showingDump ? 'Compiled' : 'Exit 0'
+}
+
+async function run(dump=false) {
+  terminate()
+  const ticket = version
+  const source = code.value
+  showingDump = dump
+  $('out').setAttribute('aria-pressed',!dump)
+  $('dump').setAttribute('aria-pressed',dump)
+  if (source.length > 32768) return finish({status:1,text:'The playground accepts up to 32,768 characters.'})
+  $('status').textContent = 'Loading VM…'
+  try {
+    runtime ??= fetch('/blood-ruby/blood-ruby.wasm').then(async response=>{
+      if (!response.ok) throw new Error('VM download failed')
+      return WebAssembly.compile(await response.arrayBuffer())
+    })
+    const module = await runtime
+    if (ticket !== version) return
+    job = new Worker('/blood-ruby/run.js')
+    $('status').textContent = dump ? 'Compiling…' : 'Running…'
+    $('run').textContent = '■  Stop'
+    job.onmessage = e=>finish(e.data)
+    job.onerror = ()=>finish({status:1,text:'Interpreter stopped unexpectedly.'})
+    timeout = setTimeout(()=>finish({status:1,text:'Stopped after 3 seconds. The playground limits long-running programs.'}),3000)
+    job.postMessage({module,source,dump})
+  } catch {
+    runtime = null
+    if (ticket === version) finish({status:1,text:'Could not start WebAssembly. Check your connection and try again.'})
+  }
+}
+
+function choose(next) {
+  example = next
+  document.querySelectorAll('[data-example]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.example===next))
+  $('filename').textContent = next+'.rb'
+  code.value = drafts[next]
+  code.scrollTo(0,0)
+  highlight()
+  run()
+}
+
+function changed(){
+  terminate()
+  drafts[example]=code.value
+  $('status').textContent = 'Edited · run again'
+  highlight()
+}
+code.addEventListener('input',changed)
+code.addEventListener('keydown',e=>{
+  if ((e.ctrlKey||e.metaKey) && e.key==='Enter') {
+    e.preventDefault()
+    run()
+  }
+})
+code.addEventListener('scroll',sync)
+$('run').onclick = ()=>job ? finish({status:130,text:'Stopped.'}) : run()
+$('reset').onclick = ()=>{drafts[example]=examples[example];choose(example)}
+$('out').onclick = ()=>run()
+$('dump').onclick = ()=>run(true)
+document.querySelectorAll('[data-example]').forEach(b=>b.onclick=()=>choose(b.dataset.example))
+for (const id of ['copy','copy-result']) {
+  const b = $(id), label = b.textContent
+  let pending
+  b.onclick = async ()=>{
+    clearTimeout(pending)
+    try {
+      await navigator.clipboard.writeText(id==='copy'?code.value:$('console').textContent)
+      b.textContent = 'Copied!'
+    } catch {
+      b.textContent = 'Select to copy'
+    }
+    pending = setTimeout(()=>b.textContent=label,1400)
+  }
+}
+choose('facets')

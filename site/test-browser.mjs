@@ -1,0 +1,65 @@
+import { chromium } from 'playwright-core'
+import { strict as assert } from 'node:assert'
+import { writeFile } from 'node:fs/promises'
+const url = process.argv[2] || 'http://127.0.0.1:38851/blood-ruby/'
+const browser = await chromium.launch({executablePath:process.env.CHROME, args:['--enable-unsafe-swiftshader']})
+try {
+  const page = await browser.newPage({viewport:{width:1560,height:940}, deviceScaleFactor:1.6, reducedMotion:'reduce'})
+  page.setDefaultTimeout(12000)
+  const failures = []
+  page.on('pageerror', e=>failures.push(e.message))
+  page.on('response', r=>{if (r.status()>=400) failures.push([r.status(),r.url()])})
+  await page.goto(url)
+  await page.waitForSelector('#crystal.ready')
+  if (process.env.POSTER) {
+    const data = await page.$eval('#crystal', c=>c.toDataURL('image/webp',.96))
+    await writeFile(process.env.POSTER,Buffer.from(data.split(',')[1],'base64'))
+  }
+  const result = async (text='Exit 0')=>{
+    await page.waitForFunction(()=>/^Exit |Compiled/.test(document.querySelector('#status').textContent))
+    let status = await page.textContent('#status')
+    let value = await page.textContent('#console')
+    console.log(status,value.slice(0,75).trim())
+    assert.equal(status,text)
+    return value
+  }
+  await result()
+  const cases = {facets:'◆ RUBY',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11'}
+  for (const [id, part] of Object.entries(cases)) {
+    await page.click('[data-example="'+id+'"]')
+    assert((await result()).includes(part))
+  }
+  await page.click('#dump')
+  assert((await result('Compiled')).includes('Op.Call'))
+  await page.fill('#code','puts (1..100).sum')
+  await page.press('#code','Control+Enter')
+  assert.equal(await result(),'5050\n')
+  await page.fill('#code','puts (')
+  await page.click('#run')
+  assert((await result('Exit 1')).includes('SyntaxError'))
+  await page.fill('#code','while true; end')
+  await page.click('#run')
+  assert((await result('Exit 1')).includes('Stopped'))
+  await page.click('#reset')
+  await result()
+  await page.click('[data-metric="compat"]')
+  assert.match(await page.textContent('#runtimes'),/680 \/ 680/)
+  await page.selectOption('#sample','method')
+  for (const metric of ['batch','single','rss']) {
+    await page.click('[data-metric="'+metric+'"]')
+    assert.equal(await page.locator('#sample option').count(),10)
+    await page.selectOption('#sample','fibonacci')
+    assert.equal(await page.locator('#runtimes progress').count(),4)
+    assert.match(await page.getAttribute('#program','href'),/fibonacci\.rb$/)
+    assert.match(await page.textContent('#units'),metric==='rss' ? /MiB/ : /ms/)
+  }
+  for (const width of [320,375,430,720,800,950,1024,1440]) {
+    await page.setViewportSize({width,height:800})
+    const content = await page.evaluate(()=>document.documentElement.scrollWidth)
+    assert.equal(content,width,'overflow at '+width)
+  }
+  if (!process.env.POSTER) assert.deepEqual(failures,[])
+  console.log('Playground and layout checks passed')
+} finally {
+  await browser.close()
+}
