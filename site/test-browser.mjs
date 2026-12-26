@@ -5,7 +5,13 @@ const url = process.argv[2] || 'http://127.0.0.1:38851/blood-ruby/'
 const browser = await chromium.launch({executablePath:process.env.CHROME, args:['--enable-unsafe-swiftshader']})
 try {
   const page = await browser.newPage({viewport:{width:1560,height:940}, deviceScaleFactor:1.6, reducedMotion:'reduce'})
-  page.setDefaultTimeout(12000)
+  page.setDefaultTimeout(30000)
+  if (process.env.SLOW_WORKER) {
+    await page.route('**/run.js', async route=>{
+      await new Promise(resolve=>setTimeout(resolve,3250))
+      await route.continue()
+    },{times:1})
+  }
   const failures = []
   page.on('pageerror', e=>failures.push(e.message))
   page.on('response', r=>{if (r.status()>=400) failures.push([r.status(),r.url()])})
@@ -78,6 +84,25 @@ try {
     assert.equal(content,width,'overflow at '+width)
   }
   if (!process.env.POSTER) assert.deepEqual(failures,[])
+  await page.addInitScript(()=>{
+    const get = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function(kind,...args) {
+      return kind==='webgl2' ? null : get.call(this,kind,...args)
+    }
+  })
+  await page.reload()
+  await page.waitForSelector('#crystal.ready')
+  const canvas = page.locator('#crystal')
+  const first = await canvas.evaluate(c=>c.toDataURL())
+  assert(first.length>20000)
+  await canvas.press('ArrowRight')
+  await page.waitForFunction(prev=>document.querySelector('#crystal').toDataURL()!==prev,first)
+  const still = await canvas.evaluate(c=>c.toDataURL())
+  await page.click('.motion')
+  await page.waitForFunction(prev=>document.querySelector('#crystal').toDataURL()!==prev,still)
+  await page.click('.motion')
+  assert.equal(await page.getAttribute('.motion','aria-label'),'Play animation')
+  assert.deepEqual(failures,[])
   console.log('Playground and layout checks passed')
 } finally {
   await browser.close()

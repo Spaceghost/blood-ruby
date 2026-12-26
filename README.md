@@ -141,6 +141,19 @@ to build and check a local gem, then `tools/gem-matrix.sh` to compare the result
 with clean CRuby containers. The [release guide](gem/RELEASE.md) covers version
 matching and publishing.
 
+## Blood Motion for Ruby
+
+[Blood Motion](motion/README.md) shares a storyboard between native Blood
+vector animation and Bloodshot. The Ruby gem generates animated scene
+functions, validates the edit, and writes WebVTT captions. Try the
+[two-second animated ruby](motion/examples/strike.rb) on either interpreter.
+
+```sh
+gem install blood-motion --source https://spacegho.st/blood-ruby/
+blood-motion-rb --demo
+blood-motion-rb --scene
+```
+
 ## Compare the runtimes
 
 [Read the four-way report](results/README.md) or

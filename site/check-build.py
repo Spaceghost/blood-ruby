@@ -46,7 +46,8 @@ for line in (files / "SHA256SUMS").read_text().splitlines():
 check(listed == {path.name for path in files.iterdir() if path.name != "SHA256SUMS"}, "SHA256SUMS")
 with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
     for path in ("tools/portable-cc", "tools/rails/redmine", "tools/rails/Redmine.lock",
-                 "results/redmine.json", "docs/components.md", *rails["gems"].keys()):
+                 "results/redmine.json", "docs/components.md", "motion/blood-motion.gemspec",
+                 "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", *rails["gems"].keys()):
         if path.endswith(".gem"):
             path = path.rsplit("-", 1)[0] + ".gemspec"
         check(source.extractfile("blood-ruby/" + path).read() == (root / path).read_bytes(), path)

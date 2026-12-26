@@ -1,15 +1,28 @@
 import { createScene, pose } from './optics.js'
 
-const canvas = document.querySelector('#crystal')
+let canvas = document.querySelector('#crystal')
 const stage = document.querySelector('.specimen')
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
-const gl = canvas.getContext('webgl2', {
+let gl = canvas.getContext('webgl2', {
   alpha:true, depth:true, antialias:false, premultipliedAlpha:false,
   preserveDrawingBuffer:true, powerPreference:'low-power'
 })
 
+let render
 if (gl) {
-  let render = createScene(gl)
+  try {
+    render = createScene(gl)
+  } catch {
+    // A canvas already bound to WebGL cannot acquire a 2D context.
+    const fresh = canvas.cloneNode(false)
+    canvas.replaceWith(fresh)
+    canvas = fresh
+    gl = null
+  }
+}
+if (!gl) render = (await import('./cut.js')).drawCut(canvas)
+
+{
   let angle = 0, tilt = 0, drag
   let time = 0, then, frame, visible = true
   let playing = !motion.matches
@@ -26,7 +39,7 @@ if (gl) {
   }
   function draw(now) {
     frame = null
-    if (!visible || document.hidden || gl.isContextLost()) return
+    if (!visible || document.hidden || gl?.isContextLost()) return
     const dt = then == null ? 0 : now-then
     if (dt && dt<32 && !drag && playing) return redraw()
     then = now
@@ -42,7 +55,7 @@ if (gl) {
     const n = Math.min(960, Math.round(canvas.clientWidth*Math.min(devicePixelRatio,1.6)))
     if (!n) return
     canvas.width = canvas.height = n
-    gl.viewport(0,0,n,n)
+    gl?.viewport(0,0,n,n)
     redraw()
   }
   new ResizeObserver(size).observe(canvas)

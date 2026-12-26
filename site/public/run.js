@@ -39,6 +39,7 @@ self.onmessage = ({data: {module, source, dump}}) => {
     proc_exit(code) { status = code; throw exit }
   }
   const vm = new WebAssembly.Instance(module, {wasi_snapshot_preview1: host})
+  postMessage({started:true})
   try {
     vm.exports._start()
   } catch (error) {

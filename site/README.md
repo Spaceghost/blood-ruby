@@ -33,8 +33,10 @@ Visit [the local page](http://127.0.0.1:38851/blood-ruby/).
 In another terminal, set `CHROME` to the installed browser's executable
 and run `npm test --prefix site`. The test runs real programs through WASI,
 checks errors and timeout handling, and exercises the charts and responsive
-layout. Set `POSTER=public/ruby.webp` to regenerate the static fallback from
-the WebGL shader. Font licenses are in `public/fonts`.
+layout. A second pass exercises the interactive canvas renderer without WebGL2.
+Set `SLOW_WORKER=1` to delay the first worker download beyond the execution
+limit and verify that the budget starts with the interpreter. Font licenses
+are in `public/fonts`.
 
 With `CHROME` set, `npm run identity --prefix site` renders alternate digital posters,
 the multi-resolution favicon and home screen icons from the shader, SVG

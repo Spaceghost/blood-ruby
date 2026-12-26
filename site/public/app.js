@@ -96,11 +96,20 @@ async function run(dump=false) {
     const module = await runtime
     if (ticket !== version) return
     job = new Worker('/blood-ruby/run.js')
-    $('status').textContent = dump ? 'Compiling…' : 'Running…'
     $('run').textContent = '■  Stop'
-    job.onmessage = e=>finish(e.data)
-    job.onerror = ()=>finish({status:1,text:'Interpreter stopped unexpectedly.'})
-    timeout = setTimeout(()=>finish({status:1,text:'Stopped after 3 seconds. The playground limits long-running programs.'}),3000)
+    // Slow worker downloads and WebAssembly initialization don't consume the
+    // program's execution budget. Ignore replies from a cancelled submission.
+    job.onmessage = ({data})=>{
+      if (ticket !== version) return
+      if (!data.started) return finish(data)
+      clearTimeout(timeout)
+      $('status').textContent = dump ? 'Compiling…' : 'Running…'
+      timeout = setTimeout(()=>finish({status:1,text:'Stopped after 3 seconds. The playground limits long-running programs.'}),3000)
+    }
+    job.onerror = ()=>{
+      if (ticket === version) finish({status:1,text:'Interpreter stopped unexpectedly.'})
+    }
+    timeout = setTimeout(()=>finish({status:1,text:'The VM took too long to load. Try again.'}),20000)
     job.postMessage({module,source,dump})
   } catch {
     runtime = null

@@ -190,6 +190,7 @@ progress::-moz-progress-bar{background:repeating-linear-gradient(-55deg,currentC
 @media(max-width:950px) and (min-width:741px){
   .actions{gap:17px}.button{gap:20px}.text-link{font-size:12px}
 }
+.links + .gem-install{margin-top:48px;padding-top:40px;border-top:1px solid var(--rule)}
 .gem-install{display:grid;grid-template-columns:35% minmax(0,1fr);align-items:center;gap:6%}
 .gem-install p{font-size:14px;color:var(--muted);margin-top:12px}
 .gem-install pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#141111;border-left:3px solid var(--ink);padding:24px;font:14px/1.8 var(--mono)}
