@@ -106,6 +106,7 @@ priv struct Vm {
     custom_index: bool = false
     set_loaded: bool = false
     threads: bool = false
+    loop_budget: u64 = 1024
     fiber_class: u64 = 0
     fiber: Value = .Nil
     fiber_level: u64 = 0
@@ -196,6 +197,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
         "NameError", "IndexError", "LocalJumpError", "FrozenError", "NoMethodError", "KeyError",
     ]
     for name in errors { let _ = create_class(mut vm, name, std_error, false) }
+    if vm.constants.lookup("IndexError") is .Some(.Class(index)) { let _ = create_class(mut vm, "StopIteration", index, false) }
     vm.classes[std_error + 10].parent = std_error + 6
     vm.classes[std_error + 11].parent = std_error + 7
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)

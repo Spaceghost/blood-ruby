@@ -56,7 +56,7 @@ priv fn fiber_values(mut heap: Heap, args: [Value]) -> Value {
 
 priv fn park_fiber(mut vm: Vm, id: u64, depth: u64, base: u64, handlers: u64) {
     let saved = Suspension {
-        base, dest: vm.signal.dest - base,
+        base, dest: if vm.signal.dest == NO_SLOT { NO_SLOT } else { vm.signal.dest - base },
         frames: vm.frames.slice(depth, vm.frames.len()),
         regs: vm.regs.slice(base, vm.regs.len()),
         handlers: vm.handlers.slice(handlers, vm.handlers.len()),
@@ -101,7 +101,7 @@ priv fn restore_fiber(mut vm: Vm, id: u64, args: [Value]) -> bool {
     for h in saved.handlers { vm.handlers.push(h.clone()) }
     vm.last_match = saved.last_match
     vm.exception = saved.exception
-    vm.regs[base+saved.dest] = fiber_values(mut vm.heap, args)
+    if saved.dest != NO_SLOT { vm.regs[base+saved.dest] = fiber_values(mut vm.heap, args) }
     true
 }
 

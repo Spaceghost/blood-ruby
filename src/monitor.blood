@@ -1,0 +1,130 @@
+namespace blood_ruby
+
+priv fn require_monitor(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.lookup("Monitor").is_some() { return .False }
+    ensure_threads(mut vm)
+    if vm.signal.kind != .Normal { return .Nil }
+    eval_library(mut vm, "<internal:monitor>", r##"
+module MonitorMixin
+  def self.extended(obj)
+    obj.send(:mon_initialize)
+  end
+
+  def mon_try_enter
+    return false unless mon_owned? || @mon_lock.try_lock
+    @mon_depth += 1
+    true
+  end
+  alias try_mon_enter mon_try_enter
+
+  def mon_enter
+    @mon_lock.lock unless mon_owned?
+    @mon_depth += 1
+    nil
+  end
+
+  def mon_exit
+    mon_check_owner
+    @mon_depth -= 1
+    @mon_lock.unlock if @mon_depth == 0
+    nil
+  end
+
+  def mon_locked?
+    @mon_lock.locked?
+  end
+
+  def mon_owned?
+    @mon_lock.owned?
+  end
+
+  def mon_synchronize
+    mon_enter
+    begin
+      yield
+    ensure
+      mon_exit
+    end
+  end
+  alias synchronize mon_synchronize
+
+  def new_cond
+    MonitorMixin::ConditionVariable.new(self)
+  end
+
+  class ConditionVariable
+    def initialize(monitor)
+      @monitor = monitor
+      @queue = ::ConditionVariable.new
+    end
+
+    def wait(timeout = nil)
+      @monitor.send(:mon_wait, @queue, timeout)
+    end
+
+    def wait_while
+      wait while yield
+    end
+
+    def wait_until
+      wait until yield
+    end
+
+    def signal
+      @monitor.send(:mon_check_owner)
+      @queue.signal
+    end
+
+    def broadcast
+      @monitor.send(:mon_check_owner)
+      @queue.broadcast
+    end
+  end
+
+  private
+
+  def initialize(*args, &block)
+    super(*args, &block)
+    mon_initialize
+  end
+
+  def mon_initialize
+    raise ThreadError, "already initialized" if @mon_identity == object_id
+    @mon_identity = object_id
+    @mon_lock = Mutex.new
+    @mon_depth = 0
+  end
+
+  def mon_check_owner
+    raise ThreadError, "current fiber not owner" unless mon_owned?
+  end
+
+  def mon_wait(queue, timeout)
+    mon_check_owner
+    prior = @mon_depth
+    @mon_depth = 0
+    t = Thread.__clock
+    begin
+      queue.wait(@mon_lock, timeout)
+    ensure
+      @mon_depth = prior
+    end
+    !timeout || Thread.__clock - t < timeout
+  end
+end
+
+class Monitor
+  include MonitorMixin
+  alias enter mon_enter
+  alias exit mon_exit
+  alias try_enter mon_try_enter
+  alias try_mon_enter mon_try_enter
+end
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "monitor.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

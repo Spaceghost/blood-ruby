@@ -496,3 +496,19 @@ priv fn finish_block_call(mut vm: Vm, fi: u64) {
         vm.signal = Signal {}
     }
 }
+// Dispatch send(:ruby_method, ...) without nesting the interpreter. This
+// keeps Fiber.yield, rescue and ensure on the same resumable Ruby stack.
+priv fn sent_frame(vm: Vm, recv: Value, ins: Instruction, x: u64) -> Option<Frame> {
+    let name = vm.regs[x+1]
+    let sym = if name is .Symbol(id) { id } else if name is .String(id) {
+        vm.code.symbols.lookup(vm.heap.cells[id].text) ?? NO_SLOT
+    } else { NO_SLOT }
+    if sym == NO_SLOT { return .None }
+    let .Some(method) = find_method(vm, recv, sym) else { return .None }
+    if method.kind != .Ruby || (vm.code.names[ins.y] == "public_send" && method.visibility != .Public) {
+        return .None
+    }
+    let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x+ins.z+1] } else { Value.Nil }
+    .Some(Frame { fun: method.id, owner: method.owner, lexical: method.lexical, receiver: recv,
+                  given, dest: x, callee: sym })
+}

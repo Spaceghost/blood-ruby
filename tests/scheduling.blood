@@ -1,0 +1,91 @@
+namespace blood_ruby
+
+test "backward branches preserve worker registers and allow another thread to stop a busy loop" {
+    check_ruby(r##"
+        ready = false
+        worker = Thread.new do
+          sum = 0
+          i = 0
+          while i < 20000
+            i += 1
+            sum += i
+          end
+          ready = true
+          sum
+        end
+        while !ready
+        end
+        p [worker.value, worker.status]
+        q = Queue.new
+        t = Thread.new do
+          begin
+            q.push(true)
+            while true
+            end
+          ensure
+            q.push(:released)
+          end
+        end
+        q.pop
+        t.kill.join
+        p q.pop
+        "##, "[200010000, false]\n:released\n")?
+}
+
+test "recursive monitor waits restore lock depth and bounded queues unblock producers" {
+    check_ruby(r##"
+        require "monitor"
+        m = Monitor.new
+        cv = m.new_cond
+        q = Queue.new
+        t = Thread.new do
+          m.synchronize do
+            m.synchronize do
+              q << true
+              cv.wait
+              [m.mon_owned?,m.mon_locked?]
+            end
+          end
+        end
+        q.pop
+        m.synchronize { cv.signal }
+        p [t.value, m.mon_locked?]
+        q = SizedQueue.new(1)
+        q << 3
+        a = Thread.new { q.send(:push, 6); :done }
+        Thread.pass until q.num_waiting == 1
+        p [q.pop, q.pop, a.value]
+        q.close
+        p [q.closed?, q.pop, q.num_waiting]
+        begin
+          q << 9
+        rescue ClosedQueueError
+          p :closed
+        end
+        "##, "[[true, true], false]\n[3, 6, :done]\n[true, nil, 0]\n:closed\n")?
+}
+
+test "worker exceptions reach the correct rescue handler and unsaved errors reach join" {
+    check_ruby(r##"
+        q = Queue.new
+        worker = Thread.new do
+          begin
+            q << :ready
+            Thread.stop
+          rescue ArgumentError => e
+            [:caught, e.message]
+          ensure
+            q << :finished
+          end
+        end
+        p q.pop
+        Thread.pass until worker.stop?
+        worker.raise(ArgumentError,"test")
+        p [worker.value, q.pop]
+        begin
+          Thread.new { Thread.current.report_on_exception = false; raise "failed" }.join
+        rescue RuntimeError => e
+          p e.message
+        end
+        "##, ":ready\n[[:caught, \"test\"], :finished]\n\"failed\"\n")?
+}

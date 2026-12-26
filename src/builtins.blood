@@ -190,6 +190,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
             let cls = if first is .Class(i) { vm.classes[i].name.clone() } else { "RuntimeError" }
             let msg = if first is .Class(_) { arg_at(args, 1) } else { first }
             let text = if msg == .Nil { cls.clone() } else { show_value(vm, msg, false) }
+            if first is .Class(k) && inherits(vm, k, vm.exception_class) {
+                let ex = Value.Object(alloc(mut vm.heap, Cell { klass: k, text }))
+                return raise_value(mut vm, ex)
+            }
             return problem(mut vm, cls, text)
         },
         "catch" => {

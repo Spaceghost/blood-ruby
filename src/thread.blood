@@ -4,7 +4,7 @@ namespace blood_ruby
 // and the native engine can use the same scheduling and cleanup rules.
 priv fn thread_name(name: str) -> bool {
     match name {
-        "Thread" | "Mutex" | "Queue" | "SizedQueue" | "ConditionVariable" |
+        "Thread" | "ThreadGroup" | "::ThreadGroup" | "ClosedQueueError" | "::ClosedQueueError" | "Mutex" | "Queue" | "SizedQueue" | "ConditionVariable" |
         "::Thread" | "::Mutex" | "::Queue" | "::SizedQueue" | "::ConditionVariable" => true,
         _ => name.starts_with("Thread::"),
     }
@@ -14,6 +14,29 @@ priv fn ensure_threads(mut vm: Vm) needs { RubyRuntime } {
     if vm.threads { return }
     vm.threads = true
     eval_library(mut vm, "<internal:thread>", thread_source())
+}
+
+// A backwards branch gives busy Ruby loops a scheduling point. A worker
+// executing directly on its own Fiber can park without a return register.
+// Reentrant native callbacks and user-created Fibers must stay on their
+// native stack, so run one *other* ready worker and return here instead.
+priv fn thread_checkpoint(mut vm: Vm) -> bool needs { RubyRuntime } {
+    let .Some(thread) = vm.constants.lookup("Thread") else { return false }
+    let .Some(workers) = vm.code.symbols.lookup("@workers") else { return false }
+    let .Array(list) = get_field(vm, thread, workers) else { return false }
+    if vm.heap.cells[list].items.is_empty() { return false }
+    if vm.fiber_level != 0 && vm.fiber_level == vm.nested {
+        let owner = symbol_id(mut vm, "@current")
+        let field = symbol_id(mut vm, "@fiber")
+        let current = get_field(vm, thread, owner)
+        if get_field(vm, current, field) == vm.fiber {
+            vm.signal = Signal { kind: .Suspend, dest: NO_SLOT }
+            return true
+        }
+    }
+    let sym = symbol_id(mut vm, "__checkpoint")
+    let _ = send(mut vm, thread, sym, [], .Nil)
+    false
 }
 
 priv fn thread_clock(mut vm: Vm, name: str, duration: Value) -> Value needs { std.sys.Clock } {
@@ -31,6 +54,34 @@ priv fn thread_clock(mut vm: Vm, name: str, duration: Value) -> Value needs { st
 priv fn thread_source() -> str {
     r##"
 # Cooperative threads share one VM and enter another worker at a scheduling point.
+class ThreadGroup
+  Default = new
+
+  def add(thread)
+    raise TypeError, "expected Thread" unless thread.is_a?(Thread)
+    raise ThreadError, "can't move to frozen ThreadGroup" if frozen?
+    old = thread.group
+    if old && old != self && (old.enclosed? || old.frozen? || enclosed?)
+      raise ThreadError, "can't move between enclosed thread groups"
+    end
+    thread.instance_variable_set(:@group, self)
+    self
+  end
+
+  def enclose
+    @enclosed = true
+    self
+  end
+
+  def enclosed?
+    !!@enclosed
+  end
+
+  def list
+    Thread.list.select { |t| t.group.equal?(self) }
+  end
+end
+
 class Thread
   class << self
     attr_accessor :current, :main, :report_on_exception, :abort_on_exception
@@ -85,6 +136,10 @@ class Thread
       false
     end
 
+    def __checkpoint
+      current.checkpoint
+    end
+
     def wait_for(deadline)
       return if dispatch
       first = deadline
@@ -98,18 +153,31 @@ class Thread
     end
   end
 
-  attr_reader :wake_at, :result
+  attr_reader :group
+
+  def wake_at
+    @schedule[:wake_at]
+  end
+
+  def result
+    @schedule[:result]
+  end
   attr_accessor :name, :report_on_exception, :abort_on_exception, :priority
 
   def initialize(*args, &task)
+    # Thread#freeze protects user-visible fields and local storage while
+    # the scheduler still has to update the state of a live thread.
+    @schedule = {}
+    @group = Thread.current ? Thread.current.group : ThreadGroup::Default
+    @joiners = []
     @variables = {}
     @priority = 0
     @report_on_exception = Thread.report_on_exception
     @abort_on_exception = false
-    @status = "run"
+    @schedule[:status] = "run"
     if Thread.main
-      raise ThreadError, "must be called with a block" unless task
-      @args = args
+      Kernel.raise ThreadError, "must be called with a block" unless task
+      @schedule[:args] = args
       @fiber = Fiber.new(blocking: true, &task)
       Thread.workers << self
     else
@@ -128,69 +196,91 @@ class Thread
   end
 
   def stop?
-    !alive? || @status == "sleep"
+    !alive? || @schedule[:status] == "sleep"
   end
 
   def status
-    return @status if alive?
-    @error ? nil : false
+    return @schedule[:status] if alive?
+    @schedule[:error] ? nil : false
   end
 
   def ready?
-    @status == "run" || (@wake_at && @wake_at <= Thread.__clock)
+    return false if @schedule[:executing]
+    @schedule[:status] == "run" || (@schedule[:wake_at] && @schedule[:wake_at] <= Thread.__clock)
+  end
+
+  def checkpoint
+    return if @schedule[:checking]
+    @schedule[:checking] = true
+    begin
+      Thread.dispatch
+    ensure
+      @schedule[:checking] = false
+    end
+    if @schedule[:deferred_raise]
+      error = @schedule[:deferred_raise]
+      @schedule[:deferred_raise] = nil
+      Kernel.raise(*error)
+    end
   end
 
   def step(action = :resume, args = [])
     old = Thread.current
+    @schedule[:executing] = true
     Thread.current = self
-    @wake_at = nil
-    @status = "run"
+    @schedule[:wake_at] = nil
+    @schedule[:status] = "run"
     begin
       if action == :kill
         @fiber.kill
       elsif action == :raise
-        @result = @fiber.raise(*args)
-      elsif @args
-        first = @args
-        @args = nil
-        @result = @fiber.resume(*first)
+        @schedule[:result] = @fiber.raise(*args)
+      elsif @schedule[:args]
+        first = @schedule[:args]
+        @schedule[:args] = nil
+        @schedule[:result] = @fiber.resume(*first)
       else
-        @result = @fiber.resume
+        @schedule[:result] = @fiber.resume
       end
     rescue Exception => e
-      @error = e
-      raise e if @abort_on_exception || Thread.abort_on_exception
+      @schedule[:error] = e
+      Kernel.raise e if @abort_on_exception || Thread.abort_on_exception
     ensure
+      @schedule[:executing] = false
       Thread.current = old
-      Thread.workers.delete(self) unless alive?
+      unless alive?
+        Thread.workers.delete(self)
+        @joiners.each { |waiter| waiter.wakeup if waiter.alive? }
+        @joiners.clear
+      end
     end
     self
   end
 
   def park(seconds)
-    raise ArgumentError, "time interval must not be negative" if seconds && seconds < 0
+    Kernel.raise ArgumentError, "time interval must not be negative" if seconds && seconds < 0
     start = Thread.__clock
-    @wake_at = seconds ? start + seconds : nil
-    @status = "sleep"
+    @schedule[:wake_at] = seconds ? start + seconds : nil
+    @schedule[:status] = "sleep"
     begin
       if self.equal?(Thread.main)
-        while @status == "sleep" && (!@wake_at || Thread.__clock < @wake_at)
-          Thread.wait_for(@wake_at)
+        while @schedule[:status] == "sleep" && (!@schedule[:wake_at] || Thread.__clock < @schedule[:wake_at])
+          Thread.wait_for(@schedule[:wake_at])
         end
       else
         Fiber.yield
       end
     ensure
-      @status = "run"
-      @wake_at = nil
+      @schedule[:status] = "run"
+      @schedule[:wake_at] = nil
     end
     (Thread.__clock - start).to_i
   end
 
   def wakeup
-    raise ThreadError, "killed thread" unless alive?
-    @wake_at = nil
-    @status = "run"
+    Kernel.raise ThreadError, "killed thread" unless alive?
+    @schedule[:wake_at] = nil
+    @schedule[:status] = "run"
     self
   end
 
@@ -201,23 +291,42 @@ class Thread
   end
 
   def join(limit = nil)
-    raise ThreadError, "Target thread must not be current thread" if self.equal?(Thread.current)
+    Kernel.raise ThreadError, "Target thread must not be current thread" if self.equal?(Thread.current)
     deadline = limit ? Thread.__clock + limit : nil
     while alive?
       return nil if deadline && Thread.__clock >= deadline
       if Thread.current.equal?(Thread.main)
         Thread.wait_for(deadline)
       else
-        Thread.pass
+        caller = Thread.current
+        @joiners << caller
+        begin
+          delay = deadline && deadline - Thread.__clock
+          return nil if delay && delay <= 0
+          caller.park(delay)
+        ensure
+          @joiners.delete(caller)
+        end
       end
     end
-    raise @error if @error
+    Kernel.raise @schedule[:error] if @schedule[:error]
     self
   end
 
   def value
     join
-    @result
+    @schedule[:result]
+  end
+
+  def raise(*args)
+    return nil unless alive?
+    return Kernel.raise(*args) if self.equal?(Thread.current)
+    if @schedule[:executing]
+      @schedule[:deferred_raise] = args
+    else
+      step(:raise, args)
+    end
+    nil
   end
 
   def kill
@@ -228,12 +337,24 @@ class Thread
   alias terminate kill
   alias exit kill
 
+  def local_key(key)
+    return key if key.is_a?(Symbol)
+    return key.to_sym if key.is_a?(String)
+    if key.respond_to?(:to_str)
+      name = key.to_str
+      return name.to_sym if name.is_a?(String)
+    end
+    Kernel.raise TypeError, "#{key.inspect} is not a symbol"
+  end
+  private :local_key
+
   def thread_variable_set(key, value)
-    @variables[key.to_sym] = value
+    Kernel.raise FrozenError, "can't modify frozen thread locals" if frozen?
+    @variables[local_key(key)] = value
   end
 
   def thread_variable_get(key)
-    @variables[key.to_sym]
+    @variables[local_key(key)]
   end
 
   def thread_variable?(key)
@@ -252,15 +373,16 @@ class Thread
   end
 
   def [](key)
-    locals[key.to_sym]
+    locals[local_key(key)]
   end
 
   def []=(key, value)
+    Kernel.raise FrozenError, "can't modify frozen thread locals" if frozen?
     if value.nil?
-      locals.delete(key.to_sym)
+      locals.delete(local_key(key))
       nil
     else
-      locals[key.to_sym] = value
+      locals[local_key(key)] = value
     end
   end
 
@@ -269,7 +391,7 @@ class Thread
   end
 
   def key?(key)
-    locals.key?(key.to_sym)
+    locals.key?(local_key(key))
   end
 end
 
@@ -290,7 +412,16 @@ class Thread::Mutex
 
   def lock
     raise ThreadError, "deadlock; recursive locking" if owned?
-    Thread.pass until try_lock
+    until try_lock
+      @waiters ||= []
+      waiter = Thread.current
+      @waiters << waiter
+      begin
+        waiter.park(nil)
+      ensure
+        @waiters.delete(waiter)
+      end
+    end
     self
   end
 
@@ -298,6 +429,10 @@ class Thread::Mutex
     raise ThreadError, "Attempt to unlock a mutex which is not locked" unless locked?
     raise ThreadError, "Attempt to unlock a mutex which is locked by another thread/fiber" unless owned?
     @owner = nil
+    if @waiters && !@waiters.empty?
+      first = @waiters.shift
+      first.wakeup if first.alive?
+    end
     self
   end
 
@@ -322,6 +457,17 @@ end
 Mutex = Thread::Mutex
 
 module Kernel
+  # Keep the yielding loop on the Ruby stack, so Thread.pass can suspend it.
+  def loop
+    return enum_for(:loop) unless block_given?
+    while true
+      yield
+    end
+  rescue StopIteration => error
+    error.result
+  end
+  module_function :loop
+
   def sleep(duration = nil)
     Thread.current.park(duration)
   end
@@ -339,5 +485,176 @@ class Thread::Backtrace
     end
   end
 end
+class Thread::ConditionVariable
+  def initialize
+    @waiting = []
+  end
+
+  def wait(mutex, timeout = nil)
+    thread = Thread.current
+    @waiting << thread
+    begin
+      mutex.sleep(timeout)
+    ensure
+      @waiting.delete(thread)
+    end
+    self
+  end
+
+  def signal
+    next_thread = @waiting.shift
+    next_thread.wakeup if next_thread && next_thread.alive?
+    self
+  end
+
+  def broadcast
+    signal until @waiting.empty?
+    self
+  end
+
+  def marshal_dump
+    raise TypeError, "can't dump Thread::ConditionVariable"
+  end
+end
+ConditionVariable = Thread::ConditionVariable
+
+class StopIteration
+  attr_reader :result
+end
+
+class ClosedQueueError < StopIteration
+end
+
+class Thread::Queue
+  def initialize(*args)
+    raise ArgumentError, "wrong number of arguments" if args.length > 1
+    source = args.empty? ? [] : args.first
+    raise TypeError, "expected an enumerable" unless source.respond_to?(:to_a)
+    data = source.to_a
+    raise TypeError, "to_a did not return Array" unless data.is_a?(Array)
+    @items = data.dup
+    @readers = []
+    @writers = []
+    @closed = false
+  end
+
+  def empty?
+    @items.empty?
+  end
+
+  def length
+    @items.length
+  end
+  alias size length
+
+  def num_waiting
+    @readers.size + @writers.size
+  end
+
+  def closed?
+    @closed
+  end
+
+  def close
+    @closed = true
+    wake(@readers, @readers.size)
+    wake(@writers, @writers.size)
+    self
+  end
+
+  def clear
+    @items.clear
+    wake(@writers, @writers.size)
+    self
+  end
+
+  def push(value)
+    raise ClosedQueueError, "queue closed" if @closed
+    @items << value
+    wake(@readers, 1)
+    self
+  end
+  alias << push
+  alias enq push
+
+  def pop(non_block = false, timeout: nil)
+    deadline = timeout_at(timeout, non_block)
+    while @items.empty?
+      raise ThreadError, "queue empty" if non_block
+      return nil if @closed || !wait_on(@readers, deadline)
+    end
+    entry = @items.shift
+    wake(@writers, 1)
+    entry
+  end
+  alias shift pop
+  alias deq pop
+
+  def freeze
+    raise TypeError, "cannot freeze #{self}"
+  end
+
+  private
+
+  def timeout_at(value, non_block)
+    return nil if value.nil?
+    raise ArgumentError, "can't set a timeout if non_block is enabled" if non_block
+    raise TypeError, "can't convert #{value.class} into Float" unless value.is_a?(Numeric)
+    Thread.__clock + value
+  end
+
+  def wait_on(list, deadline)
+    remaining = deadline && deadline - Thread.__clock
+    return false if remaining && remaining <= 0
+    thread = Thread.current
+    list << thread
+    begin
+      thread.park(remaining)
+    ensure
+      list.delete(thread)
+    end
+    true
+  end
+
+  def wake(list, count)
+    while count > 0 && !list.empty?
+      thread = list.shift
+      if thread.alive?
+        thread.wakeup
+        count -= 1
+      end
+    end
+  end
+end
+Queue = Thread::Queue
+
+class Thread::SizedQueue < Thread::Queue
+  attr_reader :max
+
+  def initialize(max)
+    super()
+    self.max = max
+  end
+
+  def max=(value)
+    limit = value.to_int
+    raise ArgumentError, "queue size must be positive" unless limit > 0
+    @max = limit
+    wake(@writers, limit - @items.size)
+    value
+  end
+
+  def push(value, non_block = false, timeout: nil)
+    deadline = timeout_at(timeout, non_block)
+    while !@closed && @items.size >= @max
+      raise ThreadError, "queue full" if non_block
+      return nil unless wait_on(@writers, deadline)
+    end
+    super(value)
+  end
+  alias << push
+  alias enq push
+end
+SizedQueue = Thread::SizedQueue
     "##
 }

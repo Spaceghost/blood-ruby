@@ -307,7 +307,19 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     let _ = index_write(mut vm, recv, key, value)
                 }
             },
-            .Jump => pc = y,
+            .Jump => {
+                if vm.threads && y < pc {
+                    vm.loop_budget -= 1
+                    if vm.loop_budget == 0 {
+                        vm.loop_budget = 1024
+                        if thread_checkpoint(mut vm) {
+                            vm.frames[fi].pc = y
+                            return .Paused
+                        }
+                    }
+                }
+                pc = y
+            },
             .Transfer => {
                 vm.signal = Signal { kind: .Jump, target: y, dest: z, value: vm.regs[x] }
             },
@@ -399,6 +411,11 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     let callee = proc_frame(vm, id, given, x)
                     vm.frames[fi].pc = pc
                     if push_frame(mut vm, callee, x + 1, z) { return .Enter }
+                } else if fast_block && z > 0 && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 &&
+                   (vm.code.names[y] is "send" | "__send__" | "public_send") && !find_method(vm, recv, y).is_some() &&
+                   sent_frame(vm, recv, ins, x) is .Some(callee) {
+                    vm.frames[fi].pc = pc
+                    if push_frame(mut vm, callee, x + 2, z - 1) { return .Enter }
                 } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && find_method(vm, recv, y) is .Some(m) &&
                    m.kind == .Ruby && (!explicit || visible(vm, m, f.receiver)) {
                     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
