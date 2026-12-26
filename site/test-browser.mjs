@@ -30,7 +30,7 @@ try {
     return value
   }
   await result()
-  const cases = {facets:'◆ RUBY',gzip:'CRC32 4b4c9b1b\nVerified 1800 entries',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
+  const cases = {facets:'◆ RUBY',packet:'16 bytes\n52554259002a8f6a3ff4000000000000\nUlVCWQAqj2o/9AAAAAAAAA==\nLot 2026 · RUBY × 42\n52.5 carats',gzip:'CRC32 4b4c9b1b\nVerified 1800 entries',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
   for (const [id, part] of Object.entries(cases)) {
     await page.click('[data-example="'+id+'"]')
     assert((await result()).includes(part))
@@ -121,6 +121,16 @@ try {
     await page.click('[data-suite="'+suite+'"]')
     await expectSpecs(specs.groups[suite])
   }
+  await page.fill('#spec-search','pack')
+  const packed = Object.entries(specs.files).filter(([path])=>path.startsWith('core/') && path.includes('pack'))
+  assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),String(packed.length))
+  assert.equal(await page.textContent('#spec-matches'),formatted(packed.reduce((sum,[,r])=>sum+r.shared,0)))
+  await page.selectOption('#spec-change','gain')
+  await page.click('[data-outcome=clean]')
+  const packLink = new URL(await page.getAttribute('#spec-view','href'))
+  assert.equal(packLink.search,'?suite=core&find=pack&change=gain&outcome=clean')
+  const packMatches = await page.textContent('#spec-matches')
+  await page.selectOption('#spec-change','all')
   await page.fill('#spec-search','core/string/')
   await expectSpecs(specs.groups['core/string'])
   await page.fill('#spec-search','core/array/comparison_spec.rb')
@@ -160,7 +170,10 @@ try {
   for (const [host, run] of Object.entries(components)) {
     await page.click('[data-host="'+host+'"]')
     const methods = ['issue_card',...Object.keys(run.summary).filter(n=>n!=='issue_card' && run.summary[n].enabled)]
-    const indirect = ['classify','tableize','truncate_bytes_unicode']
+    const indirect = ['classify','tableize']
+    for (const method of ['truncate_words','truncate_bytes']) {
+      if (run.enabled.includes(method)) indirect.push(...Object.keys(run.summary).filter(key=>key.startsWith(method+'_')))
+    }
     if (run.enabled.includes('tidy_bytes')) indirect.push('tidy_bytes_unicode','tidy_bytes_repair','tidy_bytes_force')
     if (run.enabled.includes('blank?')) indirect.push('present?','presence')
     if (run.enabled.includes('unwrapped_html_escape')) indirect.push('html_escape')
@@ -219,6 +232,13 @@ try {
     assert.equal(content,width,'overflow at '+width)
   }
   if (!process.env.POSTER) assert.deepEqual(failures,[])
+  await page.goto(packLink.href)
+  await page.waitForSelector('.spec-report:not([hidden])')
+  assert.equal(await page.textContent('#spec-matches'),packMatches)
+  assert.equal(await page.inputValue('#spec-search'),'pack')
+  assert.equal(await page.inputValue('#spec-change'),'gain')
+  assert.equal(await page.getAttribute('[data-outcome=clean]','aria-pressed'),'true')
+  assert.equal(await page.getAttribute('[data-suite=core]','aria-pressed'),'true')
   await page.goto(specLink.href)
   await page.waitForSelector('#spec-map')
   assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),'1')

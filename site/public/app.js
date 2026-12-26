@@ -2,6 +2,19 @@ const $ = id => document.getElementById(id)
 const code = $('code')
 const examples = {
   facets: code.value,
+  packet: `# Four ASCII bytes, one network-order count,
+# a compact integer and a double.
+layout = "a4nwG"
+record = ["RUBY", 42, 2026, 1.25]
+packet = record.pack(layout)
+
+puts "#{packet.bytesize} bytes"
+puts packet.unpack1("H*")
+puts [packet].pack("m0")
+
+name, count, lot, weight = packet.unpack(layout)
+puts "Lot #{lot} · #{name} × #{count}"
+puts "#{count * weight} carats"`,
   gzip: `require "zlib"
 
 stones = [:ruby, :garnet, :spinel].product([7, 19, 42])

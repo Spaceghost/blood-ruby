@@ -1,6 +1,6 @@
 # Running Redmine with blood-ruby
 
-Measured on 2026-12-26 UTC with blood-ruby [`6ee058e`](https://github.com/Spaceghost/blood-ruby/commit/6ee058eb1f2aeb1a8afdc7c9956dd835cc6c0fba) on Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, logical CPU 3.
+Measured on 2026-12-26 UTC with blood-ruby [`1961da0`](https://github.com/Spaceghost/blood-ruby/commit/1961da07ace6781124336b4b15a5ebb1a4b9e64a) on Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, logical CPU 3.
 [Raw measurements](redmine.json) · [Reproduce the experiment](../tools/rails/README.md) · [Four-way comparison](README.md)
 
 The app is [Redmine 6.1.7.stable](https://www.redmine.org/projects/redmine/wiki/Download)
@@ -27,7 +27,7 @@ The [comparison script](../tools/rails/inflections.rb) calls 13 Rails inflector 
 Both VMs ran unmodified Rails first. Blood Ruby repeated the checks with the two installed
 gems enabled. The inflector timing below combines four naming calls per iteration.
 
-A [separate install test](../tools/rails/vm-adapter.rb) matched all **95 observations**
+A [separate install test](../tools/rails/vm-adapter.rb) matched all **110 observations**
 on stock CRuby. It checks exact output bytes and result classes before enabling all
 23 methods, with the adapter enabled, and again after disabling it.
 The test also checks Unicode truncation, indentation, custom inflections, CGI form encoding and an ERB template.
@@ -52,12 +52,12 @@ timings. CRuby runs with RubyGems disabled and no JIT. These are individual libr
 
 | Workload | CRuby fresh ms | blood-ruby fresh ms | CRuby warm µs | blood-ruby warm µs |
 |---|---:|---:|---:|---:|
-| permissions | 11.650 | 4.053 | 3.848 | 10.983 |
-| diff | 11.207 | 3.817 | 15.579 | 57.367 |
-| text | 11.130 | 3.619 | 11.274 | 16.799 |
-| grouping | 10.890 | 3.368 | 4.234 | 6.249 |
-| concern | 11.258 | 3.474 | 0.846 | 2.193 |
-| inflector | 23.550 | 19.151 | 51.584 | 392.747 |
+| permissions | 11.540 | 4.039 | 3.822 | 10.742 |
+| diff | 11.385 | 3.704 | 15.563 | 54.056 |
+| text | 11.176 | 3.575 | 11.008 | 14.411 |
+| grouping | 10.982 | 3.370 | 4.350 | 5.819 |
+| concern | 10.843 | 3.265 | 0.753 | 2.118 |
+| inflector | 23.219 | 18.445 | 50.835 | 277.782 |
 
 Fresh times include startup, source parsing, loading, one result, output and exit.
 We discard the first pair and report the median of nine subsequent pairs in alternating order.
@@ -73,15 +73,15 @@ Blood Ruby VM.
 
 | Workload | Stock fresh ms | Adapter fresh ms | Stock warm µs | Adapter warm µs | Warm speedup |
 |---|---:|---:|---:|---:|---:|
-| text | 3.619 | 21.562 | 16.799 | 2.787 | 6.03× |
-| inflector | 19.151 | 22.268 | 392.747 | 142.048 | 2.76× |
+| text | 3.575 | 20.958 | 14.411 | 2.562 | 5.62× |
+| inflector | 18.445 | 21.484 | 277.782 | 133.663 | 2.08× |
 
 ## CRuby with an opt-in Blood component
 
 The [two preview gems](../docs/components.md) replace selected ActiveSupport operations
 inside CRuby. Both configurations ran **1,051 tests and 4,167 assertions**
 with zero failures, zero errors and 3 identical skips. The adapter
-also passed 361,807 comparisons against the original methods.
+also passed 396,337 comparisons against the original methods.
 
 A separate boot and one request per route recorded real ActiveSupport inputs. We replayed
 them in order, including duplicates, and verified matching input and output hashes.
@@ -92,18 +92,18 @@ The table shows medians of seven samples with at least 20,000 operations per sam
 
 | Method | Calls in trace | Stock ns/call | Adapter ns/call | Speedup | Objects/call |
 |---|---:|---:|---:|---:|---:|
-| `underscore` | 855 | 3425 | 1046 | 3.27× | 7.64 → 2.00 |
-| `camelize` | 139 | 2261 | 1074 | 2.11× | 6.60 → 2.00 |
-| `humanize` | 72 | 5262 | 1056 | 4.98× | 13.83 → 2.00 |
-| `pluralize` | 353 | 14351 | 2403 | 5.97× | 7.20 → 3.00 |
-| `singularize` | 326 | 17191 | 2435 | 7.06× | 7.12 → 3.00 |
-| `blank?` | 6822 | 204 | 102 | 2.01× | 0.00 → 0.00 |
-| `present?` | 2078 | 242 | 141 | 1.71× | 0.00 → 0.00 |
-| `presence` | 85 | 294 | 187 | 1.58× | 0.00 → 0.00 |
-| `tidy_bytes` | 2444 | 102 | 77 | 1.32× | 0.00 → 0.00 |
-| `xml_name_escape` | 1966 | 461 | 135 | 3.40× | 0.35 → 0.35 |
-| `html_escape` | 4 | 790 | 593 | 1.33× | 1.00 → 1.00 |
-| `unwrapped_html_escape` | 2776 | 248 | 149 | 1.66× | 0.02 → 0.02 |
+| `underscore` | 855 | 3370 | 1017 | 3.32× | 7.64 → 2.00 |
+| `camelize` | 139 | 2267 | 1015 | 2.23× | 6.60 → 2.00 |
+| `humanize` | 72 | 4869 | 1082 | 4.50× | 13.83 → 2.00 |
+| `pluralize` | 353 | 14435 | 2313 | 6.24× | 7.20 → 3.00 |
+| `singularize` | 326 | 17069 | 2400 | 7.11× | 7.12 → 3.00 |
+| `blank?` | 6822 | 193 | 104 | 1.85× | 0.00 → 0.00 |
+| `present?` | 2078 | 233 | 143 | 1.63× | 0.00 → 0.00 |
+| `presence` | 85 | 291 | 184 | 1.58× | 0.00 → 0.00 |
+| `tidy_bytes` | 2444 | 100 | 80 | 1.26× | 0.00 → 0.00 |
+| `xml_name_escape` | 1966 | 436 | 134 | 3.25× | 0.35 → 0.35 |
+| `html_escape` | 4 | 773 | 596 | 1.30× | 1.00 → 1.00 |
+| `unwrapped_html_escape` | 2776 | 246 | 145 | 1.70× | 0.02 → 0.02 |
 
 ## End-to-end requests on CRuby
 
@@ -114,14 +114,14 @@ The check allows dynamic form tokens, cookies and timestamps to differ.
 
 | Median elapsed ms | Stock | With adapter |
 |---|---:|---:|
-| Boot | 2549.23 | 2538.27 |
-| `/` | 16.09 | 15.87 |
-| `/login` | 11.84 | 11.57 |
-| `/projects` | 41.20 | 41.16 |
-| `/issues` | 58.95 | 57.76 |
-| `/issues/1` | 77.63 | 74.66 |
-| `/projects/ecookbook` | 33.12 | 32.62 |
-| **Six-page round** | **241.30** | **242.46** |
+| Boot | 2541.02 | 2540.45 |
+| `/` | 16.28 | 16.05 |
+| `/login` | 11.74 | 11.72 |
+| `/projects` | 40.62 | 41.86 |
+| `/issues` | 58.08 | 58.60 |
+| `/issues/1` | 76.28 | 76.81 |
+| `/projects/ecookbook` | 33.06 | 33.28 |
+| **Six-page round** | **242.33** | **245.67** |
 
 Each path has 28 timed observations per configuration. The final row takes the median of
 the 28 round totals. There was no overall page speedup in this run. A faster individual method may account for very little

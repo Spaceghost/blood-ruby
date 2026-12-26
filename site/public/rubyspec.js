@@ -47,7 +47,7 @@ function explore(data,baseline) {
   }
   if (compare) {
     $('spec-base').href = 'https://github.com/Spaceghost/blood-ruby/blob/v'+encodeURIComponent(versions['blood-ruby'].runtime)+'/results/rubyspec-v'+encodeURIComponent(baseline.version)+'.md'
-    $('spec-base').textContent = 'v'+baseline.version+' rerun ↗'
+    $('spec-base').textContent = 'v'+baseline.version+' baseline ↗'
     document.querySelector('.spec-compare').hidden = false
   }
   let suite = '', outcome = 'all', visible = [], current = 0, cols = 1, rows = 1
@@ -126,6 +126,14 @@ function explore(data,baseline) {
 
   function filter() {
     const term = search.value.trim().toLowerCase()
+    const link = new URL(location.pathname,location.origin)
+    link.hash = 'rubyspec'
+    if (suite) link.searchParams.set('suite',suite)
+    if (term) link.searchParams.set('find',term)
+    if (compare && change.value!=='all') link.searchParams.set('change',change.value)
+    if (outcome!=='all') link.searchParams.set('outcome',outcome)
+    $('spec-view').href = link
+    $('spec-view').hidden = !link.search
     const candidates = files.filter(f=>(!suite || f.path.startsWith(suite+'/')) && f.path.toLowerCase().includes(term))
     if (compare) for (const option of change.options) {
       option.dataset.title ||= option.textContent
@@ -206,8 +214,16 @@ function explore(data,baseline) {
     event.preventDefault()
     choose(current+move[event.key])
   })
-  const requested = new URLSearchParams(location.search).get('spec')
-  if (requested && Object.hasOwn(data.files,requested)) search.value = requested
+  const query = new URLSearchParams(location.search)
+  const requested = query.get('spec')
+  if (requested && Object.hasOwn(data.files,requested)) {
+    search.value = requested
+  } else {
+    for (const btn of buttons) if (btn.dataset.suite===query.get('suite')) suite = btn.dataset.suite
+    for (const btn of filters) if (btn.dataset.outcome===query.get('outcome')) outcome = btn.dataset.outcome
+    if (compare && Object.hasOwn(changes,query.get('change'))) change.value = query.get('change')
+    search.value = (query.get('find')||'').slice(0,search.maxLength)
+  }
   report.hidden = false
   filter()
   new ResizeObserver(draw).observe(canvas.parentElement)

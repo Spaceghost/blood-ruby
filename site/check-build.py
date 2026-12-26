@@ -86,8 +86,11 @@ check(digest((files / movie).read_bytes()) == movie_hash, movie)
 size = (files / movie).stat().st_size
 check(size < 25 * 1024 * 1024, "movie size")
 check(f"'/files/{movie}':{size}" in (root / "site/worker.js").read_text(), "Worker movie size")
-for name in ["components.js", "rubyspec.js", "film/announcement.vtt", "film/poster.jpg", "live.html", "reel.js", "sections.js", "film.js"]:
-    check((dist / name).read_bytes() == (root / "site/public" / name).read_bytes(), name)
+public = root / "site/public"
+for asset in public.rglob("*"):
+    if asset.is_file():
+        name = asset.relative_to(public)
+        check((dist / name).read_bytes() == asset.read_bytes(), str(name))
 listed = set()
 for line in (files / "SHA256SUMS").read_text().splitlines():
     expected, name = line.split()
@@ -95,11 +98,15 @@ for line in (files / "SHA256SUMS").read_text().splitlines():
     listed.add(name)
 check(listed == {path.name for path in files.iterdir() if path.name != "SHA256SUMS"}, "SHA256SUMS")
 with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
-    for path in ("tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py",
+    expected_sources = [p.relative_to(root).as_posix()
+                        for pattern in ("src/*.blood", "tests/*.blood", "lib/**/*.rb", "ext/blood_ruby_inflector/*.rb",
+                                        "ext/blood_ruby_inflector/*.c", "ext/blood_ruby_inflector/*.blood.in",
+                                        "tools/test-*.rb", "results/*.md", "results/*.json")
+                        for p in root.glob(pattern)]
+    for path in (*expected_sources, "package.blood", "package.lock", "tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py",
                  "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/decimal.rb", "tools/rails/locales.rb", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
-                 "results/append.json", "tools/benchmark-append.rb", "tools/compare-append.py",
-                 "results/redmine.json", "results/rubyspec.json", "results/rubyspec.md", "results/components.json", "docs/components.md", "lib/blood-ruby-activesupport.rb",
-                 "lib/blood_ruby/inflector_ffi.rb", "tools/compare-components.py", "motion/blood-motion.gemspec",
+                 "tools/benchmark-append.rb", "tools/compare-append.py", "docs/components.md",
+                 "tools/compare-components.py", "motion/blood-motion.gemspec",
                  "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", "film/announce.rb",
                  "film/contact.flac", "film/plates.sh", "site/public/optics.js", "tools/live.py", *rails["gems"].keys()):
         if path.endswith(".gem"):

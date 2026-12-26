@@ -105,13 +105,21 @@ p m.byteoffset(:name)  # [4, 8]
 ```
 
 Ordinary expressions use Blood's linear matcher. A bounded PCRE matcher
-handles lookaround, backreferences and atomic groups. Ruby's regexp syntax
-is still incomplete. For exhaustive conversion checks against CRuby, run
-`ruby tools/test-japanese.rb` and `ruby tools/test-unicode.rb` after building.
-The latter covers GB18030, UTF-16LE/BE and UTF-32LE/BE. Pass
-`bin/blood-ruby UTF-16 UTF-32` to exercise byte-order marks.
-`ruby tools/test-case-mapping.rb` checks five case operations on every
-Unicode scalar value.
+handles lookaround, backreferences and atomic groups. The VM retains frozen
+literals across garbage collections, evaluates interpolated `/o` patterns
+once and keeps encoding flags through Marshal round trips. Ruby's regexp
+syntax is still incomplete.
+
+`Encoding.list` exposes 19 encodings, including UTF-7 as a dummy encoding.
+For exhaustive conversion checks against CRuby, run these after building.
+
+- `ruby tools/test-japanese.rb` checks byte mappings in both directions.
+- `ruby tools/test-iso2022.rb` compares ISO-2022-JP and CP50221. It covers
+  all 8,836 JIS pairs in two shift modes, state transitions and bad input.
+- `ruby tools/test-unicode.rb` covers every Unicode scalar value for CESU-8,
+  GB18030, UTF-16LE/BE and UTF-32LE/BE. Pass `bin/blood-ruby UTF-16 UTF-32`
+  to exercise byte-order marks.
+- `ruby tools/test-case-mapping.rb` checks five case operations on each scalar.
 
 The **Gzip** playground packs a table of Ruby symbols and integers using
 Marshal 4.8, compresses it with Blood's DEFLATE implementation and verifies
@@ -120,6 +128,10 @@ limits a single inflated result to 64 MiB and supports the default strategy.
 Preset dictionaries and intermediate compression flushes remain unsupported.
 Use `ruby tools/test-zlib.rb` for 96 cross-runtime streams in both directions
 and `ruby tools/test-marshal.rb` for byte-level wire checks.
+
+Try the [Packet example](https://spacegho.st/blood-ruby?example=packet#play)
+to encode and decode a 16-byte record. See the [55 packing spec files](https://spacegho.st/blood-ruby?suite=core&find=pack#rubyspec)
+or run them locally with `tools/rubyspec/run --strict core/array/pack core/string/unpack core/string/unpack_spec.rb core/string/unpack1_spec.rb`.
 
 Use `ruby tools/test-pack.rb` to compare binary formats, encodings and
 cursor positions against your local Ruby. `Array#pack` and `String#unpack`
@@ -160,8 +172,8 @@ through your Gemfile or enable individual methods in an initializer.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.6.0", require: false
-  gem "blood-ruby-activesupport", "0.6.0"
+  gem "blood-ruby-inflector", "0.7.0", require: false
+  gem "blood-ruby-activesupport", "0.7.0"
 end
 ```
 
@@ -173,20 +185,26 @@ include compiled code. TruffleRuby builds from source. The interpreter
 also provides `require "blood_ruby/inflector"` directly.
 
 On ActiveSupport 8.1.4.1, a five-call workload built from Redmine issue data
-ran **13.07×** faster on CRuby 4.1.0, **2.43×** on JRuby 10.1.3.1 and
-**2.73×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
-Multiline `indent` ran 8.63×, 5.83× and 7.62× faster respectively. On CRuby,
-`tidy_bytes` ran 1.21× faster on original issue subjects and 11.49× faster
-when repairing synthetic Windows-1252 quotes around each subject. TruffleRuby
-leaves `camelize` with Rails by default. Measure your own mix before enabling it.
+ran **12.81×** faster on CRuby 4.1.0, **2.48×** on JRuby 10.1.3.1 and
+**2.98×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
+Cutting a long record to 50 words with a custom ellipsis ran 13.30×, 7.25×
+and 9.44× faster respectively. The short literal separator test on JRuby
+varied widely across pairs and measured 0.88× overall. TruffleRuby measured
+0.97× for `humanize`. Measure your own mix before enabling individual methods.
 
-On the Redmine call trace, `pluralize` and `singularize` ran 5.97× and
-7.06× faster on CRuby 3.4.13. The ratio for `tidy_bytes` was 1.32×.
-The [two full-page experiments](results/redmine-pages-v0.7.0.json) show
-why method timings alone can't predict application speed. Over 28 rounds
-each, the median for all six pages fell from 310.91 ms to 287.93 ms in
-the first run and rose from 241.30 ms to 242.46 ms in the second.
-The adapter had no consistent effect on overall page time.
+```ruby
+"app/models/issue.rb".truncate_words(2, separator: "/", omission: "…")
+# => "app/models…"
+"更新 👩🏽‍💻 · review".truncate_bytes(18, omission: nil)
+# => "更新 "
+```
+
+On the Redmine call trace, `pluralize` and `singularize` ran 6.24× and
+7.11× faster on CRuby 3.4.13. The ratio for `tidy_bytes` was 1.26×.
+The [six-page measurement](results/redmine.md) was **1.4% slower** with
+the adapter. Across 28 rounds, the median rose from 242.33 to 245.67 ms.
+The [previous two experiments](results/redmine-pages-v0.7.0.json) also
+showed no consistent improvement in overall page time.
 
 [Compare the three hosts](results/components.md) · [Install just one method](docs/components.md#enable-one-method)
 
@@ -201,8 +219,8 @@ tests three questions.
   Redmine's permission mapper and diff/patch code, plus ActiveSupport
   text filters, grouping, concerns and the standalone Rails inflector.
   It checks 13 inflections on 256 model names with and without the adapter.
-  The adapter made Blood Ruby’s warm four-call inflector workload 2.76×
-  faster and text filtering 6.03× faster. Blood Ruby matched CRuby on
+  The adapter made Blood Ruby’s warm four-call inflector workload 2.08×
+  faster and text filtering 5.62× faster. Blood Ruby matched CRuby on
   71,223 scalar values across all 50 locale files, and on decimal operations
   using BigDecimal 4.1.4 in both the locked bundle and a clean gem home.
   The interpreter compiles all 780 files accepted by CRuby in the three
@@ -266,30 +284,34 @@ tools/rubyspec/run --offline --report
 ```
 
 The [file explorer](https://spacegho.st/blood-ruby#rubyspec) can filter for
-newly complete files or changes in the number of matching passes since 0.6.0.
+[newly complete files](https://spacegho.st/blood-ruby?change=finished#rubyspec)
+or [more matching passes](https://spacegho.st/blood-ruby?change=gain#rubyspec)
+since 0.7.0. Share a filtered selection or link directly to a file.
 For an example-by-example regression check, save both runs with `--out`
 and use [`tools/rubyspec/compare --strict`](tools/rubyspec/README.md#compare-local-builds).
 
-In the 0.7.0 run, **16,887 examples** passed on both engines with equal
-expectation counts. Blood Ruby recorded 17,049 passes, 2,166 failures,
-9,332 errors and 170 skips. It finished 3,009 of 3,798 files. The other
-789 stopped outside an example. No process crashed or timed out.
+In the 0.8.0 run, **18,424 examples** passed on both engines with equal
+expectation counts. Blood Ruby recorded 18,605 passes, 2,186 failures,
+7,961 errors and 170 skips. It finished 3,020 of 3,798 files. The other
+778 stopped outside an example. No process crashed or timed out.
 
-For a like-for-like comparison, we [reran the 0.6.0 binary](results/rubyspec-v0.6.0.md)
-with the same MSpec configuration, including signed 64-bit fixnum bounds.
-That baseline had 15,204 matching passes. The strict comparison found
-**1,694 new Blood Ruby passes** and **77 more complete files**, with no
-lost passes or newly incomplete files.
+The [0.7.0 baseline](results/rubyspec-v0.7.0.md) used the same harness
+and had 16,887 matching passes. The new build finished 11 more files
+and gained 1,556 passing examples. The strict comparison reports +1,564
+and −8 because it counts changed expectations on both sides. All eight
+flagged examples still passed and made more assertions as the number of
+encodings rose from 15 to 19. No passing example stopped passing and no
+complete file became incomplete.
 
-Blood Ruby passed all 270 Symbol, 54 Class and 9 WeakRef examples. Marshal
-passed 439 of 501, and zlib passed 80 of 148. The coverage gaps include
+All 3,192 pack and unpack examples and 385 `Encoding.compatible?` examples
+matched CRuby. Regexp went from 66 to 193 matches out of 258. Marshal
+passed 443 of 501, and zlib passed 80 of 148. The coverage gaps include
 streaming DEFLATE and specialized Marshal records.
 
-The full report covers language, core, library and command-line specs.
-It separates expectations, example results, file errors and timeouts.
-The shared-pass count requires a matching description, occurrence and
-expectation count in a complete file on both engines. RubySpec complements
-the smaller CRuby bootstrap checks in the runtime comparison.
+The report covers language, core, library and command-line specs. A match
+requires the same example description, occurrence and expectation count
+in a complete file on both engines. RubySpec complements the smaller CRuby
+bootstrap checks in the runtime comparison.
 
 ## Bloodshot for Ruby
 
@@ -339,18 +361,19 @@ integer to the same string each iteration. Every run checks every byte
 after timing. The optimized builds ran in pairs on one CPU. These are
 medians of five processes per size, excluding startup and verification.
 
-| Output bytes | 0.6.0 | 0.7.0 |
+| Output bytes | 0.7.0 | 0.8.0 |
 | ---: | ---: | ---: |
-| 5,000 | 63.54 ms | 0.20 ms |
-| 10,000 | 250.81 ms | 0.39 ms |
-| 20,000 | 991.55 ms | 0.77 ms |
+| 5,000 | 0.2055 ms | 0.1954 ms |
+| 10,000 | 0.3852 ms | 0.3805 ms |
+| 20,000 | 0.7778 ms | 0.7635 ms |
 
-The VM now appends in place when it can preserve the encoding. A doubling
-in output size took roughly twice as long in this loop. Full application
-timings appear in the [Redmine report](results/redmine.md).
+Both versions append in place when they can preserve the encoding. Doubling
+the output took roughly twice as long. The [0.6.0 to 0.7.0 comparison](results/append-v0.7.0.json)
+shows the original change to this loop. See the [Redmine report](results/redmine.md)
+for complete Rails requests.
 
 ```sh
-python3 tools/compare-append.py /path/to/v0.6.0/blood-ruby bin/blood-ruby
+python3 tools/compare-append.py /path/to/v0.7.0/blood-ruby bin/blood-ruby
 ```
 
 [Raw timings and executable hashes](results/append.json)
