@@ -9,7 +9,7 @@
 enum operation {
     TIDY_BYTES, INDENT, REMOVE, TRUNCATE_TEXT, DASHERIZE, HTML_ESCAPE_ONCE,
     INFLECT_NUMBER, UNDERSCORE, CAMELIZE, SQUISH, STRIP_HEREDOC,
-    PARAMETERIZE, HUMANIZE, TITLEIZE, TRUNCATE_WORDS, TRUNCATE_BYTES, JSON_ESCAPE
+    PARAMETERIZE, HUMANIZE, TITLEIZE, TRUNCATE_WORDS, TRUNCATE_BYTES, JSON_ESCAPE, XML_ESCAPE
 };
 
 static int plain_string(VALUE word)
@@ -48,7 +48,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
         return Qnil;
     int expanding = op == TIDY_BYTES || op == INDENT || op == JSON_ESCAPE || op == HTML_ESCAPE_ONCE;
     if ((op == TRUNCATE_BYTES || op == TRUNCATE_WORDS || op == TRUNCATE_TEXT || op == REMOVE ||
-         op == DASHERIZE || (expanding && op != TIDY_BYTES) || op == SQUISH || op == STRIP_HEREDOC) &&
+         op == DASHERIZE || op == XML_ESCAPE || (expanding && op != TIDY_BYTES) || op == SQUISH || op == STRIP_HEREDOC) &&
         !valid_text(word, encoding))
         return Qnil;
     /* Rails duplicates these inputs with their instance variables. */
@@ -97,6 +97,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
       case TITLEIZE: count = bru_titleize(input, length, output, capacity, option); break;
       case TRUNCATE_WORDS: count = bru_truncate_words(input, length, output, capacity, option); break;
       case TRUNCATE_BYTES: count = bru_truncate_bytes(input, length, output, capacity, option); break;
+      case XML_ESCAPE: count = bru_xml_escape(input, length, output, capacity); break;
       case JSON_ESCAPE: count = bru_json_escape(input, length, output, capacity); break;
       case SQUISH: count = bru_squish(input, length, output, capacity); break;
       case STRIP_HEREDOC: count = bru_strip_heredoc(input, length, output, capacity); break;
@@ -127,6 +128,8 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
     RB_GC_GUARD(pattern);
     if (trapped || count < 0 || count > capacity)
         return Qnil;
+    if (op == XML_ESCAPE && count == 0)
+        return word;
     if (NIL_P(result))
         result = rb_str_new((const char *)scratch, (long)count);
     else
@@ -266,8 +269,34 @@ static VALUE append_omission(VALUE word, int64_t cut, VALUE omission)
         return Qnil;
     if (cut == RSTRING_LEN(word))
         return rb_str_dup(word);
-    VALUE prefix = rb_str_subseq(word, 0, (long)cut);
-    return rb_str_append(prefix, omission);
+    long tail = RSTRING_LEN(omission);
+    if (cut > LONG_MAX - tail)
+        return Qnil;
+    VALUE output = rb_utf8_str_new(NULL, (long)cut + tail);
+    if (RSTRING_LEN(word) < cut || RSTRING_LEN(omission) != tail)
+        return Qnil;
+    memcpy(RSTRING_PTR(output), RSTRING_PTR(word), (size_t)cut);
+    memcpy(RSTRING_PTR(output) + cut, RSTRING_PTR(omission), (size_t)tail);
+    return output;
+}
+
+static VALUE truncate_with(VALUE self, VALUE word, VALUE count, VALUE omission, VALUE separator)
+{
+    if (!FIXNUM_P(count) || !plain_utf8(word) || !plain_utf8(omission))
+        return Qnil;
+    long chars = rb_str_strlen(omission);
+    const uint8_t *bytes = (const uint8_t *)"";
+    size_t size = 0;
+    if (!NIL_P(separator)) {
+        if (!plain_utf8(separator))
+            return Qnil;
+        bytes = (const uint8_t *)RSTRING_PTR(separator);
+        size = RSTRING_LEN(separator);
+    }
+    int64_t cut = bru_character_prefix((const uint8_t *)RSTRING_PTR(word), RSTRING_LEN(word),
+                                       FIX2LONG(count), chars, bytes, size);
+    RB_GC_GUARD(separator);
+    return append_omission(word, cut, omission);
 }
 
 static VALUE truncate_words_with(VALUE self, VALUE word, VALUE count, VALUE omission, VALUE separator)
@@ -411,35 +440,48 @@ static VALUE string_remove_bang(int argc, VALUE *argv, VALUE self)
     return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
 }
 
-static VALUE string_truncate(int argc, VALUE *argv, VALUE self)
+static VALUE truncate_options(int argc, VALUE *argv, VALUE self, int words)
 {
+    /* String#truncate returns dup before consulting the options. A byte
+     * length within the character budget proves no cut is necessary. */
+    if (!words && (argc == 1 || argc == 2) && FIXNUM_P(argv[0]) &&
+        plain_string(self) && FIX2LONG(argv[0]) >= RSTRING_LEN(self) &&
+        rb_enc_get_index(self) == rb_utf8_encindex() && !rb_ivar_count(self))
+        return rb_str_dup(self);
     if (argc == 1 && !rb_keyword_given_p()) {
-        VALUE answer = truncate_text(Qnil, self, argv[0]);
+        VALUE answer = words ? truncate_words(Qnil, self, argv[0]) : truncate_text(Qnil, self, argv[0]);
+        if (!NIL_P(answer))
+            return answer;
+    }
+    else if (argc == 2 && RB_TYPE_P(argv[1], T_HASH) && RBASIC_CLASS(argv[1]) == rb_cHash &&
+             rb_method_basic_definition_p(rb_cHash, rb_intern("[]"))) {
+        VALUE sep = rb_hash_lookup2(argv[1], ID2SYM(rb_intern("separator")), Qundef);
+        VALUE suffix = rb_hash_lookup2(argv[1], ID2SYM(rb_intern("omission")), Qundef);
+        if (sep == Qundef || suffix == Qundef) {
+            if (!NIL_P(rb_funcall(argv[1], rb_intern("default_proc"), 0)))
+                return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
+            if (sep == Qundef) sep = rb_hash_aref(argv[1], ID2SYM(rb_intern("separator")));
+            if (suffix == Qundef) suffix = rb_hash_aref(argv[1], ID2SYM(rb_intern("omission")));
+        }
+        if (!RTEST(suffix))
+            suffix = rb_utf8_str_new_cstr("...");
+        VALUE answer = words ?
+            truncate_words_with(Qnil, self, argv[0], suffix, RTEST(sep) ? sep : Qnil) :
+            truncate_with(Qnil, self, argv[0], suffix, RTEST(sep) ? sep : Qnil);
         if (!NIL_P(answer))
             return answer;
     }
     return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
 }
 
+static VALUE string_truncate(int argc, VALUE *argv, VALUE self)
+{
+    return truncate_options(argc, argv, self, 0);
+}
+
 static VALUE string_truncate_words(int argc, VALUE *argv, VALUE self)
 {
-    if (argc == 1 && !rb_keyword_given_p()) {
-        VALUE answer = truncate_words(Qnil, self, argv[0]);
-        if (!NIL_P(answer))
-            return answer;
-    }
-    else if (argc == 2 && RB_TYPE_P(argv[1], T_HASH) && RBASIC_CLASS(argv[1]) == rb_cHash &&
-             rb_method_basic_definition_p(rb_cHash, rb_intern("[]")) &&
-             NIL_P(rb_funcall(argv[1], rb_intern("default_proc"), 0))) {
-        VALUE sep = rb_hash_aref(argv[1], ID2SYM(rb_intern("separator")));
-        VALUE suffix = rb_hash_aref(argv[1], ID2SYM(rb_intern("omission")));
-        if (!RTEST(suffix))
-            suffix = rb_utf8_str_new_cstr("...");
-        VALUE answer = truncate_words_with(Qnil, self, argv[0], suffix, RTEST(sep) ? sep : Qnil);
-        if (!NIL_P(answer))
-            return answer;
-    }
-    return rb_call_super_kw(argc, argv, RB_PASS_CALLED_KEYWORDS);
+    return truncate_options(argc, argv, self, 1);
 }
 
 static VALUE string_truncate_bytes(int argc, VALUE *argv, VALUE self)
@@ -510,9 +552,15 @@ static VALUE unwrapped_html_escape(VALUE self, VALUE word)
     return rb_call_super(1, &word);
 }
 
+static VALUE escape_xml(VALUE self, VALUE word)
+{
+    VALUE answer = xml_name(self, word);
+    return NIL_P(answer) ? transform(word, XML_ESCAPE, 0, 0) : answer;
+}
+
 static VALUE xml_name_escape(VALUE self, VALUE name)
 {
-    VALUE answer = xml_name(Qnil, SYMBOL_P(name) ? rb_sym_to_s(name) : name);
+    VALUE answer = escape_xml(Qnil, SYMBOL_P(name) ? rb_sym_to_s(name) : name);
     return NIL_P(answer) ? rb_call_super(1, &name) : answer;
 }
 
@@ -533,6 +581,7 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "parameterize", parameterize, 3);
     rb_define_singleton_method(mod, "humanize", humanize, 3);
     rb_define_singleton_method(mod, "titleize", titleize, 2);
+    rb_define_singleton_method(mod, "truncate_with", truncate_with, 4);
     rb_define_singleton_method(mod, "truncate_words_with", truncate_words_with, 4);
     rb_define_singleton_method(mod, "truncate_bytes_with", truncate_bytes_with, 3);
     rb_define_singleton_method(mod, "truncate_words", truncate_words, 2);
@@ -542,6 +591,7 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "squish", squish, 1);
     rb_define_singleton_method(mod, "strip_heredoc", strip_heredoc, 1);
     rb_define_singleton_method(mod, "xml_name", xml_name, 1);
+    rb_define_singleton_method(mod, "xml_name_escape", escape_xml, 1);
 
     VALUE strings = rb_define_module_under(mod, "StringMethods");
     rb_define_method(strings, "indent", string_indent, -1);

@@ -354,6 +354,45 @@ priv fn dasherize_text(input: [u8], mut out: [u8]) -> i64 {
     input.len().to_i64()
 }
 
+// Convert Rails' character budget into a byte offset in a validated UTF-8
+// string. Limit the scan to the first limit + 1 characters. rindex accepts
+// a separator that starts exactly at the cut, even if it ends past it.
+priv fn character_prefix(input: [u8], limit: i64, omission: u64, separator: [u8]) -> i64 {
+    if limit < 0 || separator.len() > 32 { return -1 }
+    let n = limit.to_u64()
+    if input.len() <= n { return input.len().to_i64() }
+    if omission > n { return -1 }
+    let budget = n - omission
+    let chars: u64 = 0
+    let cut: u64 = 0
+    for i in 0..input.len() {
+        if (input[i] & 192) == 128 { continue }
+        if chars == budget { cut = i }
+        if chars == n {
+            if !separator.is_empty() {
+                let start = cut + 1
+                while start != 0 {
+                    start -= 1
+                    if input[start] == separator[0] && start + separator.len() <= input.len() &&
+                       input[start..start+separator.len()] == separator { return start.to_i64() }
+                }
+            }
+            return cut.to_i64()
+        }
+        chars += 1
+    }
+    input.len().to_i64()
+}
+
+test "Character truncation counts scalars and finds the final literal separator" {
+    assert character_prefix("élève: étudiante", 7, 2, ": ") == 7
+    assert character_prefix("a•b•c•d", 5, 1, "•") == 5
+    assert character_prefix("🎇雪", 2, 1, []) == 7
+    assert character_prefix("Àéßx", 3, 1, []) == 4
+    assert character_prefix("text", 2, 3, []) == -1
+    assert character_prefix("text", 0, 0, []) == 0
+}
+
 // The caller has validated UTF-8. String#truncate counts characters,
 // unlike truncate_bytes which has to preserve grapheme boundaries.
 priv fn truncate_text(input: [u8], mut out: [u8], limit: i64) -> i64 {
@@ -586,4 +625,56 @@ test "tidy_bytes preserves valid spans, repairs CP1252 bytes and respects force"
     let broken: Vec<u8> = [0xf0, 0x80, 0xff]
     assert tidy_text(broken, mut out, false) == 7
     assert std.bytes.to_str(out[..7])? == "ð€ÿ"
+}
+
+// Rails allows @ at the start of a name in addition to XML NameStartChar.
+// A blank name has its own frozen UTF-8 return value. Leave it with Rails.
+// All non-ASCII inputs here have been checked for compatible encodings.
+priv fn xml_name_char(c: u64, initial: bool) -> bool {
+    if c < 128 {
+        let b = c.to_u8()
+        return inf_lower(b) || inf_upper(b) || b == '_' || b == ':' || b == '@' ||
+               (!initial && (inf_digit(b) || b == '-' || b == '.'))
+    }
+    if !initial && (c == 0xb7 || (c >= 0x300 && c <= 0x36f) || (c >= 0x203f && c <= 0x2040)) { return true }
+    (c >= 0xc0 && c <= 0xd6) || (c >= 0xd8 && c <= 0xf6) ||
+    (c >= 0xf8 && c <= 0x2ff) || (c >= 0x370 && c <= 0x37d) ||
+    (c >= 0x37f && c <= 0x1fff) || (c >= 0x200c && c <= 0x200d) ||
+    (c >= 0x2070 && c <= 0x218f) || (c >= 0x2c00 && c <= 0x2fef) ||
+    (c >= 0x3001 && c <= 0xd7ff) || (c >= 0xf900 && c <= 0xfdcf) ||
+    (c >= 0xfdf0 && c <= 0xfffd) || (c >= 0x10000 && c <= 0xeffff)
+}
+
+// Zero signals the original object. Invalid input requests Ruby fallback.
+// An invalid scalar is replaced by a single underscore regardless of width.
+priv fn xml_name_text(input: [u8], mut out: [u8]) -> i64 {
+    if out.len() < input.len() || blank_text(input) == 1 { return -1 }
+    let decoded = (try std.text.from_utf8_slice(input))
+    let .Ok(text) = decoded else { return -1 }
+    let i: u64 = 0
+    let at: u64 = 0
+    let copied: u64 = 0
+    while i < input.len() {
+        let ch = std.text.decode_char(text, i)
+        if !xml_name_char(ch.c.to_u64(), i == 0) {
+            while copied < i { out[at] = input[copied]; copied += 1; at += 1 }
+            out[at] = '_'
+            at += 1
+            copied = i + ch.len
+        }
+        i += ch.len
+    }
+    if copied == 0 { return 0 }
+    while copied < input.len() { out[at] = input[copied]; copied += 1; at += 1 }
+    at.to_i64()
+}
+
+test "Rails XML names preserve safe input and use one underscore per invalid scalar" {
+    let out: Vec<u8> = []
+    out.resize_u8(64, 0)
+    assert xml_name_text("@á:雪.0", mut out) == 0
+    let n = xml_name_text("1 à×☂雪", mut out)
+    assert n > 0 && std.bytes.to_str(out[..n.to_u64()])? == "__à__雪"
+    assert xml_name_text(" \t　", mut out) == -1
+    assert xml_name_text("a∶", mut out[..1]) == -1
 }

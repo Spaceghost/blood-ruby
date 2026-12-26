@@ -140,6 +140,14 @@ end
 words.concat(words.select(&:ascii_only?).first(100).map(&:b))
 words.each_with_index { |word, index| word.freeze if index.odd? }
 cases = words.product(filters.keys + [:xml_name_escape])
+names = [0x40, 0xb7, 0xc0, 0xd7, 0xf7, 0x2ff, 0x300, 0x36f, 0x37e, 0x1fff, 0x200c, 0x203f, 0x2041,
+         0x2070, 0x218f, 0x2fef, 0x3000, 0x3001, 0xd7ff, 0xe000, 0xfdcf, 0xfffd, 0xfffe, 0x10000, 0xeffff,
+         0xf0000, 0x10ffff].flat_map do |point|
+  char = point.chr(Encoding::UTF_8)
+  [char, char + "name", "x" + char, (char + " <x>") * 96]
+end
+names.concat(["4 a!".b, "123-".encode("US-ASCII"), "9".freeze, "雪雪".freeze, ("α" * 256 + "×")])
+cases.concat(names.product([:xml_name_escape]))
 cases.concat([:name, :"data-value", :"x&y", :élève, :""].product([:xml_name_escape]))
 expected = cases.map { |word, name| evaluate(name, word) }
 adapter.install!(:blank?)
@@ -343,6 +351,10 @@ comparisons += compare_group(adapter, inputs, {
   truncate_exact: ->(s) { s.truncate(3) },
   truncate_separator: ->(s) { s.truncate(8, separator: " ") },
   truncate_omission: ->(s) { s.truncate(5, omission: "…") },
+  truncate_unicode: ->(s) { s.truncate(6, omission: "☃", separator: "·") },
+  truncate_regexp: ->(s) { s.truncate(8, omission: "--", separator: /[. ]+/) },
+  truncate_empty: ->(s) { s.truncate(3, omission: "", separator: "") },
+  truncate_negative: ->(s) { s.truncate(1, omission: "----", separator: " ") },
   truncate_invalid: ->(s) { s.truncate(nil) },
   empty_remove: ->(s) { s.remove("") },
   no_remove: ->(s) { s.remove },

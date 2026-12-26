@@ -36,10 +36,12 @@ module BloodRuby
                when "truffleruby"
                  # On short model names the FFI call costs more than Rails' camelize.
                  %i[pluralize singularize underscore humanize titleize
-                    squish squish! indent indent! strip_heredoc truncate_words truncate_bytes].freeze
+                    squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
+                    tidy_bytes xml_name_escape].freeze
                else
                  %i[pluralize singularize underscore camelize humanize titleize parameterize
-                    squish squish! indent indent! strip_heredoc truncate_words truncate_bytes].freeze
+                    squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
+                    tidy_bytes xml_name_escape].freeze
                end
     module FastMethods; end
     module FastStrings; end

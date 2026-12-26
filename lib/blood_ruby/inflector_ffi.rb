@@ -36,12 +36,14 @@ module BloodRuby
       attach_function :bru_inflect_number, transform + [:uint8, :uint8], :int64
       attach_function :bru_blank, input, :int64
       attach_function :bru_xml_name, input, :int64
+      attach_function :bru_xml_escape, transform, :int64
       attach_function :bru_underscore, transform, :int64
       attach_function :bru_camelize, transform + [:uint8], :int64
       attach_function :bru_parameterize, transform + [:uint8, :uint8], :int64
       attach_function :bru_humanize, transform + [:uint8, :uint8], :int64
       attach_function :bru_titleize, transform + [:uint8], :int64
       attach_function :bru_byte_prefix, input + [:int64, :uint64], :int64
+      attach_function :bru_character_prefix, input + [:int64, :uint64] + input, :int64
       attach_function :bru_word_prefix, input + [:int64] + input, :int64
       attach_function :bru_truncate_words, transform + [:int64], :int64
       attach_function :bru_truncate_bytes, transform + [:int64], :int64
@@ -142,6 +144,16 @@ module BloodRuby
         transform(word, :bru_truncate_bytes, count)
       end
 
+      def truncate_with(word, count, omission, separator)
+        return unless Integer === count && count.between?(0, 0x7fff_ffff)
+        text = utf8_snapshot(word)
+        suffix = utf8_snapshot(omission)
+        delim = separator.nil? ? "" : utf8_snapshot(separator)
+        return unless text && suffix && delim
+        size = Native.bru_character_prefix(text, text.bytesize, count, suffix.length, delim, delim.bytesize)
+        append_omission(text, size, suffix)
+      end
+
       def truncate_words_with(word, count, omission, separator)
         return unless Integer === count && count.between?(1, 100_000)
         text = utf8_snapshot(word)
@@ -177,6 +189,11 @@ module BloodRuby
         return unless source
         answer = Native.bru_xml_name(source, source.bytesize)
         word if Native.bru_last_trap_code.zero? && answer == 1
+      end
+
+      def xml_name_escape(word)
+        result = transform(word, :bru_xml_escape)
+        result && result.empty? ? word : result
       end
 
       def squish(word)
@@ -240,7 +257,7 @@ module BloodRuby
         case operation
         when :bru_indent, :bru_truncate_bytes, :bru_truncate, :bru_html_escape_once, :bru_remove
           return unless s.encoding == Encoding::UTF_8 && s.valid_encoding?
-        when :bru_squish, :bru_strip_heredoc, :bru_truncate_words, :bru_json_escape, :bru_dasherize
+        when :bru_xml_escape, :bru_squish, :bru_strip_heredoc, :bru_truncate_words, :bru_json_escape, :bru_dasherize
           return unless valid_text?(s)
         end
         n = s.bytesize
@@ -289,6 +306,7 @@ module BloodRuby
                when :bru_titleize then Native.bru_titleize(s, n, buffer, capacity, a)
                when :bru_truncate_words then Native.bru_truncate_words(s, n, buffer, capacity, a)
                when :bru_truncate_bytes then Native.bru_truncate_bytes(s, n, buffer, capacity, a)
+               when :bru_xml_escape then Native.bru_xml_escape(s, n, buffer, capacity)
                when :bru_json_escape then Native.bru_json_escape(s, n, buffer, capacity)
                when :bru_squish then Native.bru_squish(s, n, buffer, capacity)
                when :bru_strip_heredoc then Native.bru_strip_heredoc(s, n, buffer, capacity)

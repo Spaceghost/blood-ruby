@@ -60,8 +60,10 @@ module BloodRuby
       end
 
       def truncate(count, options = DEFAULT)
-        return super unless options.equal?(DEFAULT)
-        BloodRuby::Inflector.truncate(self, count) || super(count)
+        return BloodRuby::Inflector.truncate(self, count) || super(count) if options.equal?(DEFAULT)
+        return super unless Hash === options && options.instance_of?(Hash) && !options.default_proc &&
+          options.singleton_methods.empty? && BloodRuby::Inflector.respond_to?(:truncate_with)
+        BloodRuby::Inflector.truncate_with(self, count, options[:omission] || "...", options[:separator] || nil) || super
       end
 
       def truncate_bytes(count, omission: DEFAULT)
@@ -144,8 +146,19 @@ module BloodRuby
     end
 
     module XMLMethods
-      def xml_name_escape(name)
-        BloodRuby::Inflector.xml_name(Symbol === name ? name.to_s : name) || super
+      if RUBY_ENGINE == "blood-ruby"
+        def xml_name_escape(name)
+          BloodRuby::Inflector.xml_name_escape(Symbol === name ? name.to_s : name) || super
+        end
+      else
+        # Keep the original object for valid names without crossing FFI.
+        # Only send names needing substitutions to the Blood scanner.
+        def xml_name_escape(name)
+          word = name.to_s
+          return "" if word.blank?
+          return word if word.match?(::ERB::Util::SAFE_XML_TAG_NAME_REGEXP)
+          BloodRuby::Inflector.xml_name_escape(word) || super(word)
+        end
       end
     end
   end

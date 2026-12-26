@@ -15,14 +15,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 METHODS = ("pluralize", "singularize", "tableize", "classify", "dasherize",
            "underscore", "camelize", "humanize", "titleize", "parameterize",
-           "truncate", "remove", "remove!", "html_escape_once", "truncate_words",
+           "truncate", "truncate_separator", "truncate_unicode", "remove", "remove!", "html_escape_once", "truncate_words",
            "truncate_words_omission", "truncate_words_separator", "truncate_words_long",
            "truncate_bytes_no_omission", "truncate_bytes_marker",
-           "truncate_bytes", "squish", "squish!", "strip_heredoc", "blank?", "xml_name_escape",
+           "truncate_bytes", "squish", "squish!", "strip_heredoc", "blank?", "xml_name_escape", "xml_name_escape_unicode",
            "json_escape", "unwrapped_html_escape", "html_escape", "present?", "presence",
            "indent", "indent!", "truncate_bytes_unicode",
            "tidy_bytes", "tidy_bytes_unicode", "tidy_bytes_repair", "tidy_bytes_force", "issue_card")
 COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize", "camelize"),
+              "xml_name_escape_unicode": ("xml_name_escape",),
+              "truncate_separator": ("truncate",), "truncate_unicode": ("truncate",),
               "truncate_words_omission": ("truncate_words",), "truncate_words_separator": ("truncate_words",),
               "truncate_words_long": ("truncate_words",), "truncate_bytes_no_omission": ("truncate_bytes",),
               "truncate_bytes_marker": ("truncate_bytes",),

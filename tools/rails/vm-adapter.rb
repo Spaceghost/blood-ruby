@@ -49,6 +49,9 @@ def observe
   record :empty_lines, "\n\n".dup.indent!(1)
   record :strip_heredoc, "\t\talpha\r\n\t beta\n".strip_heredoc
   record :truncate, "Übermensch".truncate(6)
+  record :truncate_literal, "élève: animée".truncate(7, separator: ": ", omission: "…!")
+  record :truncate_empty, "Àéßx".truncate(3, omission: "")
+  record :truncate_unicode, "a•b•c•d".truncate(5, separator: "•", omission: "!")
   record :truncate_words, "fix the new issue list".truncate_words(3)
   record :truncate_bytes, "café 🐈".truncate_bytes(8)
   record :truncate_words_mark, "fix the new issue list".truncate_words(3, omission: "…")
@@ -63,6 +66,8 @@ def observe
   raise "remove! changed receiver" unless text.remove!("red").equal?(text)
   record :remove!, text
   record :xml_name_escape, ERB::Util.xml_name_escape("field_4")
+  record :xml_unicode, ERB::Util.xml_name_escape("3 champ×élément ☂")
+  record :xml_symbol, ERB::Util.xml_name_escape(:"雪 1")
   record :json_escape, ERB::Util.json_escape("A&B<z>\u2028")
   safe = ERB::Util.html_escape_once('a<&amp;>"')
   raise "HTML lost safe state" unless safe.html_safe?

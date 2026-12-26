@@ -57,6 +57,11 @@ pub fn bru_blank(input: [u8]) -> i64 {
     blank_text(input)
 }
 
+@export("bru_xml_escape")
+pub fn bru_xml_escape(input: [u8], mut out: [u8]) -> i64 {
+    xml_name_text(input, mut out)
+}
+
 @export("bru_xml_name")
 pub fn bru_xml_name(input: [u8]) -> i64 {
     xml_name_ascii(input)
@@ -85,6 +90,11 @@ pub fn bru_humanize(input: [u8], mut out: [u8], capitalize: u8, keep_id: u8) -> 
 @export("bru_titleize")
 pub fn bru_titleize(input: [u8], mut out: [u8], keep_id: u8) -> i64 {
     titleize_ascii(input, mut out, keep_id != 0)
+}
+
+@export("bru_character_prefix")
+pub fn bru_character_prefix(input: [u8], limit: i64, omission: u64, separator: [u8]) -> i64 {
+    character_prefix(input, limit, omission, separator)
 }
 
 @export("bru_word_prefix")
