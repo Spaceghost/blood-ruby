@@ -25,6 +25,7 @@ priv struct Klass {
     eigen: u64 = NO_SLOT
     attached: Value = .Nil
     discarded: bool = false
+    uninitialized: bool = false
     mixins: Vec<u64> = []
     prepends: Vec<u64> = []
     chain: Vec<u64> = []
@@ -125,6 +126,7 @@ priv struct Vm {
     dir_class: u64 = 0
     stringio_class: u64 = NO_SLOT
     files: Map<u64, OpenStream> = Map.new()
+    temporary: Map<u64, Temporary> = Map.new()
     comparisons: Vec<(u64,u64)> = []
     equalities: Vec<(u64,u64)> = []
     stat_class: u64 = 0
@@ -403,11 +405,11 @@ priv fn no_method(mut vm: Vm, recv: Value, name: str) -> Value {
     result
 }
 
-priv fn collect(mut vm: Vm) needs { std.sys.Fs, std.sys.Clock } {
+priv fn collect(mut vm: Vm) needs { RubyRuntime } {
     let _ = collect_live(mut vm, false)
 }
 
-priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.Fs, std.sys.Clock } {
+priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRuntime } {
     let start: u64 = if vm.gc_measure || vm.gc_profile { monotonic_ns() } else { 0 }
     let before = vm.heap.cells.len() - vm.heap.free.len()
     let work: Vec<Value> = []
@@ -431,9 +433,10 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.F
     mark(mut work, vm.signal.value)
     mark(mut work, vm.last_match)
     let objects = sweep(mut vm.heap, mut vm.classes, work, snapshot)
-    if vm.files.len() > 0 {
+    if vm.files.len() > 0 || vm.temporary.len() > 0 {
         for i in 0..vm.heap.free.len() {
             let id = vm.heap.free[i]
+            if vm.temporary.contains(id) { forget_temporary(mut vm, id) }
             if vm.files.contains(id) { let _ = close_stream(mut vm, id) }
         }
     }
@@ -459,7 +462,7 @@ test "classes, fields and exception ancestry" {
     assert get_field(vm, obj, 2) == .Int(12)
     assert class_name(vm, obj) == "Counter"
     vm.roots.push(obj)
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } { collect(mut vm) }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory } { collect(mut vm) }
     assert class_name(vm, obj) == "Counter"
     let _ = no_method(mut vm, obj, "other")
     assert vm.signal.kind == .Raise

@@ -91,4 +91,128 @@ mkdir "$work/ruby" "$work/blood"
     "$br" ../files.rb > ../blood.out
 )
 diff -u "$work/ruby.out" "$work/blood.out"
-echo "Directory, modes, links, descriptor lifetime, GC and Random.urandom match CRuby."
+cat > "$work/temporary.rb" <<'RUBY'
+require "tempfile"
+ENV["TMPDIR"] = Dir.pwd
+p Tempfile.create(["ruby", ".dat"], binmode: true) { |f|
+  p [f.class,f.binmode?,f.stat.mode & 0777,f.path.start_with?(Dir.tmpdir + "/ruby"), File.extname(f.path)]
+  f << "test"
+  f.rewind
+  f.read
+}
+f = Tempfile.new("sample", ".")
+path = f.path
+f.write("more")
+p [f.size, f.length, File.exist?(path)]
+f.close
+p [f.closed?, f.size, File.exist?(path)]
+f.open
+p f.read
+f.unlink
+p [f.path,f.closed?,File.exist?(path), f.stat.size]
+f.close!
+p Dir.children(".")
+
+require "tempfile"
+ENV["TMPDIR"] = Dir.pwd
+path = nil
+file = nil
+begin
+  Tempfile.create do |f|
+    path = f.path
+    file = f
+    f.write("a")
+    raise "bad"
+  end
+rescue => e
+  p [e.class, e.message, file.closed?,File.exist?(path)]
+end
+p Tempfile.create(anonymous: true) { |f| [f.path == Dir.pwd+"/",f.stat.nlink,f.closed?] }
+f = Tempfile.open(["tmp",".rb"])
+saved = f.path
+f.close
+p [f.closed?, File.file?(saved), f.open.class]
+f.close!
+p File.exist?(saved)
+p Dir.mktmpdir(["private", ".d"]) { |dir|
+  sub = File.join(dir,"more")
+  Dir.mkdir(sub)
+  File.write(File.join(sub, "file"),"ok")
+  [File.stat(dir).mode & 0777, File.directory?(sub)]
+}
+p Dir.children(".")
+
+require "tempfile"
+require "fileutils"
+Dir.mktmpdir("suite", Dir.pwd) do |dir|
+  a = File.join(dir,"a")
+  b = File.join(dir,"b")
+  FileUtils.mkdir_p([a,b])
+  input = File.join(a,"script")
+  File.binwrite(input, "abc\0".b * 18000)
+  FileUtils.cp(input,b)
+  output = File.join(b,"script")
+  p [File.binread(input) == File.binread(output), File.size(output)]
+  FileUtils.mv(output, File.join(a,"copy"))
+  FileUtils.rm_f(File.join(a,"ghost"))
+  p Dir.children(a).sort
+  File.symlink(Dir.pwd, File.join(dir,"parent"))
+end
+p Dir.children(".")
+
+require "tempfile"
+ENV["TMPDIR"] = Dir.pwd
+def abandon
+  file = Tempfile.new("abandoned")
+  file.write("x")
+  file.close
+  file.path
+end
+file = Tempfile.new("persistent")
+file.print "body"
+file.close
+name = abandon
+3.times {GC.start}
+p [File.exist?(name),File.exist?(file.path)]
+p file.open.read
+file.close!
+p Dir.children(".")
+RUBY
+for engine in ruby blood; do
+    mkdir "$work/$engine/tmp"
+    (
+        cd "$work/$engine/tmp"
+        if [[ $engine == ruby ]]; then ruby --disable-gems ../../temporary.rb
+        else "$br" ../../temporary.rb
+        fi
+    ) > "$work/$engine.tmp"
+    rmdir "$work/$engine/tmp"
+done
+diff -u "$work/ruby.tmp" "$work/blood.tmp"
+# Protect a replacement at the old pathname, even on Ruby versions which
+# unlink it unconditionally. Also check finalization of a closed wrapper.
+(
+    cd "$work/blood"
+    mkdir replacement
+    cd replacement
+    "$br" -rtempfile -e '
+      ENV["TMPDIR"] = Dir.pwd
+      Tempfile.create do |file|
+        name = file.path
+        File.rename(name, "original")
+        File.write(name, "replacement")
+      end
+      other = Dir.children(".").find { |name| name != "original" }
+      raise unless other && File.read(other) == "replacement"
+      temp = Tempfile.new
+      temp.close
+      File.rename(temp.path, "moved")
+      File.write(temp.path, "second")
+      temp.close!
+      raise unless Dir.children(".").size == 4
+      $abandoned = Tempfile.new("on-exit")
+      $abandoned.close
+    '
+    [[ $(find . -type f | wc -l) -eq 4 ]]
+)
+echo "File operations, GC, temporary files, directories and Random.urandom passed."

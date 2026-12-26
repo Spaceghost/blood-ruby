@@ -80,3 +80,30 @@ test "GC statistics count allocations and explicit collection with independent e
         end
         "##, "true\ntrue\n[23, Integer, Integer]\n[true, true]\n[false, true, true, false]\nArgumentError\n")?
 }
+
+test "allocate bypasses initialization and respects unavailable allocators" {
+    check_ruby(r##"
+        class AppRecord
+          def initialize(**attributes)
+            @attributes = attributes
+          end
+          attr_reader :attributes
+        end
+        r = AppRecord.allocate
+        p [r.class,r.attributes]
+        r.send(:initialize, id: 1)
+        p r.attributes
+        p [String.allocate.bytesize, Array.allocate, Hash.allocate]
+        p [Integer.respond_to?(:allocate), MatchData.respond_to?(:allocate)]
+        begin
+          MatchData.allocate
+        rescue => e
+          p e.class
+        end
+        begin
+          Integer.allocate
+        rescue => e
+          p e.class
+        end
+        "##, "[AppRecord, nil]\n{id: 1}\n[0, [], {}]\n[true, false]\nNoMethodError\nTypeError\n")?
+}

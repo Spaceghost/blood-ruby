@@ -44,6 +44,12 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              pack length size empty? [] []= to_a to_ary each map select push pop join shift unshift
              delete include? first last clear sort reverse replace concat <<
             """,
+        "File" => """
+             path to_path to_io autoclose? stat lstat binmode? chmod close close_read close_write closed? binmode
+             external_encoding internal_encoding set_encoding read readpartial sysread getbyte getc readbyte readchar
+             write syswrite puts print printf putc << seek pos tell pos= rewind lineno lineno= size truncate eof? eof
+             flush fsync sync sync= tty? isatty fileno pid gets readline readlines each_line each each_byte each_char
+            """,
         "KeyError" => " key receiver ",
         "Hash" => """
              compare_by_identity compare_by_identity? rehash length size empty? [] []= to_a to_h to_hash
@@ -79,6 +85,10 @@ priv fn native_names(owner: str, private_names: bool) -> str {
 
 priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
     if name.is_empty() || name.contains(" ") { return .None }
+    if vm.classes[owner].attached == .Class(vm.dir_class) && (name is "mkdir" | "delete" | "unlink" |
+       "rmdir" | "entries" | "children" | "foreach" | "each_child" | "pwd" | "getwd" | "chdir" | "open" | "glob" | "[]") {
+        return .Some(.Public)
+    }
     let klass = vm.classes[owner].name
     if native_names(klass, false).split_whitespace().contains(name) { return .Some(.Public) }
     if native_names(klass, true).split_whitespace().contains(name) { return .Some(.Private) }

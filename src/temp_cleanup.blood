@@ -1,0 +1,53 @@
+namespace blood_ruby
+
+// Tempfile.new owns the directory entry for the lifetime of the wrapper.
+// A File returned from Tempfile.create has no finalizer. Keep the identity
+// outside the heap so that sweeping a closed file still removes its name.
+priv struct Temporary {
+    path: str
+    original: std.sys.Stat
+}
+
+priv fn unlink_temporary(file: Temporary) needs { std.sys.Fs, HostFiles } fails { std.sys.IoError } {
+    let current = path_stat(file.path, false)?.info
+    if current.dev == file.original.dev && current.inode == file.original.inode &&
+       current.inode_hi == file.original.inode_hi && current.kind == .File {
+        remove_path(file.path, false)?
+    }
+}
+
+priv fn forget_temporary(mut vm: Vm, id: u64) needs { std.sys.Fs, HostFiles } {
+    if vm.temporary.remove(id) is .Some(file) {
+        // A finalizer must never replace a pending exception.
+        if (try unlink_temporary(file)) is .Err(_) { return }
+    }
+}
+
+priv fn temporary_owner(mut vm: Vm, k: u64, track: bool, args: [Value]) -> Value needs { RubyRuntime } {
+    let count: u64 = if track { 2 } else { 1 }
+    if args.len() != count { return wrong_count(mut vm, args.len(), count) }
+    let .Object(id) = args[0] else { return problem(mut vm, "TypeError", "expected Tempfile") }
+    if !inherits(vm, class_of(vm, args[0]), k) { return problem(mut vm, "TypeError", "expected Tempfile") }
+    if !track {
+        if vm.temporary.lookup(id) is .Some(old) {
+            unlink_temporary(old) catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .NotFound { return file_problem(mut vm, kind, old.path) }
+                }
+            }
+            let _ = vm.temporary.remove(id)
+        }
+        return .Nil
+    }
+    let .Object(f) = args[1] else { return problem(mut vm, "TypeError", "expected File") }
+    let .Some(state) = vm.files.lookup(f) else { return problem(mut vm, "IOError", "closed stream") }
+    if !state.disk || !state.exclusive { return problem(mut vm, "ArgumentError", "expected exclusive creation") }
+    let path = vm.heap.cells[f].text.clone()
+    let absolute = if path.starts_with("/") { path.clone() } else { std.path.join(std.path.resolve(".") ?? ".", path) }
+    let original = descriptor_stat(state.raw) catch {
+        std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, path) }
+    }
+    forget_temporary(mut vm, id)
+    vm.temporary.insert(id, Temporary { path: absolute, original })
+    .Nil
+}

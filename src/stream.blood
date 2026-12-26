@@ -7,6 +7,7 @@ namespace blood_ruby
 @derive(Copy)
 priv struct OpenStream {
     disk: bool = false
+    exclusive: bool = false
     raw: i32 = -1
     owner: u64 = NO_SLOT
     autoclose: bool = true
@@ -55,7 +56,13 @@ priv fn close_stream(mut vm: Vm, id: u64) -> Value needs { std.sys.Fs } {
     .Nil
 }
 
-priv fn close_streams(mut vm: Vm) needs { std.sys.Fs } {
+priv fn close_streams(mut vm: Vm) needs { std.sys.Fs, HostFiles } {
+    if vm.temporary.len() != 0 {
+        for i in 0..vm.heap.cells.len() {
+            if vm.temporary.contains(i) { forget_temporary(mut vm, i) }
+            if vm.temporary.len() == 0 { break }
+        }
+    }
     if vm.files.len() == 0 { return }
     for i in 0..vm.heap.cells.len() {
         let _ = close_stream(mut vm, i)
@@ -188,6 +195,7 @@ priv fn open_stream(mut vm: Vm, k: u64, args: [Value], allow_descriptor: bool) -
             permissions = (p & 4095).to_u32()
         }
         let .Some(how) = stream_access(state, bits) else { return problem(mut vm, "Errno::EINVAL", "unsupported open flags") }
+        state.exclusive = bits & 192 == 192
         state.raw = disk_open(path, how, permissions, bits) catch {
             std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, path) }
         }

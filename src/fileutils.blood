@@ -1,0 +1,142 @@
+namespace blood_ruby
+
+priv fn require_fileutils(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.lookup("FileUtils").is_some() { return .False }
+    eval_library(mut vm, "<internal:fileutils>", r##"
+module FileUtils
+  module_function
+
+  def mkdir_p(list, mode: nil)
+    paths = Array(list)
+    paths.each do |name|
+      path = File.path(name)
+      next if File.directory?(path)
+      parent = File.dirname(path)
+      mkdir_p(parent, mode: mode) unless path == parent || File.directory?(parent)
+      begin
+        Dir.mkdir(path, mode || 0777)
+        File.chmod(mode, path) if mode
+      rescue Errno::EEXIST
+        raise unless File.directory?(path)
+      end
+    end
+    paths
+  end
+
+  def mkdir(list, mode: nil)
+    paths = Array(list)
+    paths.each do |name|
+      Dir.mkdir(name, mode || 0777)
+      File.chmod(mode, name) if mode
+    end
+    paths
+  end
+
+  def rm(list, force: false)
+    paths = Array(list)
+    paths.each do |path|
+      begin
+        File.unlink(path)
+      rescue SystemCallError
+        raise unless force
+      end
+    end
+    paths
+  end
+
+  def rm_f(list)
+    rm(list, force: true)
+  end
+
+  def remove_entry(path, force = false)
+    entry = File.lstat(path)
+    if entry.directory?
+      Dir.children(path).each do |name|
+        remove_entry(File.join(path, name), force)
+      end
+      current = File.lstat(path)
+      raise ArgumentError, "directory changed" unless entry.dev == current.dev && entry.ino == current.ino
+      Dir.rmdir(path)
+    else
+      File.unlink(path)
+    end
+    nil
+  rescue SystemCallError
+    raise unless force
+  end
+
+  def remove_entry_secure(path, force = false)
+    # Refuse shared directories that would need descriptor-relative traversal.
+    parent = File.stat(File.dirname(path))
+    entry = File.lstat(path)
+    if parent.world_writable? || (entry.directory? && (!entry.owned? || (entry.mode & 0022) != 0))
+      raise ArgumentError, "shared directory requires descriptor-relative deletion"
+    end
+    remove_entry(path, force)
+  rescue SystemCallError
+    raise unless force
+  end
+
+  def rm_r(list, force: false, secure: false)
+    paths = Array(list)
+    paths.each do |path|
+      if secure
+        remove_entry_secure(path, force)
+      else
+        remove_entry(path, force)
+      end
+    end
+    paths
+  end
+
+  def rm_rf(list, secure: false)
+    rm_r(list, force: true, secure: secure)
+  end
+
+  def mv(sources, target)
+    Array(sources).each do |source|
+      destination = File.directory?(target) ? File.join(target, File.basename(source)) : target
+      File.rename(source, destination)
+    end
+    0
+  end
+
+  def cp(sources, target)
+    Array(sources).each do |source|
+      destination = File.directory?(target) ? File.join(target, File.basename(source)) : target
+      raise ArgumentError, "same file" if File.identical?(source, destination)
+      File.open(source, "rb") do |input|
+        File.open(destination, "wb", input.stat.mode & 0777) do |output|
+          while part = input.read(65536)
+            output.write(part)
+          end
+        end
+      end
+    end
+    0
+  end
+
+  def cd(path, &block)
+    Dir.chdir(path, &block)
+  end
+
+  def pwd
+    Dir.pwd
+  end
+
+  def mkpath(list, **options)
+    mkdir_p(list, **options)
+  end
+
+  def makedirs(list, **options)
+    mkdir_p(list, **options)
+  end
+end
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "fileutils.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}

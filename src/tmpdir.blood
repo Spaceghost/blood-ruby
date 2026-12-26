@@ -1,0 +1,90 @@
+namespace blood_ruby
+
+priv fn require_tmpdir(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if vm.constants.lookup("Dir::Tmpname").is_some() { return .False }
+    eval_library(mut vm, "<internal:tmpdir>", r##"
+require "securerandom"
+require "fileutils"
+
+class Dir
+  def self.tmpdir
+    [ENV["TMPDIR"], ENV["TMP"], ENV["TEMP"], "/tmp", "."].each do |dir|
+      next if dir.nil? || dir.empty?
+      path = File.absolute_path(dir)
+      next unless File.directory?(path) && File.writable?(path)
+      next if File.world_writable?(path) && !File.sticky?(path)
+      return path
+    end
+    raise ArgumentError, "could not find a temporary directory"
+  end
+
+  module Tmpname
+    def self.name_part(value, label)
+      value = value.to_str if value.respond_to?(:to_str)
+      raise ArgumentError, "unexpected #{label}: #{value.inspect}" unless value.is_a?(String)
+      value.delete("/\\\0")
+    end
+
+    def self.create(basename, directory = nil)
+      if basename.is_a?(Array)
+        prefix, suffix = basename
+      else
+        prefix = basename
+        suffix = nil
+      end
+      prefix = name_part(prefix, "prefix")
+      suffix = suffix.nil? ? "" : name_part(suffix, "suffix")
+      directory ||= Dir.tmpdir
+      directory = directory.to_path if directory.respond_to?(:to_path)
+      directory = directory.to_str if directory.respond_to?(:to_str)
+      unless directory.is_a?(String)
+        raise TypeError, "no implicit conversion of #{directory.class} into String"
+      end
+      128.times do
+        path = File.join(directory, prefix + SecureRandom.hex(12) + suffix)
+        begin
+          yield path
+          return path
+        rescue Errno::EEXIST
+        end
+      end
+      raise Errno::EEXIST, "no unique name in #{directory}"
+    end
+
+    def self.matches?(path, original)
+      current = File.lstat(path)
+      current.dev == original.dev && current.ino == original.ino
+    rescue Errno::ENOENT
+      false
+    end
+
+    def self.identity(path)
+      entry = File.lstat(path)
+      [entry.dev, entry.ino]
+    rescue Errno::ENOENT
+      nil
+    end
+  end
+
+  def self.mktmpdir(basename = nil, directory = nil)
+    path = Tmpname.create(basename || "d", directory) { |name| Dir.mkdir(name, 0700) }
+    return path unless block_given?
+    absolute = File.absolute_path(path)
+    original = Tmpname.identity(absolute)
+    begin
+      yield path.dup
+    ensure
+      if original == Tmpname.identity(absolute)
+        FileUtils.remove_entry(absolute)
+      end
+    end
+  end
+end
+    "##)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "tmpdir.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}
