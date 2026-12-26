@@ -1,0 +1,22 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "blood_motion"
+
+case ARGV.first
+when "--version"
+  puts BloodMotion::VERSION
+when "--demo", "--scene"
+  require_relative "../examples/strike"
+when "--vtt", "--check"
+  story = BloodMotion::Story.parse(File.read(ARGV.fetch(1)))
+  if ARGV.first == "--vtt"
+    puts story.webvtt
+  else
+    count = story.shots.size
+    puts "Valid storyboard (#{count} #{count == 1 ? 'shot' : 'shots'})"
+  end
+else
+  warn "Usage: blood-motion-rb --version | --demo | --scene | --check story.json | --vtt story.json"
+  exit 1
+end
