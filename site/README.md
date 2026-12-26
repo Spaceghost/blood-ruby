@@ -43,12 +43,12 @@ chapter jumps, all captions and the absence of an automatic video request.
 ```sh
 site/build.sh
 npm ci --prefix site
-mkdir -p site/.cloudflare/preview
-ln -sfn ../../dist site/.cloudflare/preview/blood-ruby
-python3 -m http.server --bind 127.0.0.1 --directory site/.cloudflare/preview 38851
+node site/preview.mjs
 ```
 
-Visit [the local page](http://127.0.0.1:38851/blood-ruby/).
+Visit [the local page](http://127.0.0.1:38851/blood-ruby/) or its
+[alias](http://127.0.0.1:38851/blood.rb/). The preview uses the production
+Worker for response headers and video byte ranges.
 In another terminal, set `CHROME` to the installed browser's executable
 and run `npm test --prefix site`. The test runs real programs through WASI,
 checks errors and timeout handling, and exercises the charts and responsive
