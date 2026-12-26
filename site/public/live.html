@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Benchmark film / blood-ruby</title>
+<meta property="og:title" content="blood-ruby / Run the benchmarks">
+<meta property="og:image" content="https://spacegho.st/blood-ruby/opengraph.jpg">
+<meta property="og:url" content="https://spacegho.st/blood-ruby/live.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://spacegho.st/blood-ruby/twitter.jpg">
+<meta name="description" content="Play the blood-ruby benchmark run, compare complete program timings and export the animation.">
+<meta name="theme-color" content="#090707">
+<link rel="icon" href="./favicon.svg">
+<link rel="stylesheet" href="./live.css">
+</head>
+<body>
+<header>
+<a class="brand" href="https://spacegho.st/blood-ruby"><img src="./mark.svg" alt="">BLOOD-RUBY</a>
+<h1>Benchmark film</h1>
+<span id="state" aria-live="polite">Loading</span>
+</header>
+<main>
+<section aria-label="Animation">
+<canvas id="screen" width="1600" height="900" aria-label="Animated timing chart. The current values appear in the table below."></canvas>
+<div class="transport">
+<button id="toggle" disabled>Play</button>
+<label class="hidden" for="scrub">Playhead in seconds</label>
+<input id="scrub" type="range" min="0" max="40" step="0.04" value="0" disabled>
+<output id="clock">00:00</output>
+<button id="fullscreen" title="Full screen" aria-label="Full screen">⛶</button>
+</div>
+</section>
+<div class="actions">
+<label>Dataset
+<select id="dataset">
+<option value="single">Fresh process</option>
+<option value="batch">Ten runs per process</option>
+</select>
+</label>
+<label>Workload <select id="workload" disabled></select></label>
+<button type="button" id="export" hidden>Save WebM</button>
+</div>
+<p id="detail" role="status"></p>
+<details>
+<summary>Inspect this frame</summary>
+<table>
+<thead><tr><th>Runtime</th><th>Median ms / run</th><th>Samples</th></tr></thead>
+<tbody id="numbers"></tbody>
+</table>
+<p id="machine"></p>
+<ul id="versions"></ul>
+</details>
+<details>
+<summary>Play a live run on your machine</summary>
+<p>With the <a href="https://github.com/Spaceghost/blood-ruby#compare-the-runtimes">four local runtimes installed</a>, run this from the repository root.</p>
+<pre><code>python3 tools/live.py --runs 7</code></pre>
+<p>Open the loopback URL printed in your terminal. Each verified program adds a sample to the animation. Stop the server with Ctrl+C. Live recording can affect the timings, so the published samples come from a separate benchmark run.</p>
+</details>
+<footer><a href="https://spacegho.st/blood-ruby#compare">Benchmark explorer ↗</a><a href="https://github.com/Spaceghost/blood-ruby/tree/main/results">Raw data ↗</a></footer>
+</main>
+<script type="module" src="./reel.js"></script>
+</body>
+</html>

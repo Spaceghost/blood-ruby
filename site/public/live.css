@@ -1,0 +1,49 @@
+@font-face{font-family:Anton;src:url(./fonts/Anton-Regular.ttf)}
+@font-face{font-family:Plex;src:url(./fonts/IBMPlexMono-Medium.ttf)}
+:root{color-scheme:dark;background:#090707;color:#fff0d4;font:14px/1.55 Plex,monospace;--red:#ff3033;--line:#4b332b}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;padding:0 20px 32px;max-width:min(1240px,150vh)}
+header,footer,.brand,.transport,.actions{display:flex;align-items:center;gap:18px}
+header{padding-block:18px}
+.brand{text-decoration:none;color:inherit;gap:9px;font:22px/1 Anton,sans-serif}
+.brand img{width:21px;height:26px}
+h1,#state,footer{font-size:12px;font-weight:normal;letter-spacing:.06em;text-transform:uppercase}
+#state{color:var(--red);margin-left:auto}
+canvas{width:100%;aspect-ratio:16/9;display:block;background:#080607}
+canvas:fullscreen{object-fit:contain;background:black}
+.hidden{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+button,select{color:inherit;background:#170f0f;border:1px solid var(--line);border-radius:0;padding:8px 14px;font:inherit;cursor:pointer}
+a{color:inherit;text-underline-offset:4px}
+button:hover,select:hover,a:hover,summary:hover{color:var(--red)}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--red);outline-offset:4px}
+button:disabled{opacity:.6}
+input{width:100%;min-width:0;accent-color:var(--red);cursor:pointer}
+.transport{background:#170f0f}
+#toggle{background:var(--red);color:#0a0607;border:0;min-width:95px}
+#fullscreen{border:0;font-size:22px;padding:0 12px}
+.actions{padding:22px 0 0;flex-wrap:wrap}
+label{font-size:13px}
+select{margin-left:6px}
+#export{margin-left:auto;color:#fff0d4}
+p{color:#d6bbaf;max-width:95ch}
+details{border-top:1px solid var(--line);padding:15px 0}
+summary{cursor:pointer}
+table{border-collapse:collapse;width:100%;margin-top:16px}
+th{font-weight:normal;color:#ed948a}
+th,td{padding:6px 3px;text-align:right;overflow-wrap:anywhere}
+th:first-child,td:first-child{text-align:left}
+li{overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+footer{border-top:1px solid var(--line);padding:18px 0;justify-content:space-between}
+@media(max-width:680px){
+ body{padding:0 12px;font-size:12px}
+ header,footer,.transport,.actions{gap:8px}
+ h1{position:absolute;clip-path:inset(50%)}
+ #toggle{min-width:65px}
+ .brand{font-size:19px}
+ label{width:100%;display:flex;align-items:center;justify-content:space-between}
+ select{width:62%}
+ #export{margin:4px 0}
+ #state,footer{font-size:10px}
+}

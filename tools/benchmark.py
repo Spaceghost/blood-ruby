@@ -52,7 +52,12 @@ def main():
     parser.add_argument("--runtime", action="append", choices=RUNTIMES)
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--live-output", type=Path, help="atomically refresh a JSON snapshot after each checked timing")
     args = parser.parse_args()
+    if args.verify_only and args.live_output:
+        parser.error("--verify-only does not collect timing samples for a live run")
+    if args.runtime and len(set(args.runtime)) != len(args.runtime):
+        parser.error("select each runtime only once")
     if min(args.warmup, args.rss_runs) < 0 or min(args.runs, args.repeat) < 1 or args.timeout <= 0:
         parser.error("invalid run count or timeout")
     if hasattr(os, "sched_getaffinity"):
@@ -105,6 +110,22 @@ def measure(args, cpu, env, names, executables, versions, programs, expected):
                     for key in expected},
     }
     samples = data["samples"]
+
+    def snapshot():
+        # Keep disk writes and JSON encoding outside the measured subprocess.
+        # Readers see either the complete previous sample or the complete next one.
+        target = args.live_output
+        target.parent.mkdir(exist_ok=True, parents=True)
+        out = tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False)
+        try:
+            with out:
+                json.dump(data, out, separators=(",", ":"))
+            os.replace(out.name, target)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+    if args.live_output:
+        snapshot()
     rng = random.Random(args.seed)
     order = list(commands)
     for index in range(-args.warmup, args.runs):
@@ -113,6 +134,8 @@ def measure(args, cpu, env, names, executables, versions, programs, expected):
             ms = execute(commands[key, name], env, expected[key].encode(), args.timeout)
             if index >= 0:
                 samples[key][name]["wall_ms"].append(ms)
+                if args.live_output:
+                    snapshot()
     # Keep the extra process used to collect RSS out of the wall-time samples.
     with tempfile.TemporaryDirectory(prefix="blood-ruby-rss-") as temp:
         path = Path(temp) / "rss"
@@ -122,6 +145,8 @@ def measure(args, cpu, env, names, executables, versions, programs, expected):
                 command = ["/usr/bin/time", "-f", "%M", "-o", path, *commands[key, name]]
                 execute(command, env, expected[key].encode(), args.timeout)
                 samples[key][name]["peak_kib"].append(int(path.read_text()))
+                if args.live_output:
+                    snapshot()
     for field, unit in [("wall_ms", "ms"), ("peak_kib", "KiB")]:
         if field == "peak_kib" and not args.rss_runs:
             continue

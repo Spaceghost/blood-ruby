@@ -174,6 +174,23 @@ bootstrap cases, measure ten workloads and write a report in `results/`.
 These tools use Bash, Python 3, a C build toolchain, GNU time and the
 reference CRuby's Prism parser. The interpreter itself is written in Blood.
 
+[Play the benchmark film](https://spacegho.st/blood-ruby/live.html) to
+scrub through all ten programs, switch between the two datasets and save
+a WebM recording in supported browsers. The public player reads the checked-in
+results. To animate fresh timings on your own machine, run the following
+after building the runtimes and open the loopback URL it prints.
+
+```sh
+python3 tools/live.py --runs 7
+```
+
+Each sample appears after its exit status and output match the reference.
+Pass `--repeat 10` for ten runs per process or, for example, select two engines
+with `--runtime blood-ruby --runtime cruby`. The local server binds only to
+127.0.0.1 and serves the player and this run's measurements. Ctrl+C stops it.
+Use the regular benchmark command for published results since rendering and
+recording can compete for CPU time.
+
 Bootstrap coverage is deliberately narrow. The extractor selects only
 top-level literal `assert_equal` pairs from ten CRuby files. A pass on
 this set says nothing about the rest of the language or RubyGems.
