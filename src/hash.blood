@@ -47,7 +47,7 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
                 let value = vm.heap.cells[id].items[i*2+1]
                 let pair = call_block(mut vm, block, [k, value])
                 if vm.signal.kind != .Normal { return .Nil }
-                hash_pair(mut vm, out, pair, i)
+                hash_pair(mut vm, out, pair, NO_SLOT)
                 if vm.signal.kind != .Normal { return .Nil }
             }
             .Hash(out)
@@ -251,12 +251,14 @@ priv fn hash_pair(mut vm: Vm, out: u64, pair: Value, index: u64) needs { RubyRun
     let value = if pair is .Array(_) { pair } else { conversion(mut vm, pair, "to_ary") ?? Value.Nil }
     if vm.signal.kind != .Normal { return }
     let .Array(id) = value else {
-        let _ = problem(mut vm, "TypeError", "wrong element type ${class_name(vm,pair)} at $index (expected array)")
+        let where = if index == NO_SLOT { "" } else { " at $index" }
+        let _ = problem(mut vm, "TypeError", "wrong element type ${class_name(vm,pair)}$where (expected array)")
         return
     }
     let n = vm.heap.cells[id].items.len()
     if n != 2 {
-        let _ = problem(mut vm, "ArgumentError", "wrong array length at $index (expected 2, was $n)")
+        let msg = if index == NO_SLOT { "element has wrong array length" } else { "wrong array length at $index" }
+        let _ = problem(mut vm, "ArgumentError", "$msg (expected 2, was $n)")
         return
     }
     let key = vm.heap.cells[id].items[0]

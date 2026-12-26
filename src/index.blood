@@ -31,12 +31,74 @@ priv fn interval(h: Heap, key: Value, length: Value, len: u64) -> Option<(u64, u
     .None
 }
 
-priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value {
-    if recv is .String(i) && is_regexp(vm, key) {
-        let found = regexp_find(mut vm, key, recv, 0, false)
-        let group = if length == .Nil { Value.Int(0) } else { length }
+// String#[], #slice and Symbol#[] have the same coercion rules. Keep
+// arity separate from the values so str[1, nil] never becomes str[1].
+priv fn slice_index(mut vm: Vm, input: Value) -> Value needs { RubyRuntime } {
+    let n = implicit_int(mut vm, input)
+    if n is .Big(_) { return too_large(mut vm) }
+    n
+}
+
+priv fn slice_range(mut vm: Vm, r: u64) -> Value needs { RubyRuntime } {
+    let lo = vm.heap.cells[r].items[0]
+    let hi = vm.heap.cells[r].items[1]
+    if !(lo is .Int(_) | .Nil) || !(hi is .Int(_) | .Nil) {
+        if lo != .Nil { lo = slice_index(mut vm, lo) }
+        if vm.signal.kind != .Normal { return .Nil }
+        if hi != .Nil { hi = slice_index(mut vm, hi) }
+        if vm.signal.kind != .Normal { return .Nil }
+        let range = Cell { items: [lo, hi], flag: vm.heap.cells[r].flag }
+        return .Range(alloc(mut vm.heap, range))
+    }
+    .Range(r)
+}
+
+priv fn string_slice(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() < 1 || args.len() > 2 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)")
+    }
+    let key = args[0]
+    let len = arg_at(args, 1)
+    if is_regexp(vm, key) {
+        let found = regexp_find(mut vm, key, .String(id), 0, false)
+        if vm.signal.kind != .Normal || found == .Nil { return .Nil }
+        let group = if args.len() == 1 { Value.Int(0) } else { len }
+        if group is .String(_) | .Symbol(_) {
+            if match_index(vm, cell_id(found), group) == .Nil {
+                return problem(mut vm, "IndexError", "undefined group name reference: ${method_text(vm, group)}")
+            }
+        } else if !(group is .Int(_)) {
+            // A user to_int can trigger a GC or change the last match.
+            let top = vm.roots.len()
+            vm.roots.push(found)
+            group = slice_index(mut vm, group)
+            vm.roots.truncate(top)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
         return match_group(vm, found, group)
     }
+    if args.len() == 1 {
+        if key is .String(i) {
+            if !compatible_text(vm.heap.cells[id], vm.heap.cells[i]) {
+                return problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings")
+            }
+            if text_matches(vm.heap.cells[id], vm.heap.cells[i], "include?") { return string_copy(mut vm.heap, i) }
+            return .Nil
+        }
+        if key is .Range(r) {
+            key = slice_range(mut vm, r)
+            if vm.signal.kind != .Normal { return .Nil }
+            return index_read(mut vm, .String(id), key, .Nil)
+        }
+    }
+    key = slice_index(mut vm, key)
+    if vm.signal.kind != .Normal { return .Nil }
+    if args.len() == 2 { len = slice_index(mut vm, len) }
+    if vm.signal.kind != .Normal { return .Nil }
+    index_read(mut vm, .String(id), key, len)
+}
+
+priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value {
     if recv is .Array(id) {
         let len = vm.heap.cells[id].items.len()
         if key is .Int(x) && length == .Nil {
@@ -55,13 +117,6 @@ priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value 
         return vm.heap.cells[id].items[pos + 1]
     }
     if recv is .String(id) {
-        if key is .String(k) {
-            if vm.heap.cells[id].text.contains(vm.heap.cells[k].text) {
-                let needle = vm.heap.cells[k].text.clone()
-                return string_value(mut vm.heap, needle)
-            }
-            return .Nil
-        }
         if vm.heap.cells[id].octets && multibyte(vm.heap.cells[id].encoding) {
             return malformed_slice(mut vm, id, key, length)
         }

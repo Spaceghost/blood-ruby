@@ -1,0 +1,89 @@
+namespace blood_ruby
+
+// Tokenize and quote text only. Shellwords never launches a subprocess.
+priv fn require_shellwords(mut vm: Vm) -> Value needs { RubyRuntime } {
+    require_embedded(mut vm, "shellwords.rb", r##"
+# frozen_string_literal: true
+module Shellwords
+  def shellsplit(line)
+    raise ArgumentError, "NUL character in shell input" if line.include?("\0")
+    fields = []
+    word = line.byteslice(0, 0)
+    quote = nil
+    slash = false
+    active = false
+    line.each_char do |char|
+      if slash
+        if quote == '"' ? !"$`\"\\\n".include?(char) : char == "\n"
+          word << "\\"
+        end
+        word << char
+        slash = false
+      elsif char == "\\" && quote != "'"
+        slash = true
+        active = true
+      elsif quote
+        if char == quote
+          quote = nil
+        else
+          word << char
+        end
+      elsif char == "'" || char == '"'
+        quote = char
+        active = true
+      elsif " \t\n\r\v\f".include?(char)
+        if active
+          fields << word
+          word = line.byteslice(0, 0)
+          active = false
+        end
+      else
+        word << char
+        active = true
+      end
+    end
+    raise ArgumentError, "Unmatched quote: #{line.inspect}" if quote
+    word << "\\" if slash
+    fields << word if active
+    fields
+  end
+  alias shellwords shellsplit
+
+  def shellescape(input)
+    text = input.to_s
+    raise ArgumentError, "NUL character in shell input" if text.include?("\0")
+    return "''".dup if text.empty?
+    result = text.byteslice(0, 0)
+    text.each_char do |char|
+      if char == "\n"
+        result << "'\n'"
+      else
+        result << "\\" unless char.match?(/[a-zA-Z0-9_\-.,:+\/@]/)
+        result << char
+      end
+    end
+    result
+  end
+
+  def shelljoin(values)
+    values.map { |entry| Shellwords.shellescape(entry) }.join(" ")
+  end
+
+  module_function :shellsplit, :shellwords, :shellescape, :shelljoin
+  class << self
+    alias split shellsplit
+    alias escape shellescape
+    alias join shelljoin
+  end
+end
+
+class String
+  def shellsplit; Shellwords.shellsplit(self); end
+  def shellescape; Shellwords.shellescape(self); end
+end
+
+class Array
+  def shelljoin; Shellwords.shelljoin(self); end
+end
+"##)
+}

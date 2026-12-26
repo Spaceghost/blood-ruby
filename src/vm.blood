@@ -15,7 +15,7 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
         owner = k
     }
     let name = qualified(vm, owner, path)
-    if (ins.z & 4 == 0 || path.contains("::")) && (try name.rfind("::")) is .Ok(at_colon) {
+    if path.contains("::") && (try name.rfind("::")) is .Ok(at_colon) {
         let outer = name[..at_colon].clone()
         if !(vm.constants.lookup(outer) is .Some(.Class(_))) {
             return problem(mut vm, "NameError", "uninitialized constant $outer")
@@ -37,6 +37,10 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
         cls = id
     } else {
         cls = create_class(mut vm, name, parent_id, ins.z & 1 != 0)
+        if ins.z & 1 == 0 {
+            notify_inherited(mut vm, parent_id, cls)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
     }
     let frame = Frame { fun: ins.y, receiver: .Class(cls), owner: cls }
     let none: Vec<Value> = []
@@ -320,6 +324,11 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 let value = if recv is .Object(_) | .Proc(_) | .Class(_) ||
                                 (vm.custom_index && find_method(vm, recv, ins.w).is_some()) {
                     send(mut vm, recv, ins.w, [key], .Nil)
+                } else if recv is .Symbol(sym) {
+                    let s = symbol_name_value(mut vm, sym)
+                    string_slice(mut vm, cell_id(s), [key])
+                } else if recv is .String(i) && !(key is .Int(_)) {
+                    string_slice(mut vm, i, [key])
                 } else if recv is .Hash(i) {
                     hash_read(mut vm, i, key)
                 } else {
@@ -572,6 +581,7 @@ priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> O
         if vm.signal.kind == .Normal { vm.signal = pending }
         vm.roots.truncate(top)
     }
+    if vm.signal.kind != .Exit { run_finalizers(mut vm, true) }
     close_streams(mut vm)
     let status: u8 = 0
     let sig = vm.signal

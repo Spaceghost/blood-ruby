@@ -1,0 +1,149 @@
+namespace blood_ruby
+
+test "unary operator spellings and aliases retain method identity" {
+    check_ruby(r##"
+        class Cover
+          def ~@; :inverted end
+          def !@; :negated end
+          def -@; :minus end
+          def +@; :plus end
+        end
+        v = Cover.new
+        p [~v, !v, -v, +v, v.~@, :~@, :!@, :"~@"]
+        p Numeric.public_instance_method(:positive?).bind(2).call
+        p [String.instance_method(:slice) == String.instance_method(:[]), String.instance_method(:===) == String.instance_method(:==)]
+        "##, "[:inverted, :negated, :minus, :plus, :inverted, :~, :!, :\"~@\"]\ntrue\n[true, true]\n")?
+}
+
+test "symbol names preserve encoding, identity, global names and slices" {
+    check_ruby(r##"
+        a = "é".encode("UTF-16LE").to_sym
+        b = "é".b.to_sym
+        c = :é
+        p [a == b, b == c, a == c, a == a.to_s.to_sym, b == b.to_s.to_sym, a.name.frozen?]
+        p [a.name.bytes, b.name.bytes, c.name.bytes, c.name.equal?(c.name)]
+        p [:example.encoding.name, a.encoding.name, c.encoding.name, :foo.name.frozen?]
+        p [:"$-w", :"$1", :"$foo!", :@foo, :"@@foo?", :"a b", :"$", :"$?", :"foo="]
+        p [:example, a, b, c].map { |s| Symbol.all_symbols.include?(s) }
+        p [:example[1.25], :example.slice(0.5..2.25), :example[/(x)(a)/, 1.75]]
+        "##, "[false, false, false, true, true, true]\n[[233, 0], [195, 169], [195, 169], true]\n[\"US-ASCII\", \"UTF-16LE\", \"UTF-8\", true]\n[:$$-w, :$$1, :\"$$foo!\", :@foo, :\"@@foo?\", :\"a b\", :\"$$\", :$$?, :foo=]\n[true, true, true, true]\n[\"x\", \"exa\", \"x\"]\n")?
+}
+
+test "full case mapping, incompatible strings and character boundaries" {
+    check_ruby(r##"
+        p ["ßélan".capitalize, "Βήτα".upcase, "aiS".swapcase(:turkic), "İ".downcase(:fold), "İ".downcase(:ascii)]
+        p ["ΜΆΪΟΣ".downcase, "ǅ".swapcase, "ﬀ".capitalize, "xß".swapcase!, "A".upcase!]
+        p [:Straße.casecmp?(:STRASSE), :Ä.casecmp(:ä), :Ä.casecmp?(:ä), :Füße.upcase, :HELLO.downcase, :ß.capitalize]
+        p ["\xC4".b.casecmp?("\xE4".b), "ß".casecmp?("SS"), :ok.casecmp("ok"), :OK.casecmp(:ok)]
+        p ["é".start_with?("\xC3"), "é".end_with?("\xA9"), "é".include?("é"), "é".encode("UTF-16BE").end_with?("\xE9".dup.force_encoding("UTF-16BE"))]
+        p ["iâ".encode("UTF-16LE").upcase(:turkic).encode("UTF-8"), "MB".encode("UTF-32BE").downcase.encode("UTF-8")]
+        p ["Aß".encode("ISO-8859-1").upcase, "À".encode("Windows-1252").downcase.bytes]
+        begin; "Ã".end_with?("ア".encode("EUC-JP")); rescue => e; p e.class; end
+        begin; :hello.upcase(:fold); rescue => e; p e.class; end
+        "##, "[\"Ssélan\", \"ΒΉΤΑ\", \"Aİs\", \"i̇\", \"İ\"]\n[\"μάϊοσ\", \"dŽ\", \"Ff\", \"XSS\", nil]\n[true, -1, true, :FÜSSE, :hello, :Ss]\n[false, true, nil, 0]\n[false, false, true, false]\n[\"İÂ\", \"mb\"]\n[\"ASS\", [224]]\nEncoding::CompatibilityError\nArgumentError\n")?
+}
+
+test "symbol procs require a receiver and forward only public methods" {
+    check_ruby(r##"
+        class Hidden
+          def visible(*a)
+            yield a.first
+          end
+          def test
+            tap(&:shielded)
+          end
+          protected
+          def shielded; end
+          private
+          def concealed; end
+        end
+        obj = Hidden.new
+        [:shielded, :concealed].each { |n| begin; n.to_proc.call(obj); rescue => e; p e.class; end }
+        begin; obj.test; rescue => e; p e.class; end
+        pr = :visible.to_proc
+        p [pr.arity, pr.parameters, pr.source_location, pr.call(obj, "a") { |x| x.upcase }]
+        begin; pr.call; rescue => e; p e.class; end
+        "##, "NoMethodError\nNoMethodError\nNoMethodError\n[-2, [[:req], [:rest]], nil, \"A\"]\nArgumentError\n")?
+}
+
+test "slice and slice! coerce dynamic indices and capture groups" {
+    check_ruby(r##"
+        class Index
+          def respond_to?(method, *a)
+            method == :to_int
+          end
+          def method_missing(method, *a)
+            return 2 if method == :to_int
+            super
+          end
+        end
+        obj = Index.new
+        s = "abcde"
+        p [s[obj], s[obj,obj], s.slice!(obj,obj), s]
+        s = "alpha"
+        p [s.slice!(/(a)(l)/, 2.5), s]
+        p "hello"[Class.new(Range).new(1,2)]
+        begin; p :abc[1,nil]; rescue => e; p e.class; end
+        begin; p :abc[/(b)/,:missing]; rescue => e; p e.class; end
+        "##, "[\"c\", \"cd\", \"cd\", \"abe\"]\n[\"l\", \"apha\"]\n\"el\"\nTypeError\nIndexError\n")?
+}
+
+test "eval, binding and module evaluation honor source coordinates" {
+    check_ruby(r##"
+        p eval("[__FILE__,__LINE__]", nil, "src/a.rb", 14)
+        p eval("[__LINE__,\n__LINE__]", nil, "foo", -1)
+        p binding.eval("[__FILE__,__LINE__]", "zero", 0)
+        c = Class.new
+        c.class_eval("def call; [__FILE__, __LINE__]; end", "gate.rb", 7)
+        p c.new.call
+        p c.new.instance_eval("[__FILE__, __LINE__]", "another.rb", 12)
+        "##, "[\"src/a.rb\", 14]\n[-1, 0]\n[\"zero\", 0]\n[\"gate.rb\", 7]\n[\"another.rb\", 12]\n")?
+}
+
+test "clones own independent constant tables including private values" {
+    check_ruby(r##"
+        s = "copy".dup
+        class << s
+          VALUE = [:original]
+          SECRET = 42
+          private_constant :SECRET
+        end
+        c = s.clone
+        p [c.singleton_class.const_get(:VALUE), c.singleton_class.const_get(:SECRET), c.singleton_class.constants(false).include?(:SECRET)]
+        c.singleton_class.send(:remove_const, :VALUE)
+        p [c.singleton_class.const_defined?(:VALUE, false), s.singleton_class.const_get(:VALUE)]
+        m = Module.new
+        m.const_set(:FOO, 3)
+        copy = m.dup
+        p [copy.const_defined?(:FOO,false),copy.const_get(:FOO)]
+        "##, "[[:original], 42, false]\n[false, [:original]]\n[true, 3]\n")?
+}
+
+test "UTF-16 and UTF-32 byte order and dummy encoding behavior" {
+    check_ruby(r##"
+        %w[UTF-16 UTF-32].each do |enc|
+          s = "A🍕".encode(enc)
+          p [s.encoding.dummy?, s.encoding.ascii_compatible?, s.bytes, s.size, s.ascii_only?, s.to_sym.inspect]
+          p [s.encode("UTF-8"), "".encode(enc).bytes, "x".encode(enc).to_sym.name.bytes]
+          t = "\uFEFFλ".encode(enc + "LE").force_encoding(enc)
+          p t.encode("UTF-8")
+          begin; s.upcase; rescue => e; p e.class; end
+          begin; "abcd".b.force_encoding(enc).encode("UTF-8"); rescue => e; p e.class; end
+          p "abcd".b.force_encoding(enc).encode("UTF-8", invalid: :replace)
+        end
+        "##, "[true, false, [254, 255, 0, 65, 216, 60, 223, 85], 8, false, \":\\\"\\\\xFE\\\\xFF\\\\x00\\\\x41\\\\xD8\\\\x3C\\\\xDF\\\\x55\\\"\"]\n[\"A🍕\", [], [254, 255, 0, 120]]\n\"λ\"\nEncoding::CompatibilityError\nEncoding::InvalidByteSequenceError\n\"��\"\n[true, false, [0, 0, 254, 255, 0, 0, 0, 65, 0, 1, 243, 85], 12, false, \":\\\"\\\\x00\\\\x00\\\\xFE\\\\xFF\\\\x00\\\\x00\\\\x00\\\\x41\\\\x00\\\\x01\\\\xF3\\\\x55\\\"\"]\n[\"A🍕\", [], [0, 0, 254, 255, 0, 0, 0, 120]]\n\"λ\"\nEncoding::CompatibilityError\nEncoding::InvalidByteSequenceError\n\"�\"\n")?
+}
+
+test "Marshal keeps encoded symbols and object links in separate tables" {
+    check_ruby(r##"
+        a = [:a, "\xFF".b.to_sym, "é".to_sym, "λ".encode("UTF-16").to_sym, "λ".encode("UTF-16LE").to_sym, "Ä".encode("ISO-8859-1").to_sym]
+        shared = "ok"
+        data = Marshal.dump([a, shared, a.dup, shared, :E, :encoding])
+        p data.bytes
+        b = Marshal.load(data)
+        p [b[0] == a, b[2] == a, b[1].equal?(b[3]), b[0].map { |s| s.encoding.name }]
+        ["\x04\bI:\x06\xFF\x06:\x06ET", "\x04\bI:\x06\xFF\x06:\x06EF"].each do |x|
+          begin; Marshal.load(x); rescue => e; p e.class; end
+        end
+        "##, "[4, 8, 91, 11, 91, 11, 58, 6, 97, 58, 6, 255, 73, 58, 7, 195, 169, 6, 58, 6, 69, 84, 73, 58, 9, 254, 255, 3, 187, 6, 58, 13, 101, 110, 99, 111, 100, 105, 110, 103, 34, 11, 85, 84, 70, 45, 49, 54, 73, 58, 7, 187, 3, 6, 59, 10, 34, 13, 85, 84, 70, 45, 49, 54, 76, 69, 73, 58, 6, 196, 6, 59, 10, 34, 15, 73, 83, 79, 45, 56, 56, 53, 57, 45, 49, 73, 34, 7, 111, 107, 6, 59, 8, 84, 91, 11, 59, 0, 59, 6, 59, 7, 59, 9, 59, 11, 59, 12, 64, 10, 59, 8, 59, 10]\n[true, true, true, [\"US-ASCII\", \"ASCII-8BIT\", \"UTF-8\", \"UTF-16\", \"UTF-16LE\", \"ISO-8859-1\"]]\nArgumentError\nArgumentError\n")?
+}

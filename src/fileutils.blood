@@ -4,10 +4,28 @@ priv fn require_fileutils(mut vm: Vm) -> Value needs { RubyRuntime } {
     if vm.constants.lookup("FileUtils").is_some() { return .False }
     eval_library(mut vm, "<internal:fileutils>", r##"
 module FileUtils
+  # Expose only the operations and options implemented by this runtime.
+  COMMANDS = {
+    "mkdir" => %w[mode noop verbose], "mkdir_p" => %w[mode noop verbose],
+    "mkpath" => %w[mode noop verbose], "makedirs" => %w[mode noop verbose],
+    "rm" => %w[force noop verbose], "rm_f" => %w[noop verbose],
+    "rm_r" => %w[force noop verbose secure], "rm_rf" => %w[noop verbose secure],
+    "remove_entry" => [], "remove_entry_secure" => [],
+    "cp" => %w[noop verbose], "mv" => %w[noop verbose],
+    "cd" => %w[verbose], "pwd" => []
+  }.freeze
+  def self.commands; COMMANDS.keys; end
+  def self.options_of(command); COMMANDS[command.to_s].map(&:to_s); end
+  def self.options; COMMANDS.values.flatten.uniq; end
+  def self.have_option?(command, option); options_of(command).include?(option.to_s); end
+  def self.collect_method(option); commands.select { |c| have_option?(c, option) }; end
+
   module_function
 
-  def mkdir_p(list, mode: nil)
+  def mkdir_p(list, mode: nil, noop: false, verbose: false)
     paths = Array(list)
+    puts "mkdir -p #{paths.join(' ')}" if verbose
+    return if noop
     paths.each do |name|
       path = File.path(name)
       next if File.directory?(path)
@@ -23,8 +41,10 @@ module FileUtils
     paths
   end
 
-  def mkdir(list, mode: nil)
+  def mkdir(list, mode: nil, noop: false, verbose: false)
     paths = Array(list)
+    puts "mkdir #{paths.join(' ')}" if verbose
+    return if noop
     paths.each do |name|
       Dir.mkdir(name, mode || 0777)
       File.chmod(mode, name) if mode
@@ -32,8 +52,10 @@ module FileUtils
     paths
   end
 
-  def rm(list, force: false)
+  def rm(list, force: false, noop: false, verbose: false)
     paths = Array(list)
+    puts "#{force ? "rm -f" : "rm"} #{paths.join(' ')}" if verbose
+    return if noop
     paths.each do |path|
       begin
         File.unlink(path)
@@ -44,8 +66,8 @@ module FileUtils
     paths
   end
 
-  def rm_f(list)
-    rm(list, force: true)
+  def rm_f(list, noop: false, verbose: false)
+    rm(list, force: true, noop: noop, verbose: verbose)
   end
 
   def remove_entry(path, force = false)
@@ -77,8 +99,10 @@ module FileUtils
     raise unless force
   end
 
-  def rm_r(list, force: false, secure: false)
+  def rm_r(list, force: false, secure: false, noop: false, verbose: false)
     paths = Array(list)
+    puts "#{force ? "rm -rf" : "rm -r"} #{paths.join(' ')}" if verbose
+    return if noop
     paths.each do |path|
       if secure
         remove_entry_secure(path, force)
@@ -89,11 +113,13 @@ module FileUtils
     paths
   end
 
-  def rm_rf(list, secure: false)
-    rm_r(list, force: true, secure: secure)
+  def rm_rf(list, secure: false, noop: false, verbose: false)
+    rm_r(list, force: true, secure: secure, noop: noop, verbose: verbose)
   end
 
-  def mv(sources, target)
+  def mv(sources, target, noop: false, verbose: false)
+    puts "mv #{Array(sources).join(' ')} #{target}" if verbose
+    return if noop
     Array(sources).each do |source|
       destination = File.directory?(target) ? File.join(target, File.basename(source)) : target
       File.rename(source, destination)
@@ -101,7 +127,9 @@ module FileUtils
     0
   end
 
-  def cp(sources, target)
+  def cp(sources, target, noop: false, verbose: false)
+    puts "cp #{Array(sources).join(' ')} #{target}" if verbose
+    return if noop
     Array(sources).each do |source|
       destination = File.directory?(target) ? File.join(target, File.basename(source)) : target
       raise ArgumentError, "same file" if File.identical?(source, destination)
@@ -116,8 +144,11 @@ module FileUtils
     0
   end
 
-  def cd(path, &block)
+  def cd(path, verbose: false, &block)
+    puts "cd #{path}" if verbose
     Dir.chdir(path, &block)
+  ensure
+    puts "cd -" if verbose && block
   end
 
   def pwd

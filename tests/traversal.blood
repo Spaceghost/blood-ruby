@@ -1,0 +1,124 @@
+namespace blood_ruby
+
+test "product converts arguments and snapshots mutable sources before yielding" {
+    check_ruby(r##"
+        class MatrixInput
+          def method_missing(name, *args)
+            return [:a, :b] if name == :to_ary
+            super
+          end
+        end
+        p [1, 2].product(MatrixInput.new)
+        left = [1, 2]
+        right = [3, 4]
+        rows = []
+        result = left.product(right) do |row|
+          rows << row
+          left.clear
+          right.clear
+          GC.start
+        end
+        p [rows, result.equal?(left)]
+        a = (1..100).to_a
+        p a.product(a, a, a, a, a, a, a, a, a, a) { |row| break row }
+        begin; a.product(a, a, a, a, a, a, a, a, a, a); rescue => e; p e.class; end
+        begin; [1].to_h { MatrixInput.new }; rescue => e; p e.class; end
+        "##, "[[1, :a], [1, :b], [2, :a], [2, :b]]\n[[[1, 3], [1, 4], [2, 3], [2, 4]], true]\n[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\nRangeError\n")?
+}
+
+test "inherited runs once before the class body for named and anonymous classes" {
+    check_ruby(r##"
+        class Base
+          class << self
+            private
+            def inherited(child)
+              p [self.name, child.name, child.superclass == self, child.instance_methods(false)]
+              super
+            end
+          end
+        end
+        class Leaf < Base; def grow; end; end
+        class Leaf; end
+        class Tip < Leaf; end
+        Class.new(Leaf) { p :body }
+        class Locked
+          def self.inherited(child)
+            raise "locked"
+          end
+        end
+        begin; class Guard < Locked; p :body; end; rescue => e; p [e.message, Guard.superclass]; end
+        "##, "[\"Base\", \"Leaf\", true, []]\n[\"Leaf\", \"Tip\", true, []]\n[\"Leaf\", nil, true, []]\n:body\n[\"locked\", Locked]\n")?
+}
+
+test "Enumerable to_h and entries forward arguments and respect block exits" {
+    check_ruby(r##"
+        class Collect
+          include Enumerable
+          def each(n = 0)
+            yield :a, 1 + n
+            yield :b, 2 + n
+          end
+        end
+        p Collect.new.to_h(3)
+        p Collect.new.to_h(3) { |k, v| [v, k] }
+        p Collect.new.to_h { |k,v| break k }
+        p Collect.new.entries(3)
+        class ObjectWithMissing
+          def method_missing(method, *args)
+            super
+          end
+        end
+        begin; [1].to_h { ObjectWithMissing.new }; rescue => e; p e.class; end
+        "##, "{a: 4, b: 5}\n{4 => :a, 5 => :b}\n:a\n[[:a, 4], [:b, 5]]\nTypeError\n")?
+}
+
+test "streamed slices, overlapping windows, size and nonlocal exits" {
+    check_ruby(r##"
+        class Sequence
+          include Enumerable
+          attr_reader :steps
+          def each(start = 0)
+            @steps = 0
+            while @steps < 9
+              @steps += 1
+              yield start + @steps
+            end
+          end
+          def size; 9; end
+        end
+        source = Sequence.new
+        p source.each_slice(2) { |pair| break pair if pair[0] == 3 }
+        p source.steps
+        p source.each_cons(3) { |row| break row }
+        p source.steps
+        p [source.each_slice(2).size, source.each_cons(2).size]
+        p source.each_with_index(6).to_a.first(3)
+        a = [3, 1, 2]
+        enum = a.sort_by!
+        a << 4
+        p [enum.size, enum.each { |n| -n }.equal?(a), a]
+        begin; a.sort_by! { |n| raise "stop" if n == 2; n }; rescue => e; p [e.message, a]; end
+        "##, "[3, 4]\n4\n[1, 2, 3]\n3\n[5, 8]\n[[7, 0], [8, 1], [9, 2]]\n[4, true, [4, 3, 2, 1]]\n[\"stop\", [4, 3, 2, 1]]\n")?
+}
+
+test "shell quoting handles newlines and never performs expansion" {
+    check_ruby(r##"
+        require "shellwords"
+        args = ["Hello world", "bare", "'quoted'", "", "foo\nbar", "a\\b", "éλ", "#", "a;$&|<>*?"]
+        p args.shelljoin.shellsplit == args
+        p Shellwords.split(%q{one "" "two \"words\"" 'a \ b' ab\ c})
+        p Shellwords.join([:symbol, 1, nil, "@user/name"])
+        begin; Shellwords.escape("a\0b"); rescue => e; p e.class; end
+        begin; Shellwords.split("'q"); rescue => e; p e.class; end
+        "##, "true\n[\"one\", \"\", \"two \\\"words\\\"\", \"a \\\\ b\", \"ab c\"]\n\"symbol 1 '' @user/name\"\nArgumentError\nArgumentError\n")?
+}
+
+test "FileUtils advertises supported options and honors dry runs" {
+    check_ruby(r##"
+        require "fileutils"
+        p [FileUtils.commands.include?("cp"), FileUtils.options_of(:mkdir), FileUtils.have_option?(:rm_rf, :noop)]
+        p FileUtils.cp("missing", "output", noop: true)
+        p FileUtils.mv("missing", "output", noop: true)
+        p FileUtils.rm_rf("missing", noop: true, verbose: true)
+        "##, "[true, [\"mode\", \"noop\", \"verbose\"], true]\nnil\nnil\nrm -rf missing\nnil\n")?
+}

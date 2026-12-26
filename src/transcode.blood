@@ -8,7 +8,7 @@ priv fn encoded_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
         .Gb18030 => gb_span(bytes, at),
         .Utf16Be | .Utf16Le | .Utf32Be | .Utf32Le => wide_span(bytes, at, enc),
         .Ascii => if bytes[at] < 128 { 1 } else { 0 },
-        .Latin1 | .Windows1252 | .Binary => 1,
+        .Latin1 | .Windows1252 | .Binary | .Utf16 | .Utf32 => 1,
         _ => japanese_span(bytes, at, enc),
     }
 }
@@ -59,7 +59,7 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
         return problem(mut vm, "EncodingError", "invalid Japanese mapping")
     }
     let replacement = if pack_option(vm, options, "replace") is .String(s) { vm.heap.cells[s].text.clone() }
-                      else if target == .Utf8 || wide_encoding(target) { "�" } else { "?" }
+                      else if target == .Utf8 || !ascii_compatible(target) { "�" } else { "?" }
     let replace_invalid = replace_option(vm, options, "invalid")
     let replace_unknown = replace_option(vm, options, "undef")
     let text = ""
@@ -67,15 +67,28 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
         text = valid
     } else {
         let at: u64 = 0
+        let source = enc
+        // Ruby treats UTF-16 and UTF-32 as opaque bytes until conversion.
+        // Only the decoder consumes a BOM, in either byte order.
+        while at < input.len() && dummy_encoding(source) {
+            let width: u64 = if source == .Utf16 { 2 } else { 4 }
+            if byte_order(input[at..], source) is .Some(actual) {
+                source = actual
+            } else {
+                if !replace_invalid { return problem(mut vm, "Encoding::InvalidByteSequenceError", "missing byte order mark") }
+                text.push(replacement)
+            }
+            at += width
+        }
         while at < input.len() {
-            let width = encoded_span(input, at, enc)
+            let width = encoded_span(input, at, source)
             if width == 0 {
                 if !replace_invalid { return problem(mut vm, "Encoding::InvalidByteSequenceError", "invalid byte sequence in ${encoding_name(enc)}") }
                 text.push(replacement)
-                at += broken_span(input, at, enc)
+                at += broken_span(input, at, source)
                 continue
             }
-            let scalar = decode_scalar(vm, enc, source_table, input[at..at+width])
+            let scalar = decode_scalar(vm, source, source_table, input[at..at+width])
             if scalar == 0xffffffff {
                 if !replace_unknown { return problem(mut vm, "Encoding::UndefinedConversionError", "undefined ${encoding_name(enc)} character") }
                 text.push(replacement)
@@ -85,6 +98,11 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
     }
     let bytes: Vec<u8> = []
     if target == .Utf8 { append_bytes(mut bytes, text, false) }
+    else if dummy_encoding(target) {
+        let output = if target == .Utf16 { Charset.Utf16Be } else { Charset.Utf32Be }
+        if !text.is_empty() { append_wide(mut bytes, output, 0xfeff) }
+        for c in text.chars() { append_wide(mut bytes, output, c) }
+    }
     else if target == .Gb18030 { bytes = gb_encoded(vm.gb, text) }
     else {
         for c in text.chars() {

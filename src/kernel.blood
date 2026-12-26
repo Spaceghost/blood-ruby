@@ -3,12 +3,14 @@ namespace blood_ruby
 priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     if v is .Big(_) | .Rational(_) { return v }
     if v is .Class(k) {
+        if k == vm.basic { return problem(mut vm, "TypeError", "can't copy the root class") }
         if vm.classes[k].attached != .Nil { return problem(mut vm, "TypeError", "can't copy singleton class") }
         let klass = vm.classes[k].clone()
         klass.name = ""
         klass.eigen = NO_SLOT
         let id = vm.classes.len()
         vm.classes.push(klass)
+        copy_constants(mut vm, k, id)
         if vm.classes[k].eigen != NO_SLOT {
             let original = vm.classes[k].eigen
             let eigen = copy_singleton(mut vm, original, .Class(id))
@@ -20,6 +22,7 @@ priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     if id == NO_SLOT { return v }
     if v is .Object(_) && vm.heap.cells[id].klass == vm.fiber_class { return problem(mut vm, "FiberError", "uninitialized fiber") }
     let clone = vm.heap.cells[id].clone()
+    if v is .String(_) && clone.extra is .Symbol(_) { clone.extra = .Nil }
     if v is .Hash(_) {
         clone.keywords = false
         clone.forward_keywords = false
@@ -43,13 +46,35 @@ priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     result
 }
 
+// Constants are keyed by namespace, separately from the class record.
+// Copy only direct entries. Nested classes and modules retain their identity.
+priv fn copy_constants(mut vm: Vm, source: u64, target: u64) {
+    let old = qualified(vm, source, "")
+    let prefix = qualified(vm, target, "")
+    if old == prefix { return }
+    let names: Vec<str> = []
+    for key in vm.constants.keys_view() {
+        if key.starts_with(old) && !key[old.len()..].contains("::") { names.push(key.clone()) }
+    }
+    for key in names {
+        let dest = "$prefix${key[old.len()..]}"
+        let value = vm.constants.lookup(key) ?? Value.Nil
+        if vm.private_constants.contains(key) { vm.private_constants.insert(dest.clone(), true) }
+        if vm.deprecated.contains(key) { vm.deprecated.insert(dest.clone(), true) }
+        if vm.features.autoloads.lookup(key) is .Some(path) { vm.features.autoloads.insert(dest.clone(), path.clone()) }
+        vm.constants.insert(dest, value)
+    }
+}
+
 priv fn copy_singleton(mut vm: Vm, original: u64, obj: Value) -> u64 {
     let id = vm.classes.len()
     let klass = vm.classes[original].clone()
     klass.attached = obj
+    klass.name = ""
     klass.eigen = NO_SLOT
     klass.chain.clear()
     vm.classes.push(klass)
+    copy_constants(mut vm, original, id)
     let chain = local_chain(vm, id)
     vm.classes[id].chain = chain
     id
@@ -61,6 +86,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         if native_hidden(vm, obj, id) { return false }
     }
     if obj is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) { return true }
+    if obj == .Class(7) && name == "all_symbols" { return true }
     if obj == .Class(vm.file_class) && name == "for_fd" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
     if is_regexp(vm, obj) && (name is "source" | "options" | "casefold?" | "match" | "match?" | "names" | "named_captures") { return true }
@@ -100,7 +126,8 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "nesting" => obj == .Class(14),
         "ruby2_keywords_hash" | "ruby2_keywords_hash?" => obj is .Class(k) && inherits(vm, k, 10),
         "parameters" | "arity" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class || class_of(vm, obj) == vm.unbound_class,
-        "call" | "lambda?" | "ruby2_keywords" => obj is .Proc(_),
+        "call" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class,
+        "lambda?" | "ruby2_keywords" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_r" => numeric(obj) || (obj is .String(_) | .Nil),
         "to_int" => numeric(obj),
@@ -194,7 +221,10 @@ priv fn dig(mut vm: Vm, recv: Value, args: [Value]) -> Value needs { RubyRuntime
 priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Option<Value> needs { RubyRuntime } {
     let first = arg_at(args, 0)
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.binding_class {
-        if name == "eval" { return .Some(eval_in(mut vm, id, first)) }
+        if name == "eval" {
+            if args.is_empty() { return .Some(wrong_count(mut vm, 0, 1)) }
+            return .Some(eval_in(mut vm, id, first, args[1..]))
+        }
         if name == "receiver" { return .Some(vm.heap.cells[id].items[1]) }
         if name.starts_with("local_variable") { return .Some(binding_locals(mut vm, id, name, args)) }
     }
@@ -205,9 +235,11 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             .Some(binding_locals(mut vm, cell_id(env), name, args))
         },
         "eval" => {
+            if args.is_empty() { return .Some(wrong_count(mut vm, 0, 1)) }
             let env = if args.len() > 1 && args[1] != .Nil { args[1] } else { capture_binding(mut vm) }
             if class_of(vm, env) != vm.binding_class { return .Some(problem(mut vm, "TypeError", "expected a Binding")) }
-            .Some(eval_in(mut vm, cell_id(env), first))
+            vm.roots.push(env)
+            .Some(eval_in(mut vm, cell_id(env), first, args[std.num.min(args.len(), 2)..]))
         },
         "Rational" => .Some(make_rational(mut vm, args)),
         "Integer" | "Float" | "String" | "Array" | "Hash" => .Some(convert(mut vm, name, args)),
@@ -241,6 +273,9 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             if vm.code.symbols.lookup(key) is .Some(sym) && find_method(vm, recv, sym) is .Some(m) {
                 return .Some(boolean(m.visibility == .Public || truth(arg_at(args, 1))))
             }
+            // An unavailable native method remains listed for reflection,
+            // but cannot be called even by a caller including private APIs.
+            if key is "fork" | "system" { return .Some(.False) }
             if responds(vm, recv, key) { return .Some(.True) }
             if truth(arg_at(args, 1)) && vm.code.symbols.lookup(key) is .Some(sym) &&
                instance_definition(vm, dispatch_class(vm, recv), sym).is_some() { return .Some(.True) }
@@ -275,7 +310,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             if owner == NO_SLOT { return .Some(.Nil) }
             if name == "singleton_class" { return .Some(.Class(owner)) }
             if name == "define_singleton_method" { return .Some(define_closure(mut vm, owner, args, block)) }
-            if name == "instance_eval" && !args.is_empty() { return .Some(eval_under(mut vm, recv, owner, first)) }
+            if name == "instance_eval" && !args.is_empty() { return .Some(eval_under(mut vm, recv, owner, args)) }
             if name == "instance_eval" { return .Some(eval_block(mut vm, recv, owner, block, [recv])) }
             .Some(eval_block(mut vm, recv, owner, block, args))
         },
@@ -349,16 +384,22 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             let curried = Cell { callback: .Curry, extra: recv, meta: count, flag: vm.heap.cells[id].flag }
             .Some(.Proc(alloc(mut vm.heap, curried)))
         },
+        "source_location" if recv is .Proc(_) => {
+            if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+            let id = cell_id(recv)
+            if vm.heap.cells[id].callback == .Bound && vm.heap.cells[id].extra is .Object(method) {
+                return method_operation(mut vm, method, name, args, block)
+            }
+            if vm.heap.cells[id].callback != .Ruby { return .Some(.Nil) }
+            let fun = vm.code.functions[vm.heap.cells[id].meta]
+            let path = string_value(mut vm.heap, vm.code.names[fun.file].clone())
+            .Some(array_value(mut vm.heap, [path, .Int(fun.line.to_i64())]))
+        },
         "lambda?" if recv is .Proc(_) => .Some(boolean(vm.heap.cells[cell_id(recv)].flag)),
         "arity" | "parameters" if recv is .Proc(_) => .Some(proc_signature(mut vm, cell_id(recv), args, name == "arity")),
         "to_sym" | "intern" if recv is .Symbol(_) => .Some(recv),
-        "to_proc" if recv is .Symbol(_) | .Proc(_) => .Some(recv),
         "empty?" if recv is .Symbol(_) => .Some(boolean(method_text(vm, recv).is_empty())),
         "length" | "size" if recv is .Symbol(_) => .Some(.Int(method_text(vm, recv).char_count().to_i64())),
-        "name" | "id2name" if recv is .Symbol(_) => {
-            let text = method_text(vm, recv)
-            .Some(string_value(mut vm.heap, text))
-        },
         "to_i" if recv == .Nil => .Some(.Int(0)),
         "to_f" if recv == .Nil => .Some(.Float(0.0)),
         "to_a" if recv == .Nil => .Some(array_value(mut vm.heap, [])),

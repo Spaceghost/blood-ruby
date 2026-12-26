@@ -37,7 +37,7 @@ priv fn require_stringio(mut vm: Vm) -> Value {
 }
 
 priv fn stream_class(vm: Vm, k: u64) -> bool {
-    k == vm.file_class || (vm.stringio_class != NO_SLOT && k == vm.stringio_class)
+    k == vm.file_class || (vm.stringio_class != NO_SLOT && inherits(vm, k, vm.stringio_class))
 }
 
 priv fn close_stream(mut vm: Vm, id: u64) -> Value needs { std.sys.Fs } {
@@ -182,6 +182,12 @@ priv fn disk_open(path: str, how: std.sys.OpenHow, permissions: u32, flags: i64)
 }
 
 priv fn open_stream(mut vm: Vm, k: u64, args: [Value], allow_descriptor: bool) -> Value needs { RubyRuntime } {
+    initialize_stream(mut vm, k, args, allow_descriptor, .Nil)
+}
+
+// A StringIO subclass calling super already has a receiver and may have
+// assigned instance variables. Attach the stream to that same object.
+priv fn initialize_stream(mut vm: Vm, k: u64, args: [Value], allow_descriptor: bool, existing: Value) -> Value needs { RubyRuntime } {
     let disk = k == vm.file_class
     let n = args.len()
     let options = if n > 0 && args[n-1] is .Hash(_) { n -= 1; args[n] } else { Value.Nil }
@@ -231,19 +237,24 @@ priv fn open_stream(mut vm: Vm, k: u64, args: [Value], allow_descriptor: bool) -
             replace_bytes(mut vm.heap.cells[id], bytes, state.encoding)
         }
     }
-    let id = alloc(mut vm.heap, Cell { klass: k, text: path, extra: backing })
+    let id = if existing is .Object(obj) {
+        vm.heap.cells[obj].extra = backing
+        obj
+    } else { alloc(mut vm.heap, Cell { klass: k, text: path, extra: backing }) }
     remember_stream(mut vm, id, state)
     .Object(id)
 }
 
 priv fn stream_constructor(mut vm: Vm, k: u64, args: [Value], block: Value, allow_descriptor: bool) -> Value needs { RubyRuntime } {
-    let stream = open_stream(mut vm, k, args, allow_descriptor)
+    let stream = if k != vm.file_class && k != vm.stringio_class { construct(mut vm, k, args, .Nil) }
+                 else { open_stream(mut vm, k, args, allow_descriptor) }
+    if vm.signal.kind != .Normal { return .Nil }
     if block == .Nil { return stream }
     let .Object(id) = stream else { return .Nil }
     vm.roots.push(stream)
     let value = call_block(mut vm, block, [stream])
     let _ = close_stream(mut vm, id)
-    if k == vm.stringio_class { vm.heap.cells[id].extra = .Nil }
+    if k != vm.file_class { vm.heap.cells[id].extra = .Nil }
     let _ = vm.roots.pop() ?? Value.Nil
     value
 }

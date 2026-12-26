@@ -2,6 +2,24 @@ namespace blood_ruby
 
 // Non-ASCII-compatible Unicode encodings always retain their octets, even
 // for an all-zero high byte. The byte order is part of the encoding.
+priv fn dummy_encoding(enc: Charset) -> bool { enc is .Utf16 | .Utf32 }
+
+priv fn ascii_compatible(enc: Charset) -> bool { !wide_encoding(enc) && !dummy_encoding(enc) }
+
+priv fn byte_order(input: [u8], enc: Charset) -> Option<Charset> {
+    if enc == .Utf16 && input.len() >= 2 {
+        let bom = std.bytes.load_u16_be(input, 0)
+        if bom == 0xfeff { return .Some(.Utf16Be) }
+        if bom == 0xfffe { return .Some(.Utf16Le) }
+    }
+    if enc == .Utf32 && input.len() >= 4 {
+        let bom = std.bytes.load_u32_be(input, 0)
+        if bom == 0xfeff { return .Some(.Utf32Be) }
+        if bom == 0xfffe0000 { return .Some(.Utf32Le) }
+    }
+    .None
+}
+
 priv fn wide_encoding(enc: Charset) -> bool {
     enc is .Utf16Be | .Utf16Le | .Utf32Be | .Utf32Le
 }

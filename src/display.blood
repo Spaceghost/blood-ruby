@@ -49,10 +49,22 @@ priv fn symbol_text(s: str) -> str {
         "<" | ">" | "<=" | ">=" | "<=>" | "[]" | "[]=" | "`" => { return s.clone() },
         _ => (),
     }
+    if byte_at(s, 0) == '$' {
+        let ch = byte_at(s, 1)
+        if s.len() == 2 && (ch is '!' | '?' | ':' | '"' | '&' | '~' | '`' | '\'' | '+' |
+           '/' | '\\' | ';' | ',' | '.' | '=' | '*' | '@' | '$' | '<' | '>' | '_') { return s.clone() }
+        if ch == '-' && ident(byte_at(s, 2)) && s[2..].char_count() == 1 { return s.clone() }
+        if digit(ch) && (s.len() == 2 || ch != '0') {
+            for i in 2..s.len() {
+                if !digit(s.byte(i)) { return quoted_text(s) }
+            }
+            return s.clone()
+        }
+    }
     let start: u64 = if s.starts_with("@@") { 2 } else if s.starts_with("@") || s.starts_with("$$") { 1 } else { 0 }
     if !letter(byte_at(s, start)) { return quoted_text(s) }
     for i in start+1..s.len() {
-        if !ident(s.byte(i)) && !(i + 1 == s.len() && (s.byte(i) is '?' | '!' | '=')) {
+        if !ident(s.byte(i)) && !(start == 0 && i + 1 == s.len() && (s.byte(i) is '?' | '!' | '=')) {
             return quoted_text(s)
         }
     }
@@ -73,7 +85,7 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
             if inspect { "($n/$d)" } else { "$n/$d" }
         },
         .String(i) => if inspect { inspect_string(vm.heap.cells[i]) } else { vm.heap.cells[i].text.clone() },
-        .Symbol(i) => if inspect { ":${symbol_text(vm.code.names[i])}" } else { vm.code.names[i].clone() },
+        .Symbol(i) => if inspect { ":${inspect_symbol(vm, i)}" } else { vm.code.names[i].clone() },
         .Class(k) => vm.classes[k].name.clone(),
         .Proc(_) => "#<Proc>",
         .Object(i) => {

@@ -22,7 +22,13 @@ priv fn gen_defined(mut b: Builder, mut prog: Program, nodes: Vec<Node>, start: 
     let label: str = match n.k {
         .Ivar => if key.starts_with("@@") { "class variable" } else { "instance-variable" },
         .Global => "global-variable",
-        .Const => { key = constant_path(nodes, id); "constant" },
+        .Const => {
+            if n.a != 0 && (nodes[n.a].k == .Receiver || (nodes[n.a].k == .Name && resolve(b, nodes[n.a].text).1 != NO_SLOT)) {
+                generate(mut b, mut prog, nodes, n.a, dst)?
+                target = NO_SLOT
+            } else { key = constant_path(nodes, id) }
+            "constant"
+        },
         .Name => if resolve(b, key).1 != NO_SLOT { "local-variable" } else { "method" },
         .Send | .SafeSend => {
             if n.a != 0 {
@@ -89,7 +95,15 @@ priv fn is_defined(vm: Vm, f: Frame, ins: Instruction) -> bool {
         "class variable" => class_var_owner(vm, f.owner, key) != NO_SLOT,
         "global-variable" => vm.globals.contains(key) || text == "$$!" || text == "$$~" ||
             ((text is "$$`" | "$$'") && vm.last_match != .Nil) || read_global(vm, text, key) != .Nil,
-        "constant" => defined_constant(vm, f, text).is_some(),
+        "constant" => {
+            if ins.w != NO_SLOT { return defined_constant(vm, f, text).is_some() }
+            let .Class(owner) = vm.regs[f.base+ins.x] else { return false }
+            for k in ancestors(vm, owner) {
+                let path = qualified(vm, k, text)
+                if vm.constants.contains(path) { return !vm.private_constants.contains(path) }
+            }
+            false
+        },
         "yield" => f.block_given,
         "super" => super_method(vm, f.receiver, f.owner, f.called).is_some(),
         "method" => {

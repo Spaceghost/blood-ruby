@@ -20,6 +20,7 @@ priv fn kernel_functions() -> str {
 
 priv fn native_names(owner: str, private_names: bool) -> str {
     if private_names {
+        if owner == "Class" { return " inherited initialize " }
         if owner == "BasicObject" { return " initialize " }
         if owner == "Module" { return " ruby2_keywords " }
         if owner == "Kernel" { return "${kernel_functions()} respond_to_missing?" }
@@ -39,14 +40,14 @@ priv fn native_names(owner: str, private_names: bool) -> str {
             """,
         "Struct" => " [] []= members size length to_a to_h each each_pair values ",
         "String" => """
-             unpack unpack1 + * delete delete! count tr! tr_s tr_s! squeeze squeeze! length size empty? [] []= encoding bytesize getbyte valid_encoding?
+             unpack unpack1 + * delete delete! count tr! tr_s tr_s! squeeze squeeze! length size empty? == === [] []= encoding bytesize getbyte valid_encoding?
              force_encoding encode encode! byteslice setbyte ascii_only? scrub scrub! to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub
              sub match? start_with? end_with? strip replace to_sym intern succ tr << concat dump prepend append_as_bytes
              insert slice! gsub! sub! clear slice b reverse swapcase strip! downcase! upcase! capitalize
-             capitalize! center ljust rjust to_r
+             capitalize! swapcase! casecmp casecmp? center ljust rjust to_r
             """,
         "Array" => """
-             pack length size empty? [] []= to_a to_ary each map select push pop join shift unshift
+             pack product sort_by! length size empty? [] []= to_a to_ary each map select push pop join shift unshift
              delete include? first last clear sort reverse replace concat <<
             """,
         "File" => """
@@ -61,13 +62,14 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              each each_pair keys values key? has_key? include? delete fetch clear merge update default
              default= default_proc default_proc= values_at fetch_values compact compact! except slice
             """,
-        "Enumerable" =>  " map select reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
+        "Enumerator" => " size each with_index with_object ",
+        "Enumerable" =>  " to_h entries map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
         "Range" => " begin end exclude_end? each include? to_a ",
-        "Numeric" => " coerce ",
-        "Integer" => " size chr bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ upto downto ",
+        "Numeric" => " coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",
+        "Integer" => " size chr bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ next pred upto downto ",
         "Float" => " to_i to_f nan? finite? infinite? ceil floor round ",
-        "Symbol" => " empty? size length name id2name to_sym to_proc ",
-        "Proc" => " call yield [] arity parameters lambda? to_proc curry ruby2_keywords ",
+        "Symbol" => " empty? size length name id2name to_s to_sym intern to_proc [] slice upcase downcase capitalize swapcase succ next start_with? end_with? match match? =~ casecmp casecmp? encoding == === <=> ",
+        "Proc" => " call yield [] arity parameters source_location lambda? to_proc curry ruby2_keywords ",
         "Fiber" => " resume alive? blocking? storage storage= raise kill ",
         "Module" => """
              name singleton_class? autoload autoload? ancestors included_modules include prepend include? const_get const_set const_defined?
@@ -105,6 +107,12 @@ priv fn instance_query(mut vm: Vm, k: u64, query: str, args: [Value]) -> Value {
     let required: u64 = if listing { 0 } else { 1 }
     if args.len() < required || args.len() > required+1 { return wrong_count(mut vm, args.len(), required) }
     let chain: Vec<u64> = if args.len() == required || truth(args[required]) { ancestors(vm, k) } else { [k] }
+    // Object#private_methods(false) includes methods defined directly on
+    // the object's class as well as those on its singleton class.
+    if args.len() > required && !truth(args[required]) &&
+       (query is "public_methods" | "protected_methods" | "private_methods") && vm.classes[k].attached != .Nil {
+        chain.push(class_of(vm, vm.classes[k].attached))
+    }
     if listing {
         let names: Vec<Value> = []
         let seen: Map<u64, bool> = Map.new()
@@ -283,6 +291,21 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
         if a.owner != b.owner || a.kind != b.kind || a.closure != b.closure { return false }
         if a.id == b.id { return true }
         if a.kind == .Native && native_identity(vm, recv, vm.code.names[a.id]) == native_identity(vm, recv, vm.code.names[b.id]) { return true }
+        if a.kind == .Native && a.owner == 14 {
+            let x_name = vm.code.names[a.id]
+            let y_name = vm.code.names[b.id]
+            if (x_name is "module_eval" | "class_eval") && (y_name is "module_eval" | "class_eval") { return true }
+            if (x_name is "module_exec" | "class_exec") && (y_name is "module_exec" | "class_exec") { return true }
+        }
+        if a.kind == .Native && a.owner == 8 {
+            let left_name = vm.code.names[a.id]
+            let right_name = vm.code.names[b.id]
+            if (left_name is "==" | "===") && (right_name is "==" | "===") { return true }
+            return (left_name is "slice" | "[]") && (right_name is "slice" | "[]")
+        }
+        if a.kind == .Native && a.owner == 7 {
+            return symbol_operation(vm.code.names[a.id]) == symbol_operation(vm.code.names[b.id])
+        }
         if a.kind == .Native && a.owner == vm.match_class {
             let first = vm.code.names[a.id]
             let second = vm.code.names[b.id]
@@ -293,7 +316,10 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
         if a.kind == .Native && a.owner == vm.enumerable {
             let first = vm.code.names[a.id]
             let second = vm.code.names[b.id]
-            return (first is "inject" | "reduce") && (second is "inject" | "reduce")
+            return ((first is "inject" | "reduce") && (second is "inject" | "reduce")) ||
+                   ((first is "to_a" | "entries") && (second is "to_a" | "entries")) ||
+                   ((first is "map" | "collect") && (second is "map" | "collect")) ||
+                   ((first is "select" | "filter") && (second is "select" | "filter"))
         }
         return false
     }

@@ -56,6 +56,8 @@ priv struct Cell {
 priv struct Heap {
     cells: Vec<Cell> = []
     free: Vec<u64> = []
+    finalizers: Vec<Finalizer> = []
+    ready_finalizers: Vec<Finalizer> = []
     parked: Map<u64, Suspension> = Map.new()
     saved_methods: Map<u64, Method> = Map.new()
     limit: u64 = 2048
@@ -114,6 +116,7 @@ priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snaps
     // Prune pairs after all ordinary edges have been traced and before
     // clearing any marks or returning indices to the free list.
     for id in weak_maps { prune_weak_map(mut h, classes, id) }
+    queue_finalizers(mut h, false)
     h.free.clear()
     let live: u64 = 0
     for i in 0..h.cells.len() {

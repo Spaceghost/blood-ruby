@@ -1,7 +1,7 @@
 namespace blood_ruby
 
 @derive(Copy, Eq)
-priv enum Charset { Utf8, Ascii, Binary, Gb18030, Latin1, Windows1252, EucJp, ShiftJis, Windows31J, Utf16Be, Utf16Le, Utf32Be, Utf32Le }
+priv enum Charset { Utf8, Ascii, Binary, Gb18030, Latin1, Windows1252, EucJp, ShiftJis, Windows31J, Utf16, Utf32, Utf16Be, Utf16Le, Utf32Be, Utf32Le }
 
 priv fn encoding_key(enc: Charset) -> str {
     match enc {
@@ -9,6 +9,7 @@ priv fn encoding_key(enc: Charset) -> str {
         .Gb18030 => "Encoding::GB18030", .Latin1 => "Encoding::ISO_8859_1", .EucJp => "Encoding::EUC_JP",
         .Windows1252 => "Encoding::Windows_1252",
         .ShiftJis => "Encoding::SHIFT_JIS", .Windows31J => "Encoding::Windows_31J",
+        .Utf16 => "Encoding::UTF_16", .Utf32 => "Encoding::UTF_32",
         .Utf16Be => "Encoding::UTF_16BE", .Utf16Le => "Encoding::UTF_16LE",
         .Utf32Be => "Encoding::UTF_32BE", .Utf32Le => "Encoding::UTF_32LE",
     }
@@ -19,8 +20,14 @@ priv fn encoding_name(enc: Charset) -> str {
         .Utf8 => "UTF-8", .Ascii => "US-ASCII", .Binary => "ASCII-8BIT", .Gb18030 => "GB18030",
         .Latin1 => "ISO-8859-1", .Windows1252 => "Windows-1252",
         .EucJp => "EUC-JP", .ShiftJis => "Shift_JIS", .Windows31J => "Windows-31J",
+        .Utf16 => "UTF-16", .Utf32 => "UTF-32",
         .Utf16Be => "UTF-16BE", .Utf16Le => "UTF-16LE", .Utf32Be => "UTF-32BE", .Utf32Le => "UTF-32LE",
     }
+}
+
+priv fn supported_encodings() -> Vec<Charset> {
+    [.Utf8, .Ascii, .Binary, .Gb18030, .Latin1, .Windows1252, .EucJp, .ShiftJis, .Windows31J,
+     .Utf16Be, .Utf16Le, .Utf32Be, .Utf32Le, .Utf16, .Utf32]
 }
 
 priv fn init_encodings(mut vm: Vm, error: u64) {
@@ -30,9 +37,7 @@ priv fn init_encodings(mut vm: Vm, error: u64) {
     let _ = create_class(mut vm, "Encoding::CompatibilityError", parent, false)
     let _ = create_class(mut vm, "Encoding::InvalidByteSequenceError", parent, false)
     let _ = create_class(mut vm, "Encoding::UndefinedConversionError", parent, false)
-    let names: Vec<Charset> = [.Utf8, .Ascii, .Binary, .Gb18030, .Latin1, .Windows1252, .EucJp, .ShiftJis, .Windows31J,
-                                .Utf16Be, .Utf16Le, .Utf32Be, .Utf32Le]
-    for enc in names {
+    for enc in supported_encodings() {
         let value = Value.Object(alloc(mut vm.heap, Cell { klass: cls, encoding: enc, text: encoding_name(enc), frozen: true }))
         vm.constants.insert(encoding_key(enc), value)
         if enc == .Binary { vm.constants.insert("Encoding::BINARY", value) }
@@ -62,6 +67,8 @@ priv fn charset(vm: Vm, arg: Value) -> Option<Charset> {
         if name is "EXTERNAL" | "FILESYSTEM" { return .Some(vm.external) }
         if name == "INTERNAL" { return vm.internal }
         if name is "ASCII" | "US-ASCII" { return .Some(.Ascii) }
+        if name == "UTF-16" { return .Some(.Utf16) }
+        if name == "UTF-32" { return .Some(.Utf32) }
         if name == "UTF-16LE" { return .Some(.Utf16Le) }
         if name == "UTF-16BE" { return .Some(.Utf16Be) }
         if name == "UTF-32LE" { return .Some(.Utf32Le) }
@@ -78,6 +85,14 @@ priv fn charset(vm: Vm, arg: Value) -> Option<Charset> {
 }
 
 priv fn encoding_class_method(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "list" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let list: Vec<Value> = []
+        for enc in supported_encodings() {
+            if vm.constants.lookup(encoding_key(enc)) is .Some(value) { list.push(value) }
+        }
+        return array_value(mut vm.heap, list)
+    }
     if name == "default_internal" || name == "default_external" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         if name == "default_internal" {
@@ -135,7 +150,7 @@ priv fn replace_bytes(mut cell: Cell, bytes: [u8], enc: Charset) {
     cell.encoding = enc
     cell.octets = false
     if (try std.text.from_utf8_slice(bytes)) is .Ok(text) {
-        if enc == .Utf8 || (!wide_encoding(enc) && text.is_ascii()) {
+        if enc == .Utf8 || (ascii_compatible(enc) && text.is_ascii()) {
             cell.text = text
             return
         }
@@ -175,7 +190,7 @@ priv fn inspect_string(cell: Cell) -> str {
             let width = utf8_span(bytes, i)
             if width != 0 { i += width; continue }
         }
-        if c >= 127 || (cell.encoding == .Binary && c < 32 && !(c is 7 | 8 | 9 | 10 | 11 | 12 | 13 | 27)) {
+        if dummy_encoding(cell.encoding) || c >= 127 || (cell.encoding == .Binary && c < 32 && !(c is 7 | 8 | 9 | 10 | 11 | 12 | 13 | 27)) {
             if i > start {
                 let part = quoted_text(std.text.from_utf8_slice(bytes[start..i]) ?? "")
                 out.push(part[1..part.len()-1])
@@ -203,7 +218,7 @@ priv fn bytes_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
         if !vm.heap.cells[id].octets || enc is .Binary | .Latin1 | .Windows1252 { return .True }
         return boolean(encoded_bytes_valid(string_bytes(vm.heap.cells[id]), enc))
     }
-    if name == "ascii_only?" { return boolean(!wide_encoding(enc) && vm.heap.cells[id].text.is_ascii()) }
+    if name == "ascii_only?" { return boolean(ascii_compatible(enc) && vm.heap.cells[id].text.is_ascii()) }
     if name == "bytesize" { return .Int(bytesize(vm.heap.cells[id]).to_i64()) }
     if name == "getbyte" && !vm.heap.cells[id].octets {
         let s = vm.heap.cells[id].text
@@ -243,7 +258,7 @@ priv fn bytes_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
             source = from
             options = arg_at(args, 2)
         }
-        if (!vm.heap.cells[id].text.is_ascii() || wide_encoding(source) || wide_encoding(target)) &&
+        if (!vm.heap.cells[id].text.is_ascii() || !ascii_compatible(source) || !ascii_compatible(target)) &&
            (source != target || replace_option(vm, options, "invalid")) {
             return transcode(mut vm, id, bytes, source, target, options, name == "encode!")
         }
@@ -266,7 +281,7 @@ priv fn concat_bytes(mut vm: Vm, i: u64, j: u64, in_place: bool) -> Value {
         vm.heap.cells[i].octets = octets
         return .String(i)
     }
-    if enc != other && (wide_encoding(enc) || wide_encoding(other)) {
+    if enc != other && (!ascii_compatible(enc) || !ascii_compatible(other)) {
         if vm.heap.cells[i].text.is_empty() && !vm.heap.cells[j].text.is_empty() { enc = other }
         else if !vm.heap.cells[j].text.is_empty() {
             return problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings")

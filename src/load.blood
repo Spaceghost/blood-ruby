@@ -1,6 +1,7 @@
 namespace blood_ruby
 
 priv struct SearchPaths {
+    executable: str = "blood-ruby"
     pid: i64 = 0
     dirs: Vec<str> = []
     gems: Vec<str> = []
@@ -24,8 +25,9 @@ priv fn append_paths(mut dirs: Vec<str>, text: str) {
     }
 }
 
-priv fn environment_paths() -> SearchPaths needs { std.sys.Env, std.sys.Process } {
+priv fn environment_paths() -> SearchPaths needs { std.os.Libc, std.sys.Env, std.sys.Process } {
     let paths = SearchPaths { env: std.sys.Env.vars(), pid: std.sys.Process.pid().to_i64() }
+    if (try std.os.self_path()) is .Ok(file) { paths.executable = file }
     if std.sys.Env.var("RUBYLIB") is .Some(dirs) { append_paths(mut paths.dirs, dirs) }
     let home = gem_home()
     if !home.is_empty() { paths.gems.push(home) }
@@ -35,6 +37,8 @@ priv fn environment_paths() -> SearchPaths needs { std.sys.Env, std.sys.Process 
 
 priv fn install_paths(mut vm: Vm, paths: SearchPaths) {
     vm.pid = paths.pid
+    vm.executable = paths.executable.clone()
+    init_rbconfig(mut vm)
     let env = alloc(mut vm.heap, Cell {})
     for pair in paths.env {
         let key = alloc(mut vm.heap, Cell { text: pair.0.clone(), frozen: true })
@@ -164,7 +168,10 @@ priv fn load_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
         if !reload && !relative && (feature is "etc" | "etc.rb" | "etc.so") && std.os.target() is .Linux {
             return require_etc(mut vm)
         }
+        if !reload && !relative && (feature is "zlib" | "zlib.rb" | "zlib.so") { return require_zlib(mut vm) }
         if !reload && !relative && (feature is "strscan" | "strscan.rb" | "strscan.so") { return require_strscan(mut vm) }
+        if !reload && !relative && (feature is "shellwords" | "shellwords.rb") { return require_shellwords(mut vm) }
+        if !reload && !relative && (feature is "forwardable" | "forwardable.rb") { return require_forwardable(mut vm) }
         if !reload && !relative && (feature is "ipaddr" | "ipaddr.rb") { return require_ipaddr(mut vm) }
         if !reload && !relative && (feature is "socket" | "socket.rb" | "socket.so") { return require_socket(mut vm) }
         if !reload && !relative && (feature is "bigdecimal" | "bigdecimal.rb") { return require_bigdecimal(mut vm, false) }
@@ -315,15 +322,20 @@ priv fn eval_library(mut vm: Vm, file: str, source: str) needs { RubyRuntime } {
 // Report only values the interpreter actually provides. There is no
 // CRuby C ABI, ruby.h directory or shared libruby in a Blood installation.
 priv fn init_rbconfig(mut vm: Vm) {
-    let _ = create_class(mut vm, "RbConfig", 0, true)
+    let rbconfig = create_class(mut vm, "RbConfig", 0, true)
+    let owner = singleton_owner(mut vm, .Class(rbconfig))
+    native_methods(mut vm, owner, "ruby", .Public)
     let platform = platform_name()
     let dash = platform.find("-") ?? platform.len()
-    let ruby = "blood-ruby"
+    let parent = std.path.parent(vm.executable) ?? "."
+    let dir = if parent.is_empty() { "." } else { parent }
+    let file = std.path.file_name(vm.executable) ?? "blood-ruby"
     let exe = if std.os.target() is .Windows { ".exe" } else { "" }
+    let ruby = if exe.is_empty() { file.clone() } else { file.strip_suffix(exe) ?? file.clone() }
     let options: Vec<(str, str)> = [
         ("ruby_version", RUBY_TARGET.clone()), ("arch", platform.clone()), ("host", platform.clone()),
         ("host_cpu", platform[..dash].clone()), ("host_os", platform[dash+1..].clone()),
-        ("ruby_install_name", ruby.clone()), ("RUBY_INSTALL_NAME", ruby), ("EXEEXT", exe),
+        ("bindir", dir), ("ruby_install_name", ruby.clone()), ("RUBY_INSTALL_NAME", ruby), ("EXEEXT", exe),
     ]
     let config = alloc(mut vm.heap, Cell {})
     for pair in options {

@@ -7,6 +7,62 @@ priv fn enumerator(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
     .Object(alloc(mut vm.heap, cell))
 }
 
+priv fn window_size(mut vm: Vm, name: str, args: [Value]) -> i64 needs { RubyRuntime } {
+    if args.len() != 1 {
+        let _ = wrong_count(mut vm, args.len(), 1)
+        return 0
+    }
+    let value = implicit_int(mut vm, args[0])
+    if vm.signal.kind != .Normal { return 0 }
+    let .Int(size) = value else {
+        let _ = too_large(mut vm)
+        return 0
+    }
+    if size <= 0 {
+        let msg = if name == "each_slice" { "invalid slice size" } else { "invalid size" }
+        let _ = problem(mut vm, "ArgumentError", msg)
+        return 0
+    }
+    size
+}
+
+// Built-in enumerators compute their size on demand. Explicit enum_for
+// and to_enum use the caller's size block or report an unknown size.
+priv fn enumerator_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
+    let cell = vm.heap.cells[id]
+    if cell.items.len() < 2 || !(cell.extra is .Array(_)) { return .Nil }
+    let args = vm.heap.cells[cell_id(cell.extra)].items.clone()
+    if cell.flag {
+        let block = cell.items[0]
+        if block == .Nil { return .Nil }
+        return call_block(mut vm, block, args)
+    }
+    let name = vm.code.names[cell.meta].clone()
+    let source = cell.items[1]
+    if name is "find" | "take_while" | "drop_while" { return .Nil }
+    let n: i64 = 0
+    if iteration(vm, source, name, args) is .Some(it) {
+        if it.source == .Strings || it.count > std.i64.MAX.to_u64() { return .Nil }
+        n = it.count.to_i64()
+    } else {
+        if name == "with_index" || name == "with_object" || object_is_a(vm, source, vm.enumerable) {
+            let sym = symbol_id(mut vm, "size")
+            if find_method(vm, source, sym).is_some() || (source is .Object(i) && vm.heap.cells[i].klass == vm.enum_class) {
+                let result = send(mut vm, source, sym, [], .Nil)
+                let .Int(count) = result else { return result }
+                n = count
+            } else { return .Nil }
+        } else { return .Nil }
+    }
+    if name == "each_slice" || name == "each_cons" {
+        let step = int_or(arg_at(args, 0), 0)
+        if step <= 0 { return .Nil }
+        if name == "each_cons" { return .Int(if step > n { 0 } else { n-step+1 }) }
+        return .Int(if n == 0 { 0 } else { (n-1)/step+1 })
+    }
+    .Int(n)
+}
+
 // Drive the original method only when the enumerator is consumed. An each
 // forwarding its block directly must preserve the number of yielded values.
 priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
@@ -31,7 +87,11 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         if block == .Nil { return recv }
         return each_source(mut vm, recv, args, block)
     }
-    let streamed = name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
+    let windows = name is "each_slice" | "each_cons"
+    let width = if windows { window_size(mut vm, name, args) } else { 0 }
+    if vm.signal.kind != .Normal { return .Nil }
+    if windows && block == .Nil { return enumerator(mut vm, recv, name, [.Int(width)]) }
+    let streamed = windows || name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
                    name == "with_object" || name == "each_with_object" || name == "select" || name == "reject"
     if streamed && block == .Nil { return enumerator(mut vm, recv, name, args) }
     if name == "sum" && args.len() > 1 {
@@ -40,7 +100,7 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     let reducing = name == "inject" || name == "reduce"
     let reducer = if reducing { reduce_method(mut vm, args, block != .Nil) } else { Value.Nil }
     if vm.signal.kind != .Normal { return .Nil }
-    let out = array_value(mut vm.heap, [])
+    let out = if name == "to_h" { Value.Hash(alloc(mut vm.heap, Cell {})) } else { array_value(mut vm.heap, []) }
     if reducing {
         let base = if reducer is .Symbol(_) { args.len() > 1 } else { !args.is_empty() }
         vm.heap.cells[cell_id(out)].items = [reducer]
@@ -50,9 +110,9 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         vm.heap.cells[cell_id(out)].items = [if args.is_empty() { Value.Int(0) } else { args[0] }, Value.Float(0.0)]
     }
     let first = arg_at(args, 0)
-    let initial = if name == "with_index" { int_or(first, 0) } else { 0 }
+    let initial = if name == "with_index" { int_or(first, 0) } else { width }
     let callback = Value.Proc(alloc(mut vm.heap, Cell {
-        callback: .Iterate, text: if streamed || reducing || name == "sum" { name.clone() } else { "to_a" },
+        callback: .Iterate, text: if streamed || reducing || name == "sum" || name == "to_h" { name.clone() } else { "to_a" },
         items: [out, block, first], meta: initial.to_u64(),
     }))
     let top = vm.roots.len()
@@ -61,9 +121,12 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     // An Enumerator can have its own each. Respect it while driving
     // Enumerable methods, including an override which forwards to super.
     let key = symbol_id(mut vm, "each")
+    let forwarded: Vec<Value> = if name is "to_h" | "to_a" | "entries" | "each_with_index" { args.to_vec() } else { [] }
     let result = if find_method(vm, recv, key) is .Some(m) {
-        invoke_method(mut vm, m, recv, [], callback)
-    } else { each_source(mut vm, recv, [], callback) }
+        invoke_method(mut vm, m, recv, forwarded, callback)
+    } else if recv is .Range(_) {
+        enumerate(mut vm, recv, "each", forwarded, callback)
+    } else { each_source(mut vm, recv, forwarded, callback) }
     vm.roots.truncate(top)
     if vm.signal.kind != .Normal { return .Nil }
     if reducing { return arg_at(vm.heap.cells[cell_id(out)].items, 1) }
@@ -72,8 +135,15 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         return finish_sum(items[0], floating(vm.heap, items[1]))
     }
     if name == "with_object" || name == "each_with_object" { return first }
-    if name == "with_index" || name == "each_with_index" { return result }
-    if streamed || name == "to_a" || name == "entries" { return out }
+    if windows {
+        if name == "each_slice" && !vm.heap.cells[cell_id(out)].items.is_empty() {
+            let _ = call_block(mut vm, block, [out])
+        }
+        return recv
+    }
+    if name == "each_with_index" { return recv }
+    if name == "with_index" { return result }
+    if streamed || name == "to_h" || name == "to_a" || name == "entries" { return out }
     vm.roots.push(out)
     enumerate(mut vm, out, name, args, block)
 }
@@ -83,8 +153,7 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
     let mode = vm.heap.cells[id].callback
     if mode == .Bound {
         if target is .Symbol(sym) {
-            if args.is_empty() { return wrong_count(mut vm, 0, 1) }
-            return send(mut vm, args[0], sym, args[1..], given)
+            return symbol_call(mut vm, sym, args, given)
         }
         let method = cell_id(target)
         let recv = vm.heap.cells[method].extra
@@ -107,6 +176,28 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
     let block = vm.heap.cells[id].items[1]
     let first = vm.heap.cells[id].items[2]
     let item = if args.len() > 1 { array_value(mut vm.heap, args.to_vec()) } else { arg_at(args, 0) }
+    if name == "each_slice" || name == "each_cons" {
+        vm.heap.cells[out].items.push(item)
+        let width = vm.heap.cells[id].meta
+        if vm.heap.cells[out].items.len() == width {
+            let values = vm.heap.cells[out].items.clone()
+            vm.heap.cells[out].items = if name == "each_cons" { values.slice(1, width) } else { [] }
+            let row = array_value(mut vm.heap, values)
+            let _ = call_block(mut vm, block, [row])
+        }
+        return .Nil
+    }
+    if name == "to_h" {
+        let top = vm.roots.len()
+        vm.roots.push(item)
+        let pair = if block == .Nil { item } else { call_block(mut vm, block, [item]) }
+        if vm.signal.kind == .Normal {
+            vm.roots.push(pair)
+            hash_pair(mut vm, out, pair, NO_SLOT)
+        }
+        vm.roots.truncate(top)
+        return .Nil
+    }
     if name == "with_index" || name == "each_with_index" {
         let index = vm.heap.cells[id].meta
         vm.heap.cells[id].meta = index.wrapping_add(1)

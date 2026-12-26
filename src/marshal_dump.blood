@@ -5,6 +5,7 @@ priv struct MarshalWriter {
     limit: i64 = -1
     count: u64 = 0
     symbols: Map<str, u64> = Map.new()
+    encoded_symbols: Map<u64, u64> = Map.new()
     objects: Map<u64, u64> = Map.new()
     classes: Map<u64, u64> = Map.new()
     floats: Map<u64, u64> = Map.new()
@@ -41,7 +42,7 @@ priv fn dump_symbol(mut w: MarshalWriter, name: str) {
         dump_long(mut w, index.to_i64())
         return
     }
-    let count = w.symbols.len()
+    let count = w.symbols.len() + w.encoded_symbols.len()
     w.symbols.insert(name.clone(), count)
     let utf8 = !name.is_ascii()
     if utf8 { w.data.push('I') }
@@ -52,6 +53,34 @@ priv fn dump_symbol(mut w: MarshalWriter, name: str) {
         dump_symbol(mut w, "E")
         w.data.push('T')
     }
+}
+
+// The wire format has one symbol index space. Only UTF-8 and US-ASCII
+// names share the method-name table. Raw bytes can also name distinct
+// symbols in different encodings, so keep those keyed by interned ID.
+priv fn dump_symbol_key(vm: Vm, mut w: MarshalWriter, key: u64) {
+    if vm.symbol_names.lookup(key) is .Some(name) && name is .String(id) {
+        let cell = vm.heap.cells[id]
+        if !(cell.encoding is .Utf8 | .Ascii) {
+            if w.encoded_symbols.lookup(key) is .Some(index) {
+                w.data.push(';')
+                dump_long(mut w, index.to_i64())
+                return
+            }
+            let count = w.symbols.len() + w.encoded_symbols.len()
+            w.encoded_symbols.insert(key, count)
+            if cell.encoding != .Binary { w.data.push('I') }
+            w.data.push(':')
+            dump_long(mut w, bytesize(cell).to_i64())
+            append_bytes(mut w.data, cell.text, cell.octets)
+            if cell.encoding != .Binary {
+                dump_long(mut w, 1)
+                dump_charset(mut w, cell.encoding)
+            }
+            return
+        }
+    }
+    dump_symbol(mut w, vm.code.names[key])
 }
 
 priv fn dump_charset(mut w: MarshalWriter, enc: Charset) {
@@ -145,7 +174,7 @@ priv fn dump_extensions(mut vm: Vm, mut w: MarshalWriter, id: u64) {
 priv fn dump_fields(mut vm: Vm, mut w: MarshalWriter, fields: [Value], depth: u64) needs { RubyRuntime } {
     for i in 0..fields.len()/2 {
         let .Symbol(key) = fields[i*2] else { continue }
-        dump_symbol(mut w, vm.code.names[key])
+        dump_symbol_key(vm, mut w, key)
         dump_value(mut vm, mut w, fields[i*2+1], depth)
         if vm.signal.kind != .Normal { return }
     }
@@ -182,7 +211,7 @@ priv fn dump_struct(mut vm: Vm, mut w: MarshalWriter, obj: Value, k: u64, depth:
     for i in 0..size {
         let key = vm.classes[base].members[i].name
         let field = vm.classes[base].members[i].field
-        dump_symbol(mut w, vm.code.names[key])
+        dump_symbol_key(vm, mut w, key)
         let item = field_read(fields, field)
         dump_value(mut vm, mut w, item, depth)
         if vm.signal.kind != .Normal { return }
@@ -253,7 +282,7 @@ priv fn dump_object(mut vm: Vm, mut w: MarshalWriter, obj: Value, depth: u64) ne
         dump_long(mut w, count.to_i64())
         for i in 0..count {
             let key = vm.classes[layout].members[i].name
-            dump_symbol(mut w, vm.code.names[key])
+            dump_symbol_key(vm, mut w, key)
             let value = arg_at(vm.heap.cells[id].items, i)
             dump_value(mut vm, mut w, value, depth)
             if vm.signal.kind != .Normal { return }
@@ -363,7 +392,7 @@ priv fn dump_value(mut vm: Vm, mut w: MarshalWriter, value: Value, depth: u64) n
         .Nil => { w.data.push('0'); return },
         .False => { w.data.push('F'); return },
         .True => { w.data.push('T'); return },
-        .Symbol(key) => { dump_symbol(mut w, vm.code.names[key]); return },
+        .Symbol(key) => { dump_symbol_key(vm, mut w, key); return },
         .Int(n) => {
             if n >= -1073741824 && n < 1073741824 {
                 w.data.push('i')

@@ -67,3 +67,63 @@ test "Singleton keeps per-class instances and restores their identity through Ma
         p [h._dump(2), require("singleton")]
         "##, "[true, ChildHub, false]\ntrue\ntrue\nfalse\n[false, false, true]\n[\"\", false]\n")?
 }
+
+test "finalizers receive the object ID once despite reentrant GC" {
+    check_ruby(r##"
+        class Collector
+          attr_reader :seen
+          def initialize; @seen = []; end
+          def call(n); GC.start; @seen << n; end
+        end
+        def capture(c)
+          o = Object.new
+          result = ObjectSpace.define_finalizer(o,c)
+          p [result.frozen?,result.first,result.last.equal?(c)]
+          o.object_id
+        end
+        c = Collector.new
+        n = capture(c)
+        GC.start
+        GC.start
+        p [c.seen.length,c.seen.first == n]
+        x = Object.new
+        p ObjectSpace.define_finalizer(x, c).last == c
+        p ObjectSpace.undefine_finalizer(x).equal?(x)
+        x.freeze
+        begin; ObjectSpace.undefine_finalizer(x);rescue=>e;p e.class; end
+        begin; ObjectSpace.define_finalizer(nil, c);rescue=>e;p e.class; end
+        begin; ObjectSpace.define_finalizer(Object.new, :sym);rescue=>e;p e.class; end
+        "##, "[true, 0, true]\n[1, true]\ntrue\ntrue\nFrozenError\nArgumentError\nArgumentError\n")?
+}
+
+test "finalizers run after exit handlers and may register more" {
+    check_ruby(r##"
+        obj = Object.new
+        pr = proc { |n| puts "first" }
+        p ObjectSpace.define_finalizer(obj, pr).last.equal?(pr)
+        p ObjectSpace.define_finalizer(obj, pr.dup).last.equal?(pr)
+        ObjectSpace.define_finalizer(obj) { |n| puts "second" }
+        ObjectSpace.define_finalizer(obj) do |n|
+          ObjectSpace.define_finalizer(Object.new) { puts "last" }
+        end
+        at_exit { puts "exit" }
+        "##, "true\ntrue\nexit\nfirst\nsecond\nlast\n")?
+}
+
+test "exceptions during finalization do not escape into the program" {
+    check_ruby(r##"
+        $VERBOSE = nil
+        def take
+          t = Object.new
+          ObjectSpace.define_finalizer(t){|id| raise "ignored"}
+          ObjectSpace.define_finalizer(t){|id| puts "not skipped"}
+        end
+        take
+        begin
+          raise "outer"
+        rescue => e
+          GC.start
+          p e.message
+        end
+        "##, "\"outer\"\nnot skipped\n")?
+}

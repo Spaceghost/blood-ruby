@@ -437,12 +437,15 @@ priv fn scan(mut l: Scanner, s: str, depth: u64) fails { Syntax } {
                     return
                 }
             }
-            if (c == '-' || c == '+') && byte_at(s, start+1) == '@' && !ident(byte_at(s, start+2)) &&
-                !l.tokens.is_empty() && (l.tokens[l.tokens.len()-1].s == "def" || l.tokens[l.tokens.len()-1].s == ":") {
+            if (c is '-' | '+' | '~' | '!') && byte_at(s, start+1) == '@' && !ident(byte_at(s, start+2)) &&
+                !l.tokens.is_empty() && (l.tokens[l.tokens.len()-1].s is "def" | ":" | "." | "::" | "&.") {
                 l.pos += 2
             } else { l.pos += operator_len(s, start) }
         }
         let spelling = s[start..l.pos].clone()
+        // Ruby accepts both spellings in method names and bare symbols.
+        if spelling == "~@" { spelling = "~" }
+        if spelling == "!@" { spelling = "!" }
         l.tokens.push(Token { kind, s: spelling, line, col, space })
         space = false
     }

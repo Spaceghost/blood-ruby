@@ -71,7 +71,7 @@ priv fn caller_trace(mut vm: Vm, args: [Value], locations: bool) -> Value needs 
             let fields: Vec<Value> = []
             let label = string_value(mut vm.heap, labels.0)
             let base = string_value(mut vm.heap, labels.1)
-            let absolute = if path.starts_with("-") || path.starts_with("<") || path.starts_with("(") {
+            let absolute = if vm.code.functions[fn_id].eval_source || path.starts_with("-") || path.starts_with("<") || path.starts_with("(") {
                 Value.Nil
             } else {
                 let file = std.path.resolve(path) ?? path.clone()

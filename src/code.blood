@@ -70,6 +70,7 @@ priv struct Function {
     implicit_it: bool = false
     is_block: bool = false
     is_class: bool = false
+    eval_source: bool = false
     unpack: bool = false
     class_exits: Vec<LoopTarget> = []
 }
@@ -77,6 +78,7 @@ priv struct Function {
 pub struct Program {
     priv file: str
     priv names: Vec<str>
+    priv symbol_values: Map<u64, bool> = Map.new()
     priv symbols: Map<str, u64>
     priv functions: Vec<Function> = []
     priv entry: u64 = 0

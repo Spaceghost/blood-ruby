@@ -71,6 +71,10 @@ priv fn in_range(mut vm: Vm, range: u64, v: Value) -> bool needs { RubyRuntime }
 }
 
 priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    if op == .Shl && a is .String(id) && vm.heap.cells[id].extra is .Symbol(_) {
+        warn_symbol_write(mut vm, id)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
     if b is .Object(_) && numeric(a) {
         if op is .Eq | .Ne | .CaseEq { return boolean(ruby_equal(mut vm, b, a, false) != (op == .Ne)) }
         if vm.code.symbols.lookup("coerce") is .Some(sym) && find_method(vm, b, sym) is .Some(m) {

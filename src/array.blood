@@ -34,6 +34,18 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
     if name == "pack" { return pack_array(mut vm, id, args) }
     let n = vm.heap.cells[id].items.len()
     let first = arg_at(args, 0)
+    if name == "product" { return array_product(mut vm, id, args, block) }
+    if name == "sort_by!" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if block == .Nil { return enumerator(mut vm, recv, name, args) }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+        let sorted = enumerate(mut vm, recv, "sort_by", [], block)
+        if vm.signal.kind != .Normal { return .Nil }
+        let .Array(other) = sorted else { return .Nil }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+        vm.heap.cells[id].items = vm.heap.cells[other].items.clone()
+        return recv
+    }
     if name == "intersect?" {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         let result = array_sets(mut vm, id, .BitAnd, args, true)
@@ -374,4 +386,59 @@ priv fn array_set_result(mut vm: Vm, id: u64, op: Op, others: [Value], table: u6
         }
     }
     array_value(mut vm.heap, result)
+}
+
+// A mixed-radix counter avoids recursion over argument arrays. The block
+// form can break early, even when the full product could never fit in memory.
+priv fn array_product(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let sources: Vec<u64> = [id]
+    for arg in args {
+        let value = if arg is .Array(_) { arg } else { implicit_conversion(mut vm, arg, "to_ary", "Array") }
+        let .Array(i) = value else { return .Nil }
+        vm.roots.push(value)
+        sources.push(i)
+    }
+    let out = if block == .Nil { array_value(mut vm.heap, []) } else { Value.Array(id) }
+    vm.roots.push(out)
+    for i in sources {
+        if vm.heap.cells[i].items.is_empty() { return out }
+    }
+    if block == .Nil {
+        let count: u64 = 1
+        // Include both the per-array overhead and the value slots.
+        let limit = 16777216 / (sources.len() + 16)
+        for i in sources {
+            let n = vm.heap.cells[i].items.len()
+            if count > limit / n { return problem(mut vm, "RangeError", "too big to product") }
+            count *= n
+        }
+    } else {
+        // Snapshot the inputs before yielding. The caller can mutate any
+        // of the source arrays or request a collection during iteration.
+        for source in mut sources {
+            let values = vm.heap.cells[source].items.clone()
+            let snapshot = array_value(mut vm.heap, values)
+            vm.roots.push(snapshot)
+            source = cell_id(snapshot)
+        }
+    }
+    let positions = Vec.filled(sources.len(), 0u64)
+    loop {
+        let row: Vec<Value> = Vec.with_capacity(sources.len())
+        for i in 0..sources.len() { row.push(vm.heap.cells[sources[i]].items[positions[i]]) }
+        let tuple = array_value(mut vm.heap, row)
+        if block == .Nil { vm.heap.cells[cell_id(out)].items.push(tuple) }
+        else {
+            let _ = call_block(mut vm, block, [tuple])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        let j = sources.len()
+        loop {
+            if j == 0 { return out }
+            j -= 1
+            positions[j] += 1
+            if positions[j] < vm.heap.cells[sources[j]].items.len() { break }
+            positions[j] = 0
+        }
+    }
 }

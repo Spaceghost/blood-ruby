@@ -191,10 +191,9 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     let windows = name == "each_slice" || name == "each_cons"
     let size = int_or(first, 0)
     if windows {
-        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
-        if !(first is .Int(_)) { return problem(mut vm, "TypeError", "expected an integer") }
-        if size <= 0 { return problem(mut vm, "ArgumentError", "invalid size") }
-        if block == .Nil { return enumerator(mut vm, recv, name, args) }
+        size = window_size(mut vm, name, args)
+        if vm.signal.kind != .Normal { return .Nil }
+        if block == .Nil { return enumerator(mut vm, recv, name, [.Int(size)]) }
     }
     let reducing = name == "inject" || name == "reduce"
     let grouping = name == "group_by" || name == "tally"

@@ -130,14 +130,30 @@ priv fn load_symbol(mut vm: Vm, mut r: MarshalReader, tag: u8, vars: bool, depth
         let index = load_long(mut vm, mut r)
         if vm.signal.kind != .Normal { return .Nil }
         if index < 0 || index.to_u64() >= r.symbols.len() { return problem(mut vm, "ArgumentError", "bad symbol") }
-        return r.symbols[index.to_u64()]
+        let linked = r.symbols[index.to_u64()]
+        if linked == .Nil { return problem(mut vm, "ArgumentError", "bad symbol") }
+        return linked
     }
     if tag != ':' { return problem(mut vm, "ArgumentError", "dump format error for symbol") }
-    let name = load_text(mut vm, mut r)
+    let bytes = load_blob(mut vm, mut r)
     if vm.signal.kind != .Normal { return .Nil }
-    let value = Value.Symbol(symbol_id(mut vm, name))
-    r.symbols.push(value)
-    if vars { load_fields(mut vm, mut r, value, depth+1) }
+    let name = encoded_value(mut vm.heap, bytes, .Binary)
+    // Metadata can introduce new symbols, so reserve this index before
+    // reading it. The temporary string itself has no object-link index.
+    let slot = r.symbols.len()
+    r.symbols.push(.Nil)
+    if vars {
+        vm.roots.push(name)
+        load_fields(mut vm, mut r, name, depth+1)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let id = cell_id(name)
+    let enc = vm.heap.cells[id].encoding
+    if vm.heap.cells[id].octets && !encoded_bytes_valid(bytes, enc) {
+        return problem(mut vm, "ArgumentError", "invalid byte sequence in ${encoding_name(enc)}")
+    }
+    let value = intern_string(mut vm, id)
+    r.symbols[slot] = value
     value
 }
 

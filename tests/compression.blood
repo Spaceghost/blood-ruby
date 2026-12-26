@@ -1,0 +1,48 @@
+namespace blood_ruby
+
+test "zlib checksums, gzip headers, binary lengths and explicit encodings" {
+    check_ruby(r##"
+        require "zlib"
+        require "stringio"
+        s = "abc123\0é😍" * 100
+        p [Zlib.crc32, Zlib.crc32(s), Zlib.crc32("!", Zlib.crc32(s)), Zlib.adler32(s), Zlib.adler32(s, 100), Zlib.crc_table[8]]
+        p Zlib::Inflate.inflate(Zlib::Deflate.deflate(s)) == s.b
+        p Zlib.gunzip(Zlib.gzip(s, level: 4)) == s.b
+        io = StringIO.new("".b)
+        gz = Zlib::GzipWriter.new(io)
+        gz.mtime = 10
+        gz.orig_name = "test.txt"
+        gz.comment = "hello"
+        p [gz.write(s), gz.pos, gz.closed?]
+        gz.finish
+        io.rewind
+        Zlib::GzipReader.wrap(io) { |z| p [z.mtime.to_i, z.orig_name, z.comment, z.read == s] }
+        p [gz.closed?, io.closed?]
+        io = StringIO.new(io.string)
+        Zlib::GzipReader.wrap(io, external_encoding: "UTF-16LE") { |z| p [z.read(2).encoding.name, z.read.encoding.name] }
+        begin; Zlib.inflate("bad"); rescue => e; p e.class; end
+        begin; Zlib.gunzip("bad"); rescue => e; p e.class; end
+        "##, "[0, 1332421299, 3427563207, 2568636943, 2415151730, 249268274]\ntrue\ntrue\n[1300, 1300, false]\n[10, \"test.txt\", \"hello\", true]\n[true, true]\n[\"ASCII-8BIT\", \"UTF-16LE\"]\nZlib::DataError\nZlib::GzipFile::Error\n")?
+}
+
+test "StringIO subclasses preserve receiver state and close overrides" {
+    check_ruby(r##"
+        require "stringio"
+        class Wrapper < StringIO
+          attr_reader :note
+          def initialize(*args)
+            @note = "hi"
+            super(*args)
+            set_encoding "BINARY"
+          end
+          def close
+            rewind
+          end
+        end
+        stream = Wrapper.new
+        p [stream.note, stream.is_a?(StringIO), stream.string.encoding == Encoding::BINARY]
+        stream.write("hello".b)
+        stream.close
+        p [stream.read, stream.string]
+        "##, "[\"hi\", true, true]\n[\"hello\", \"hello\"]\n")?
+}

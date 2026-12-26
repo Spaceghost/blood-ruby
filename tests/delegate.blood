@@ -114,3 +114,47 @@ test "NoMethodError from user code is never retried as a missing builtin" {
         end
         "##, "[1, 2]\nno absent\nno absent\nFrozenError\n")?
 }
+
+test "Forwardable and SingleForwardable resolve targets at call time" {
+    check_ruby(r##"
+        require "forwardable"
+        p require("forwardable")
+        class Messages
+          extend Forwardable
+          def initialize
+            @items = []
+          end
+          p def_delegator :@items, :push, :write
+          p def_delegators :@items, :size, :[], :map, :__send__, :__id__
+          delegate [:first,:last] => :items
+          def items; @items; end
+        end
+        m = Messages.new
+        m.write(1, 3, 5)
+        p [m.first, m.last, m.size, m[1], m.map { |i| i * 3 }]
+        m.instance_variable_set(:@items, %w[new target])
+        p [m.first,m.size]
+        s = Object.new
+        s.extend(SingleForwardable)
+        s.instance_variable_set(:@data, "abc")
+        s.def_delegators(:@data, :upcase, :size)
+        p [s.size, s.upcase]
+        "##, "false\n:write\n[:size, :[], :map, :__send__, :__id__]\n[1, 5, 3, 3, [3, 9, 15]]\n[\"new\", 2]\n[3, \"ABC\"]\n")?
+}
+
+test "forwarded methods preserve keywords, aliases and blocks" {
+    check_ruby(r##"
+        require "forwardable"
+        class Child
+          def run(x, y:, **extra, &blk)
+            [x, y, extra, blk.call(y)]
+          end
+        end
+        class Parent
+          extend Forwardable
+          def child; Child.new; end
+          def_delegator :child, :run, :render
+        end
+        p Parent.new.render(1, y:2, z:3) { |n| n+1 }
+        "##, "[1, 2, {z: 3}, 3]\n")?
+}

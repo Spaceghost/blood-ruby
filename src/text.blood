@@ -178,6 +178,51 @@ priv fn changed_text(mut vm: Vm, id: u64, name: str, move value: str) -> Value {
     string_like(mut vm.heap, id, value)
 }
 
+priv fn compatible_text(a: Cell, b: Cell) -> bool {
+    if a.encoding == b.encoding || a.text.is_empty() || b.text.is_empty() { return true }
+    ascii_compatible(a.encoding) && ascii_compatible(b.encoding) && (a.text.is_ascii() || b.text.is_ascii())
+}
+
+priv fn matches_at(s: [u8], part: [u8], pos: u64) -> bool {
+    if s.len() - pos < part.len() { return false }
+    for i in 0..part.len() {
+        if s[pos + i] != part[i] { return false }
+    }
+    true
+}
+
+// Raw byte suffixes can begin in the middle of a character, for example
+// a UTF-16 low surrogate. Only consider positions at character boundaries.
+priv fn text_matches(a: Cell, b: Cell, method: str) -> bool {
+    if b.text.is_empty() { return true }
+    if !a.octets && !b.octets {
+        if method == "start_with?" { return a.text.starts_with(b.text) }
+        if method == "end_with?" { return a.text.ends_with(b.text) }
+        return a.text.contains(b.text)
+    }
+    let bytes = string_bytes(a)
+    let part = string_bytes(b)
+    if bytes.len() < part.len() { return false }
+    if method == "start_with?" {
+        if !matches_at(bytes, part, 0) { return false }
+        let end: u64 = 0
+        while end < part.len() {
+            end += std.num.max(minimum_width(a.encoding), encoded_span(bytes, end, a.encoding))
+        }
+        return end == part.len()
+    }
+    let last = bytes.len() - part.len()
+    if method == "end_with?" && !matches_at(bytes, part, last) { return false }
+    let pos: u64 = 0
+    while pos <= last {
+        if method == "end_with?" {
+            if pos == last { return true }
+        } else if matches_at(bytes, part, pos) { return true }
+        pos += std.num.max(minimum_width(a.encoding), encoded_span(bytes, pos, a.encoding))
+    }
+    false
+}
+
 priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.String(id)
     let first = arg_at(args, 0)
@@ -205,6 +250,16 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                 break
             }
         }
+    }
+    if name is "swapcase" | "swapcase!" | "upcase" | "upcase!" | "downcase" | "downcase!" | "capitalize" | "capitalize!" {
+        return case_convert(mut vm, id, name, args)
+    }
+    if name == "casecmp" || name == "casecmp?" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let other = if first is .String(_) { first } else { conversion(mut vm, first, "to_str") ?? Value.Nil }
+        if other == .Nil || vm.signal.kind != .Normal { return .Nil }
+        let .String(j) = other else { return problem(mut vm, "TypeError", "to_str did not return String") }
+        return case_compare(mut vm, id, j, name == "casecmp?")
     }
     if name is "scrub" | "scrub!" { return scrub_string(mut vm, id, args, block, name == "scrub!") }
     if name == "to_r" {
@@ -267,14 +322,24 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         "to_i" => string_integer(mut vm, s, int_or(first, 10), false),
         "hex" => string_integer(mut vm, s, 16, false),
         "to_f" => .Float(ruby_float(s)),
-        "to_sym" | "intern" => .Symbol(symbol_id(mut vm, s)),
+        "to_sym" | "intern" => intern_string(mut vm, id),
         "start_with?" | "end_with?" | "include?" => {
+            if name == "include?" && args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
             for arg in args {
-                let .String(i) = arg else { return problem(mut vm, "TypeError", "expected a String") }
-                let sub = vm.heap.cells[i].text
-                if name == "include?" && s.contains(sub) { return .True }
-                if name == "start_with?" && s.starts_with(sub) { return .True }
-                if name == "end_with?" && s.ends_with(sub) { return .True }
+                if name == "start_with?" && is_regexp(vm, arg) {
+                    let found = regexp_find(mut vm, arg, recv, 0, false)
+                    if vm.signal.kind != .Normal { return .Nil }
+                    if found is .Object(hit) {
+                        if capture_position(vm.heap, hit, 0, false) == 0 { return .True }
+                    }
+                    vm.last_match = .Nil
+                    continue
+                }
+                let .String(i) = implicit_string(mut vm, arg) else { return .Nil }
+                if !compatible_text(vm.heap.cells[id], vm.heap.cells[i]) {
+                    return problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings")
+                }
+                if text_matches(vm.heap.cells[id], vm.heap.cells[i], name) { return .True }
             }
             .False
         },
@@ -287,15 +352,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             .Int(std.text.decode_char(s, 0).c.to_i64())
         },
         "chr" => string_like(mut vm.heap, id, s[..char_pos(s, 1)].clone()),
-        "slice" => index_read(mut vm, recv, first, arg_at(args, 1)),
-        "upcase" | "upcase!" => changed_text(mut vm, id, name, s.upper()),
-        "downcase" | "downcase!" => changed_text(mut vm, id, name, s.lower()),
-        "capitalize" | "capitalize!" => {
-            let pos = char_pos(s, 1)
-            let out = s[..pos].clone().upper()
-            out.push(s[pos..].clone().lower())
-            changed_text(mut vm, id, name, out)
-        },
+        "slice" => string_slice(mut vm, id, args),
         "reverse" | "reverse!" => changed_text(mut vm, id, name, reverse_text(s)),
         "strip" | "strip!" => changed_text(mut vm, id, name, ruby_strip(s, true, true)),
         "rstrip" | "rstrip!" => changed_text(mut vm, id, name, ruby_strip(s, false, true)),

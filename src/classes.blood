@@ -78,22 +78,52 @@ priv fn allocate_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
     raw_instance(mut vm, k)
 }
 
+// Ruby calls inherited after binding the new constant and before the
+// subclass body. Private hooks are eligible, including ancestor hooks.
+priv fn notify_inherited(mut vm: Vm, parent: u64, child: u64) needs { RubyRuntime } {
+    if vm.code.symbols.lookup("inherited") is .Some(sym) && find_method(vm, .Class(parent), sym) is .Some(hook) {
+        let _ = invoke_method(mut vm, hook, .Class(parent), [.Class(child)], .Nil)
+    }
+}
+
+priv fn initialize_class(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if !vm.classes[id].uninitialized { return problem(mut vm, "TypeError", "already initialized class") }
+    let is_module = vm.classes[id].is_module
+    if is_module && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+    let base = if args.is_empty() { Value.Class(0) } else { args[0] }
+    let .Class(parent) = base else { return problem(mut vm, "TypeError", "superclass must be an instance of Class") }
+    if vm.classes[parent].is_module { return problem(mut vm, "TypeError", "superclass must be an instance of Class") }
+    if parent == 1 || vm.classes[parent].attached != .Nil || vm.classes[parent].uninitialized {
+        return problem(mut vm, "TypeError", "invalid superclass")
+    }
+    vm.classes[id].parent = parent
+    vm.classes[id].uninitialized = false
+    if !is_module {
+        notify_inherited(mut vm, parent, id)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    if block != .Nil { let _ = eval_block(mut vm, .Class(id), id, block, [.Class(id)]) }
+    .Class(id)
+}
+
 priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if k == 11 || inherits(vm, k, 11) {
+        if args.len() < 2 || args.len() > 3 {
+            return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 2..3)")
+        }
+        let range = Cell { klass: k, items: [args[0], args[1]], flag: truth(arg_at(args, 2)) }
+        return .Range(alloc(mut vm.heap, range))
+    }
     if k == vm.stat_class { return file_query(mut vm, "stat", args) }
     if k == vm.struct_class { return new_struct(mut vm, args, block) }
     if vm.classes[k].parent == vm.struct_class { return struct_instance(mut vm, k, args) }
     let name = vm.classes[k].name.clone()
     match name {
         "Class" | "Module" => {
-            let parent: u64 = if arg_at(args, 0) is .Class(id) { id } else { 0 }
-            if !args.is_empty() && !(args[0] is .Class(_)) { return problem(mut vm, "TypeError", "expected a Class") }
-            if k == 1 && (vm.classes[parent].is_module || parent == 1 || vm.classes[parent].attached != .Nil) {
-                return problem(mut vm, "TypeError", "invalid superclass")
-            }
             let id = vm.classes.len()
-            vm.classes.push(Klass { name: "", parent, is_module: k == 14 })
-            if block != .Nil { let _ = eval_block(mut vm, .Class(id), id, block, [.Class(id)]) }
-            return .Class(id)
+            vm.classes.push(Klass { name: "", parent: 0, is_module: k == 14, uninitialized: true })
+            return initialize_class(mut vm, id, args, block)
         },
         "Regexp" => { return regexp_new(mut vm, args) },
         "Array" => { return array_new(mut vm, args, block) },
@@ -106,11 +136,6 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
             if args.is_empty() { return encoded_value(mut vm.heap, [], .Binary) }
             if args[0] is .String(i) { return string_copy(mut vm.heap, i) }
             return problem(mut vm, "TypeError", "expected a String")
-        },
-        "Range" => {
-            if args.len() < 2 { return wrong_count(mut vm, args.len(), 2) }
-            let range = Cell { items: [args[0], args[1]], flag: truth(arg_at(args, 2)) }
-            return .Range(alloc(mut vm.heap, range))
         },
         "Proc" => {
             if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
@@ -133,6 +158,8 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
     let init = symbol_id(mut vm, "initialize")
     if lookup_method(vm, k, init, false) is .Some(m) {
         let _ = invoke_method(mut vm, m, obj, args, block)
+    } else if vm.stringio_class != NO_SLOT && inherits(vm, k, vm.stringio_class) {
+        return initialize_stream(mut vm, k, args, false, obj)
     } else if inherits(vm, k, vm.regexp_class) {
         return initialize_regexp(mut vm, obj, args)
     } else if obj is .String(_) | .Hash(_) | .Array(_) {
@@ -208,6 +235,11 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if vm.classes[k].uninitialized && (name == "new" || name == "superclass") {
         return problem(mut vm, "TypeError", "uninitialized class")
     }
+    if name == "initialize" && !vm.classes[k].is_module { return initialize_class(mut vm, k, args, block) }
+    if name == "inherited" && !vm.classes[k].is_module {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        return .Nil
+    }
     if name == "new" { return construct(mut vm, k, args, block) }
     if name == "[]" && inherits(vm, k, 9) {
         return .Array(alloc(mut vm.heap, Cell { klass: if k == 9 { 0 } else { k }, items: args.to_vec() }))
@@ -245,7 +277,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if name is "instance_method" | "public_instance_method" { return instance_method(mut vm, k, name, args) }
     if name == "define_method" { return define_closure(mut vm, k, args, block) }
     if name == "class_eval" || name == "module_eval" {
-        if !args.is_empty() { return eval_under(mut vm, .Class(k), k, args[0]) }
+        if !args.is_empty() { return eval_under(mut vm, .Class(k), k, args) }
         return eval_block(mut vm, .Class(k), k, block, [.Class(k)])
     }
     if name == "class_exec" || name == "module_exec" { return eval_block(mut vm, .Class(k), k, block, args) }
@@ -266,7 +298,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         while i > 0 {
             i -= 1
             let c = vm.classes[i]
-            if i != vm.basic && c.parent == k && !c.is_module && !c.discarded && c.attached == .Nil {
+            if i != vm.basic && c.parent == k && !c.is_module && !c.uninitialized && !c.discarded && c.attached == .Nil {
                 result.push(.Class(i))
             }
         }
@@ -334,6 +366,10 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         if HostFiles.sysconf(key.to_i32()) is .Some(value) { return .Int(value) }
         return .Nil
     }
+    if k == vm.zlib_class && (name is "adler32" | "crc32" | "crc_table" | "inflate" | "deflate" |
+        "gunzip" | "__gzip" | "__inflate_raw" | "__deflate_raw") {
+        return zlib_transform(mut vm, name, args)
+    }
     if vm.classes[k].name == "StringScanner" && name == "__match_bytes" { return scan_bytes(mut vm, args) }
     if vm.classes[k].name == "Socket" && (name is "__ip_bytes" | "__ip_text") { return socket_ip(mut vm, name, args) }
     if vm.classes[k].name == "Process" { return process_method(mut vm, k, name, args) }
@@ -344,10 +380,18 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         return file_transfer(mut vm, k, name, args, block)
     }
     if k == vm.file_class { return file_method(mut vm, k, name, args) }
+    if name == "ruby" && vm.classes[k].name == "RbConfig" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        return string_value(mut vm.heap, vm.executable.clone())
+    }
     if vm.classes[k].name == "BloodRuby::Inflector" { return inflector_method(mut vm, k, name, args) }
     if name == "__decode_yaml" && vm.classes[k].name == "Psych" { return decode_yaml(mut vm, args) }
     if vm.classes[k].name == "JSON" { return json_method(mut vm, k, name, args) }
     if vm.classes[k].name == "Math" { return math_call(mut vm, k, name, args) }
+    if vm.classes[k].name == "ObjectSpace" {
+        if name is "define_finalizer" | "undefine_finalizer" { return finalizer_method(mut vm, name, args, block) }
+        if name == "garbage_collect" { collect(mut vm); return .Nil }
+    }
     if vm.classes[k].name == "ObjectSpace" && name == "each_object" {
         let filter = if args.is_empty() { Value.Class(0) } else { args[0] }
         let .Class(cls) = filter else { return problem(mut vm, "TypeError", "expected a Class or Module") }

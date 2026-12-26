@@ -17,7 +17,11 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     let body = if n.k == .Seq { id } else if n.k == .For { n.b } else { n.a }
     b.fun.is_block = n.k == .Block || n.k == .For
     b.fun.is_class = n.k == .Class || n.k == .Module
-    b.can_escape = b.fun.is_class && (!outer.loops.is_empty() || outer.fun.is_block || outer.can_escape)
+    // The synthetic eval block can capture locals but is never a break
+    // target. Real blocks nested inside it are ordinary transfer targets.
+    b.fun.eval_source = outer.fun.eval_source || n.text == "<eval>"
+    let enclosing_block = outer.fun.is_block && prog.names[outer.fun.name] != "<eval>"
+    b.can_escape = b.fun.is_class && (!outer.loops.is_empty() || enclosing_block || outer.can_escape)
     if b.fun.is_block {
         b.parents = outer.parents.clone()
         b.parents.push(outer.locals.clone())
@@ -393,7 +397,9 @@ priv fn gen_transfer(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Nod
         simple(mut b, op, dst, 0, n.line)
         return
     }
-    if n.k != .Return && !b.fun.is_block { fail syntax(n, "invalid control transfer outside a loop or block") }
+    if n.k != .Return && (!b.fun.is_block || prog.names[b.fun.name] == "<eval>") {
+        fail syntax(n, "invalid control transfer outside a loop or block")
+    }
     if n.k == .Redo {
         emit(mut b, .Transfer, dst, 0, NO_SLOT, 0, n.line)
         return
@@ -440,7 +446,10 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
         .String | .Symbol => {
             let name = intern(mut prog, n.text)
             if n.k == .String { literal_instruction(mut b, .Text, dst, name, ln, n.unicode) }
-            else { simple(mut b, .Symbol, dst, name, ln) }
+            else {
+                prog.symbol_values.insert(name, true)
+                simple(mut b, .Symbol, dst, name, ln)
+            }
         },
         .Defined => gen_defined(mut b, mut prog, nodes, n.a, dst)?,
         .Name | .Global | .Ivar | .Const => {

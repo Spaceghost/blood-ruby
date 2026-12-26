@@ -1,0 +1,437 @@
+namespace blood_ruby
+
+// Use Blood's codec on both the native and WASM targets. Keep an explicit
+// expansion limit for a single Ruby result, including concatenated members.
+priv const INFLATE_LIMIT: u64 = 64 * 1024 * 1024
+
+priv fn zlib_checksum(mut vm: Vm, crc: bool, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
+    let seed: u32 = if crc { 0 } else { 1 }
+    let initial = seed
+    if args.len() == 2 {
+        let n = implicit_int(mut vm, args[1])
+        if vm.signal.kind != .Normal { return .Nil }
+        if n is .Int(i) { seed = (i & 0xffffffff).to_u32() }
+        else if n is .Big(i) && vm.heap.cells[i].large.bit_len() <= 64 {
+            seed = (vm.heap.cells[i].large.to_u64_wrapping() & 0xffffffff).to_u32()
+        } else { return too_large(mut vm) }
+    }
+    let value = arg_at(args, 0)
+    if value == .Nil { return .Int(initial.to_i64()) }
+    if value is .Object(i) && stream_class(vm, vm.heap.cells[i].klass) {
+        value = stream_method(mut vm, i, "read", [], .Nil)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let .String(id) = implicit_string(mut vm, value) else { return .Nil }
+    let data = string_bytes(vm.heap.cells[id])
+    if data.is_empty() { return .Int(seed.to_i64()) }
+    let n = if crc { std.hash.crc32_from(seed, data) } else { std.compress.deflate.adler32_from(seed, data) }
+    .Int(n.to_i64())
+}
+
+priv fn zlib_transform(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "crc32" || name == "adler32" { return zlib_checksum(mut vm, name == "crc32", args) }
+    if name == "crc_table" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let table: Vec<Value> = []
+        for i in 0..256 {
+            let crc = i.to_u32()
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb88320 } else { crc >> 1 }
+            }
+            table.push(.Int(crc.to_i64()))
+        }
+        return array_value(mut vm.heap, table)
+    }
+    let compress = name is "deflate" | "__gzip" | "__deflate_raw"
+    if args.is_empty() || args.len() > (if compress { 2 } else { 1 }) {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments")
+    }
+    let .String(id) = implicit_string(mut vm, args[0]) else { return .Nil }
+    vm.roots.push(.String(id))
+    let level: u8 = 6
+    if args.len() == 2 && args[1] != .Nil {
+        let number = implicit_int(mut vm, args[1])
+        if vm.signal.kind != .Normal { return .Nil }
+        let .Int(n) = number else { return too_large(mut vm) }
+        if n < -1 || n > 9 { return problem(mut vm, "Zlib::StreamError", "stream error") }
+        if n != -1 { level = n.to_u8() }
+    }
+    let data = string_bytes(vm.heap.cells[id])
+    let options = std.compress.deflate.Options { max_out: INFLATE_LIMIT }
+    let result = match name {
+        "deflate" => std.compress.deflate.deflate_zlib_level(data, level),
+        "__deflate_raw" => std.compress.deflate.deflate_level(data, level),
+        "__gzip" => std.compress.gzip.compress_level(data, level),
+        "gunzip" => std.compress.gzip.decompress(data, INFLATE_LIMIT) catch {
+            err => {
+                let kind = match err {
+                    .ChecksumMismatch => "Zlib::GzipFile::CRCError",
+                    .OutputTooLarge => "Zlib::MemError",
+                    _ => "Zlib::GzipFile::Error",
+                }
+                return problem(mut vm, kind, "gzip decompression failed: $err")
+            }
+        },
+        _ => {
+            let decoded = if name == "__inflate_raw" { try std.compress.deflate.inflate(data, options) }
+                          else { try std.compress.deflate.inflate_zlib(data, options) }
+            match decoded {
+                .Ok(bytes) => bytes,
+                .Err(err) => {
+                    let kind = match err {
+                        .Truncated => "Zlib::BufError",
+                        .OutputTooLarge => "Zlib::MemError",
+                        .UnsupportedDictionary => "Zlib::NeedDict",
+                        _ => "Zlib::DataError",
+                    }
+                    return problem(mut vm, kind, "inflate failed: $err")
+                },
+            }
+        },
+    }
+    encoded_value(mut vm.heap, result, .Binary)
+}
+
+priv fn require_zlib(mut vm: Vm) -> Value needs { RubyRuntime } {
+    let result = require_embedded(mut vm, "zlib.rb", r##"
+# frozen_string_literal: true
+require "stringio"
+
+module Zlib
+  VERSION = RUBY_ENGINE_VERSION
+  ZLIB_VERSION = ("blood-ruby-" + RUBY_ENGINE_VERSION).freeze
+  DEFAULT_COMPRESSION = -1
+  NO_COMPRESSION = 0
+  BEST_SPEED = 1
+  BEST_COMPRESSION = 9
+  DEFAULT_STRATEGY = 0
+  FILTERED = 1
+  HUFFMAN_ONLY = 2
+  RLE = 3
+  FIXED = 4
+  NO_FLUSH = 0
+  SYNC_FLUSH = 2
+  FULL_FLUSH = 3
+  FINISH = 4
+  MAX_WBITS = 15
+  DEF_MEM_LEVEL = 8
+  MAX_MEM_LEVEL = 9
+  BINARY = 0
+  ASCII = 1
+  UNKNOWN = 2
+
+  class Error < StandardError; end
+  class StreamEnd < Error; end
+  class StreamError < Error; end
+  class DataError < Error; end
+  class BufError < Error; end
+  class MemError < Error; end
+  class NeedDict < Error; end
+  class VersionError < Error; end
+
+  def self.zlib_version
+    ZLIB_VERSION
+  end
+
+  def self.gzip(data, level: DEFAULT_COMPRESSION, strategy: DEFAULT_STRATEGY)
+    raise StreamError, "stream error" unless (0..4).include?(strategy)
+    raise StreamError, "unsupported compression strategy" unless strategy == DEFAULT_STRATEGY
+    result = __gzip(data, level)
+    result[4, 4] = [Time.now.to_i].pack("V")
+    result
+  end
+
+  class ZStream
+    attr_reader :total_in, :total_out, :adler, :data_type
+    def reset
+      @input = "".b
+      @pending = "".b
+      @finished = false
+      @total_in = @total_out = 0
+      @adler = 1
+      @data_type = UNKNOWN
+      nil
+    end
+    def closed?; !!@closed; end
+    alias ended? closed?
+    def finished?; @finished; end
+    alias stream_end? finished?
+    def close
+      @closed = true
+      nil
+    end
+    alias end close
+    def avail_in; 0; end
+    def avail_out; 0; end
+    def flush_next_out
+      bytes = @pending
+      @pending = "".b
+      bytes
+    end
+    def flush_next_in; "".b; end
+    private
+    def check_stream
+      raise Error, "stream is not ready" if closed?
+    end
+  end
+
+  class Deflate < ZStream
+    def self.deflate(input, level = DEFAULT_COMPRESSION)
+      Zlib.deflate(input, level)
+    end
+    def initialize(level = DEFAULT_COMPRESSION, window = MAX_WBITS, mem = DEF_MEM_LEVEL, strategy = DEFAULT_STRATEGY)
+      raise StreamError, "stream error" unless (-1..9).include?(level) && (1..9).include?(mem) && (0..4).include?(strategy)
+      raise StreamError, "unsupported compression strategy" unless strategy == DEFAULT_STRATEGY
+      reset
+      @level = level
+      @window = window
+      @strategy = strategy
+    end
+    def <<(data)
+      check_stream
+      raise StreamError, "stream error" if finished?
+      text = data.to_str.b
+      @input << text
+      @adler = Zlib.adler32(text, @adler)
+      @total_in += text.bytesize
+      self
+    end
+    def deflate(data, flush = NO_FLUSH)
+      self << data if data
+      if flush == FINISH || data.nil?
+        result = finish
+        if block_given?
+          yield result
+          return nil
+        end
+        return result
+      end
+      raise StreamError, "intermediate deflate flush is unsupported" unless flush == NO_FLUSH
+      "".b
+    end
+    def finish
+      check_stream
+      raise StreamError, "stream error" if finished?
+      @finished = true
+      data = if @window < 0
+        Zlib.__deflate_raw(@input, @level)
+      elsif @window > MAX_WBITS
+        Zlib.gzip(@input, level: @level, strategy: @strategy)
+      else
+        Zlib.deflate(@input, @level)
+      end
+      @total_out = data.bytesize
+      @input = "".b
+      data
+    end
+    def params(level, strategy)
+      raise StreamError, "stream error" unless (-1..9).include?(level) && (0..4).include?(strategy)
+      raise StreamError, "unsupported compression strategy" unless strategy == DEFAULT_STRATEGY
+      @level = level
+      @strategy = strategy
+      nil
+    end
+  end
+
+  class Inflate < ZStream
+    def self.inflate(input); Zlib.inflate(input); end
+    def initialize(window = MAX_WBITS)
+      reset
+      @window = window
+    end
+    def <<(data)
+      @pending << consume(data)
+      self
+    end
+    def inflate(data)
+      result = flush_next_out << consume(data)
+      if block_given?
+        offset = 0
+        while offset < result.bytesize
+          yield result.byteslice(offset, 16384)
+          offset += 16384
+        end
+        return nil
+      end
+      result
+    end
+    def finish
+      check_stream
+      raise BufError, "buffer error" unless @finished
+      flush_next_out << @input
+    end
+    private
+    def consume(data)
+      check_stream
+      @input << data.to_str.b if data
+      return "".b if @finished || @input.empty?
+      result = if @window < 0
+        Zlib.__inflate_raw(@input)
+      elsif @window > MAX_WBITS && (@window < 32 || @input.getbyte(0) == 31)
+        Zlib.gunzip(@input)
+      else
+        Zlib.inflate(@input)
+      end
+      @finished = true
+      @total_in = @input.bytesize
+      @total_out = result.bytesize
+      @adler = Zlib.adler32(result)
+      @input = "".b
+      result
+    rescue BufError
+      "".b
+    end
+  end
+
+  class GzipFile
+    class Error < Zlib::Error; end
+    class CRCError < Error; end
+    class LengthError < Error; end
+    class NoFooter < Error; end
+    attr_reader :level, :os_code
+    def self.wrap(stream, *options)
+      gz = new(stream, *options)
+      return gz unless block_given?
+      begin
+        yield gz
+      ensure
+        gz.close unless gz.closed?
+      end
+    end
+    def self.open(path, *options, &block)
+      file = File.open(path, self == GzipReader ? "rb" : "wb")
+      wrap(file, *options, &block)
+    rescue Exception
+      file.close if file && !file.closed?
+      raise
+    end
+    def check_open
+      raise Error, "closed gzip stream" if @closed
+    end
+    def to_io; @io; end
+    def closed?; !!@closed; end
+    def orig_name; check_open; @orig_name; end
+    def comment; check_open; @comment; end
+    def mtime; check_open; Time.at(@mtime); end
+    def finish
+      check_open
+      @closed = true
+      @io
+    end
+    def close
+      return nil if closed?
+      stream = finish
+      stream.close if stream.respond_to?(:close)
+      stream
+    end
+  end
+
+  class GzipWriter < GzipFile
+    def initialize(io, level = DEFAULT_COMPRESSION, strategy = DEFAULT_STRATEGY)
+      raise StreamError, "stream error" unless (-1..9).include?(level) && (0..4).include?(strategy)
+      raise StreamError, "unsupported compression strategy" unless strategy == DEFAULT_STRATEGY
+      @io = io
+      @level = level == -1 ? 6 : level
+      @strategy = strategy
+      @data = "".b
+      @mtime = Time.now.to_i
+      @os_code = 3
+    end
+    def check_header
+      check_open
+      raise Error, "header is already written" if @header
+    end
+    def mtime=(time); check_header; @mtime = time.to_i; end
+    def orig_name=(name); check_header; @orig_name = name.to_str.b.split("\x00", 2).first || "".b; end
+    def comment=(text); check_header; @comment = text.to_str.b.split("\x00", 2).first || "".b; end
+    def write(*args)
+      check_open
+      @header = true
+      start = @data.bytesize
+      args.each { |s| @data << s.to_s.b }
+      @data.bytesize - start
+    end
+    def <<(data); write(data); self; end
+    def pos; check_open; @data.bytesize; end
+    alias tell pos
+    def crc; check_open; Zlib.crc32(@data); end
+    def finish
+      check_open
+      bytes = Zlib.__gzip(@data, @level)
+      bytes[4, 4] = [@mtime].pack("V")
+      bytes.setbyte(9, @os_code)
+      if @orig_name || @comment
+        bytes.setbyte(3, (@orig_name ? 8 : 0) | (@comment ? 16 : 0))
+        extra = "".b
+        extra << @orig_name << "\0" if @orig_name
+        extra << @comment << "\0" if @comment
+        bytes[10, 0] = extra
+      end
+      @io.write(bytes)
+      @data = nil
+      super
+    end
+  end
+
+  class GzipReader < GzipFile
+    include Enumerable
+    def initialize(io, options = {})
+      @io = io
+      external = options[:external_encoding] || options[:encoding] || Encoding.default_external
+      data = io.read.b
+      text = Zlib.gunzip(data)
+      @mtime = data.byteslice(4, 4).unpack1("V")
+      @os_code = data.getbyte(9)
+      @level = data.getbyte(8) == 2 ? 9 : (data.getbyte(8) == 4 ? 1 : 6)
+      flags = data.getbyte(3)
+      offset = 10
+      offset += 2 + data.byteslice(offset, 2).unpack1("v") if (flags & 4) != 0
+      if (flags & 8) != 0
+        @orig_name = data.byteslice(offset..-1).split("\0", 2).first
+        offset += @orig_name.bytesize + 1
+      end
+      @comment = data.byteslice(offset..-1).split("\0", 2).first if (flags & 16) != 0
+      @data = StringIO.new(text.force_encoding(external))
+    end
+    def read(*args); check_open; @data.read(*args); end
+    def readpartial(*args); check_open; @data.readpartial(*args); end
+    def gets(*args); check_open; @data.gets(*args); end
+    def lineno; check_open; @data.lineno; end
+    def lineno=(n); check_open; @data.lineno = n; end
+    def getbyte; check_open; @data.getbyte; end
+    def getc; check_open; @data.getc; end
+    def rewind; check_open; @data.rewind; end
+    def pos; check_open; @data.pos; end
+    alias tell pos
+    def eof?; check_open; @data.eof?; end
+    alias eof eof?
+    def each_line(*args, &block)
+      check_open
+      return enum_for(:each_line, *args) unless block
+      @data.each_line(*args, &block)
+      self
+    end
+    alias each each_line
+    def each_byte(&block)
+      check_open
+      return enum_for(:each_byte) unless block
+      @data.each_byte(&block)
+      self
+    end
+    def each_char(&block)
+      check_open
+      return enum_for(:each_char) unless block
+      @data.each_char(&block)
+      self
+    end
+  end
+end
+"##)
+    if result == .True && vm.constants.lookup("Zlib") is .Some(.Class(k)) {
+        vm.zlib_class = k
+        let owner = singleton_owner(mut vm, .Class(k))
+        native_methods(mut vm, owner, "adler32 crc32 crc_table inflate deflate gunzip __gzip __inflate_raw __deflate_raw", .Public)
+    }
+    result
+}

@@ -1,0 +1,153 @@
+namespace blood_ruby
+
+// Method names share the compiler's UTF-8 table. Symbols with non-ASCII
+// bytes in other encodings need a separate key, even for identical bytes.
+priv fn intern_string(mut vm: Vm, id: u64) -> Value {
+    let enc = vm.heap.cells[id].encoding
+    let text = vm.heap.cells[id].text.clone()
+    if vm.heap.cells[id].octets && !encoded_bytes_valid(string_bytes(vm.heap.cells[id]), enc) {
+        return problem(mut vm, "EncodingError", "invalid symbol in encoding ${encoding_name(enc)}")
+    }
+    let key = NO_SLOT
+    if enc == .Utf8 || (ascii_compatible(enc) && text.is_ascii()) {
+        key = symbol_id(mut vm, text)
+    } else {
+        let identity = "${encoding_name(enc)}:$text"
+        if vm.encoded_symbols.lookup(identity) is .Some(sym) { return .Symbol(sym) }
+        key = vm.code.names.len()
+        vm.code.names.push(text)
+        vm.encoded_symbols.insert(identity, key)
+        let name = string_copy(mut vm.heap, id)
+        vm.heap.cells[cell_id(name)].frozen = true
+        vm.symbol_names.insert(key, name)
+    }
+    vm.code.symbol_values.insert(key, true)
+    .Symbol(key)
+}
+
+priv fn symbol_name_value(mut vm: Vm, key: u64) -> Value {
+    if vm.symbol_names.lookup(key) is .Some(saved) { return saved }
+    let text = vm.code.names[key].clone()
+    let encoding = if text.is_ascii() { Charset.Ascii } else { Charset.Utf8 }
+    let value = Value.String(alloc(mut vm.heap, Cell { text, encoding, frozen: true }))
+    vm.symbol_names.insert(key, value)
+    value
+}
+
+priv fn all_symbols(mut vm: Vm, args: [Value]) -> Value {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    // Do not expose the compiler's string literals and file paths.
+    let result: Vec<Value> = []
+    let seen = vm.code.symbol_values.clone()
+    for cls in vm.classes {
+        for key in cls.methods.keys_view() { seen.insert(key, true) }
+    }
+    for key in vm.symbol_names.keys_view() { seen.insert(key, true) }
+    for key in seen.keys_view() { result.push(.Symbol(key)) }
+    array_value(mut vm.heap, result)
+}
+
+priv fn symbol_operation(name: str) -> str {
+    match name {
+        "intern" => "to_sym", "size" => "length", "id2name" => "to_s",
+        "next" => "succ", "slice" => "[]", "===" => "==",
+        _ => name.clone(),
+    }
+}
+
+priv fn symbol_method(mut vm: Vm, key: u64, name: str, args: [Value], block: Value) -> Option<Value> needs { RubyRuntime } {
+    if !(name is "name" | "to_s" | "id2name" | "encoding" | "[]" | "slice" | "upcase" | "downcase" |
+         "capitalize" | "swapcase" | "next" | "succ" | "start_with?" | "end_with?" | "casecmp" | "casecmp?") {
+        return .None
+    }
+    let string = symbol_name_value(mut vm, key)
+    let id = cell_id(string)
+    if name == "name" { return .Some(string) }
+    if name == "to_s" || name == "id2name" {
+        if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+        let copy = string_copy(mut vm.heap, id)
+        // Ruby 3.4 allows one transition from a symbol's chilled string to a
+        // mutable string. A duplicate no longer carries the warning.
+        vm.heap.cells[cell_id(copy)].extra = .Symbol(key)
+        return .Some(copy)
+    }
+    if name == "[]" || name == "slice" {
+        return .Some(string_slice(mut vm, id, args))
+    }
+    if name == "casecmp" || name == "casecmp?" {
+        if args.len() != 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }
+        let .Symbol(other) = args[0] else { return .Some(.Nil) }
+        let second = symbol_name_value(mut vm, other)
+        return .Some(case_compare(mut vm, id, cell_id(second), name == "casecmp?"))
+    }
+    if name is "encoding" | "start_with?" | "end_with?" {
+        return .Some(string_method(mut vm, id, name, args, block))
+    }
+    let result = string_method(mut vm, id, name, args, block)
+    if vm.signal.kind != .Normal { return .Some(.Nil) }
+    if result is .String(i) { return .Some(intern_string(mut vm, i)) }
+    .Some(result)
+}
+
+priv fn symbol_call(mut vm: Vm, sym: u64, args: [Value], given: Value) -> Value needs { RubyRuntime } {
+    if args.is_empty() { return problem(mut vm, "ArgumentError", "no receiver given") }
+    let recv = args[0]
+    let entry = find_method(vm, recv, sym)
+    if entry is .Some(method) {
+        if method.visibility == .Public { return invoke_method(mut vm, method, recv, args[1..], given) }
+        let vis = if method.visibility == .Private { "private" } else { "protected" }
+        return problem(mut vm, "NoMethodError", "$vis method '${vm.code.names[sym]}' called for ${class_name(vm, recv)}")
+    }
+    let name = vm.code.names[sym]
+    if ((name is "initialize" | "ruby2_keywords" | "respond_to_missing?") || kernel_functions().contains(name)) &&
+       instance_definition(vm, dispatch_class(vm, recv), sym) is .Some(native) && native.visibility != .Public {
+        return problem(mut vm, "NoMethodError", "private method '${vm.code.names[sym]}' called for ${class_name(vm, recv)}")
+    }
+    send(mut vm, recv, sym, args[1..], given)
+}
+
+priv fn inspect_symbol(vm: Vm, key: u64) -> str {
+    if vm.symbol_names.lookup(key) is .Some(name) && name is .String(id) {
+        let cell = vm.heap.cells[id]
+        if wide_encoding(cell.encoding) {
+            let bytes = string_bytes(cell)
+            let out = ""
+            let pos: u64 = 0
+            while pos < bytes.len() {
+                let width = wide_span(bytes, pos, cell.encoding)
+                if width == 0 { return inspect_string(cell) }
+                let c = wide_scalar(bytes, pos, cell.encoding)
+                pos += width
+                if c < 128 {
+                    let s = ""
+                    s.push_scalar(c)
+                    let quoted = quoted_text(s)
+                    out.push(quoted[1..quoted.len()-1])
+                } else {
+                    out.push(if c > 65535 { "\\u{" } else { "\\u" })
+                    let width: u64 = if c > 0xfffff { 6 } else if c > 65535 { 5 } else { 4 }
+                    for i in 0..width {
+                        out.push_scalar(std.enc.hex_digit_upper((c.to_u64() >> ((width-1-i)*4)) & 15).to_u32())
+                    }
+                    if c > 65535 { out.push("}") }
+                }
+            }
+            return "\"$out\""
+        }
+        if cell.octets { return inspect_string(cell) }
+    }
+    symbol_text(vm.code.names[key])
+}
+
+priv fn warn_symbol_write(mut vm: Vm, id: u64) needs { RubyRuntime } {
+    let .Symbol(key) = vm.heap.cells[id].extra else { return }
+    if vm.heap.cells[id].frozen { return }
+    vm.heap.cells[id].extra = .Nil
+    if !(vm.warnings.lookup("deprecated") ?? false) { return }
+    let msg = "warning: string returned by :${inspect_symbol(vm, key)}.to_s will be frozen in the future"
+    let warning = string_value(mut vm.heap, msg)
+    let top = vm.roots.len()
+    vm.roots.push(warning)
+    let _ = print_args(mut vm, .Nil, "warn", [warning])
+    vm.roots.truncate(top)
+}

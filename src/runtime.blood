@@ -90,6 +90,7 @@ priv struct Frame {
 }
 
 priv struct Vm {
+    executable: str = "blood-ruby"
     pid: i64 = 0
     heap: Heap = Heap {}
     features: Features = Features {}
@@ -104,6 +105,7 @@ priv struct Vm {
     external: Charset = .Utf8
     internal: Option<Charset> = .None
     gb: GbTable = GbTable {}
+    case_table: Vec<u8> = []
     japanese: Vec<JapaneseTable> = []
     rational_class: u64 = 0
     enum_class: u64 = 0
@@ -133,6 +135,7 @@ priv struct Vm {
     file_class: u64 = 0
     dir_class: u64 = 0
     stringio_class: u64 = NO_SLOT
+    zlib_class: u64 = NO_SLOT
     files: Map<u64, OpenStream> = Map.new()
     temporary: Map<u64, Temporary> = Map.new()
     comparisons: Vec<(u64,u64)> = []
@@ -148,12 +151,15 @@ priv struct Vm {
     gc_profile: bool = false
     gc_samples: Vec<GcSample> = []
     at_exit: Vec<Value> = []
+    finalizing: bool = false
     matchers: Vec<Pattern> = []
     patterns: Map<str, u64> = Map.new()
     last_match: Value = .Nil
     code: Program
     classes: Vec<Klass> = []
     constants: Map<str, Value> = Map.new()
+    symbol_names: Map<u64, Value> = Map.new()
+    encoded_symbols: Map<str, u64> = Map.new()
     private_constants: Map<str, bool> = Map.new()
     deprecated: Map<str, bool> = Map.new()
     warnings: Map<str, bool> = Map.new()
@@ -278,7 +284,9 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     init_random(mut vm)
     init_data(mut vm)
     init_marshal(mut vm)
-    let _ = create_class(mut vm, "ObjectSpace", 0, true)
+    let space = create_class(mut vm, "ObjectSpace", 0, true)
+    let space_methods = singleton_owner(mut vm, .Class(space))
+    native_methods(mut vm, space_methods, "define_finalizer undefine_finalizer garbage_collect each_object", .Public)
     init_weak_map(mut vm)
     if !(std.os.target() is .Wasm) {
         let process = create_class(mut vm, "Process", 0, true)
@@ -345,7 +353,6 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("RUBY_PLATFORM", platform)
     vm.constants.insert("RUBY_DESCRIPTION", desc)
     vm.constants.insert("RUBY_PATCHLEVEL", .Int(0))
-    init_rbconfig(mut vm)
     let _ = create_class(mut vm, "Time", 0, false)
     let file = string_value(mut vm.heap, vm.code.file.clone())
     let zero = symbol_id(mut vm, "$0")
@@ -360,7 +367,8 @@ priv fn class_of(vm: Vm, v: Value) -> u64 {
         .String(i) => if vm.heap.cells[i].klass == 0 { 8 } else { vm.heap.cells[i].klass },
         .Array(i) => if vm.heap.cells[i].klass == 0 { 9 } else { vm.heap.cells[i].klass },
         .Hash(i) => if vm.heap.cells[i].klass == 0 { 10 } else { vm.heap.cells[i].klass },
-        .Range(_) => 11, .Proc(_) => 12, .Class(k) => if vm.classes[k].is_module { 14 } else { 1 },
+        .Range(i) => if vm.heap.cells[i].klass == 0 { 11 } else { vm.heap.cells[i].klass },
+        .Proc(_) => 12, .Class(k) => if vm.classes[k].is_module { 14 } else { 1 },
         .Object(i) => vm.heap.cells[i].klass, .Env(_) => 0,
     }
 }
@@ -450,6 +458,8 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     for v in vm.roots { mark(mut work, v) }
     for v in vm.catches { mark(mut work, v) }
     for v in vm.at_exit { mark(mut work, v) }
+    for f in vm.heap.finalizers { mark(mut work, f.callback) }
+    for f in vm.heap.ready_finalizers { mark(mut work, f.callback) }
     for cls in vm.classes {
         mark(mut work, cls.keyword_init)
         for value in cls.fields { mark(mut work, value) }
@@ -459,6 +469,7 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     vm.globals.for_each { _k, v => mark(mut work, v) }
     vm.traces.for_each { _k, v => mark(mut work, v) }
     vm.constants.for_each { _k, v => mark(mut work, v) }
+    vm.symbol_names.for_each { _k, v => mark(mut work, v) }
     mark(mut work, vm.exception)
     mark(mut work, vm.signal.value)
     mark(mut work, vm.last_match)
@@ -479,6 +490,12 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
             let live = slots - vm.heap.free.len()
             vm.gc_samples.push(GcSample { count: vm.heap.collections, elapsed, slots, live, before })
         }
+    }
+    if !vm.finalizing && !vm.heap.ready_finalizers.is_empty() {
+        let top = vm.roots.len()
+        for value in objects { vm.roots.push(value) }
+        run_finalizers(mut vm, false)
+        vm.roots.truncate(top)
     }
     objects
 }

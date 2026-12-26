@@ -1,0 +1,130 @@
+namespace blood_ruby
+
+// The target is a weak edge, while each callback and everything it closes
+// over must be traced. Once queued, only the numeric target ID is exposed.
+@derive(Copy)
+priv struct Finalizer {
+    target: Value
+    callback: Value
+}
+
+priv fn same_finalizer(vm: Vm, a: Value, b: Value) -> bool {
+    if a == b { return true }
+    if a is .Proc(x) && b is .Proc(y) {
+        let first = vm.heap.cells[x]
+        let second = vm.heap.cells[y]
+        if first.callback != second.callback || first.meta != second.meta { return false }
+        if first.callback == .Bound { return first.extra == second.extra }
+        if first.callback == .Ruby {
+            return first.home == second.home && first.items[0] == second.items[0] && first.items[1] == second.items[1]
+        }
+    }
+    if a is .Object(i) && vm.heap.cells[i].klass == vm.method_class { return same_method(vm, i, b) }
+    false
+}
+
+priv fn finalizer_warn(mut vm: Vm, message: str) needs { RubyRuntime } {
+    if vm.code.symbols.lookup("$$VERBOSE") is .Some(sym) && vm.globals.lookup(sym) == .Some(.Nil) { return }
+    let value = string_value(mut vm.heap, message.clone())
+    let top = vm.roots.len()
+    vm.roots.push(value)
+    let _ = print_args(mut vm, .Nil, "warn", [value])
+    vm.roots.truncate(top)
+}
+
+priv fn finalizer_method(mut vm: Vm, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let remove = name == "undefine_finalizer"
+    if args.is_empty() || args.len() > 2 || (remove && args.len() != 1) {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments")
+    }
+    let target = args[0]
+    let id = cell_id(target)
+    if id == NO_SLOT && !(target is .Class(_)) {
+        return problem(mut vm, if remove { "FrozenError" } else { "ArgumentError" }, "cannot define finalizer for ${class_name(vm, target)}")
+    }
+    if id != NO_SLOT && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
+    if remove {
+        let keep: Vec<Finalizer> = []
+        for f in vm.heap.finalizers {
+            if f.target != target { keep.push(f) }
+        }
+        vm.heap.finalizers = keep
+        return target
+    }
+    let action = if args.len() == 2 { args[1] } else { block }
+    if action is .Symbol(_) && args.len() == 1 {
+        action = .Proc(alloc(mut vm.heap, Cell { callback: .Bound, extra: action, flag: true }))
+    }
+    if !(action is .Proc(_)) && !responds(vm, action, "call") {
+        return problem(mut vm, "ArgumentError", "wrong type argument ${class_name(vm, action)} (should be callable)")
+    }
+    let installed = for f in vm.heap.finalizers {
+        if f.target == target && same_finalizer(vm, action, f.callback) {
+            action = f.callback
+            break true
+        }
+    } else { false }
+    if !installed { vm.heap.finalizers.push(Finalizer { target, callback: action }) }
+    if (action is .Proc(p) && vm.heap.cells[p].callback == .Ruby && vm.heap.cells[p].items[1] == target) ||
+       (action is .Object(m) && vm.heap.cells[m].klass == vm.method_class && vm.heap.cells[m].extra == target) {
+        finalizer_warn(mut vm, "warning: finalizer references object to be finalized")
+    }
+    .Array(alloc(mut vm.heap, Cell { items: [.Int(0), action], frozen: true }))
+}
+
+priv fn queue_finalizers(mut h: Heap, exit: bool) {
+    if h.finalizers.is_empty() { return }
+    let keep: Vec<Finalizer> = []
+    for f in h.finalizers {
+        let id = cell_id(f.target)
+        if exit || (id != NO_SLOT && !h.cells[id].marked) { h.ready_finalizers.push(f) }
+        else { keep.push(f) }
+    }
+    h.finalizers = keep
+}
+
+// Run after sweeping and closing dead resources. A handler can allocate,
+// collect again, register another finalizer, or raise. Don't unwind the
+// application or lose the pending exception on its behalf.
+priv fn run_finalizers(mut vm: Vm, exit: bool) needs { RubyRuntime } {
+    if vm.finalizing { return }
+    if exit { queue_finalizers(mut vm.heap, true) }
+    if vm.heap.ready_finalizers.is_empty() { return }
+    vm.finalizing = true
+    let saved = vm.signal
+    let exception = vm.exception
+    let matched = vm.last_match
+    let line = vm.line
+    let top = vm.roots.len()
+    vm.roots.push(saved.value)
+    vm.roots.push(exception)
+    vm.roots.push(matched)
+    let i: u64 = 0
+    while i < vm.heap.ready_finalizers.len() {
+        let f = vm.heap.ready_finalizers[i]
+        vm.signal = Signal {}
+        vm.exception = .Nil
+        let arg = Value.Int(object_id(f.target))
+        if f.callback is .Proc(_) {
+            let _ = invoke_proc(mut vm, f.callback, [arg], .Nil)
+        } else {
+            let call = symbol_id(mut vm, "call")
+            let _ = send(mut vm, f.callback, call, [arg], .Nil)
+        }
+        if vm.signal.kind == .Raise {
+            let error = vm.signal.value
+            let message = show_value(vm, error, false)
+            vm.signal = Signal {}
+            finalizer_warn(mut vm, "warning: Exception in finalizer: $message")
+        }
+        if exit { queue_finalizers(mut vm.heap, true) }
+        i += 1
+    }
+    vm.heap.ready_finalizers.clear()
+    vm.signal = saved
+    vm.exception = exception
+    vm.last_match = matched
+    vm.line = line
+    vm.roots.truncate(top)
+    vm.finalizing = false
+}

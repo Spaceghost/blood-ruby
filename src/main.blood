@@ -124,6 +124,7 @@ priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.S
     for dir in defaults.dirs { paths.dirs.push(dir.clone()) }
     paths.gems = defaults.gems.clone()
     paths.pid = defaults.pid
+    paths.executable = defaults.executable.clone()
     paths.env = defaults.env.clone()
     run_source(source, file, argv, check, dump, paths)
 }

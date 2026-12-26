@@ -1,0 +1,83 @@
+namespace blood_ruby
+
+// Use closures so that names, arguments, and blocks are never interpolated
+// into generated method definitions. Resolve the target on every call.
+priv fn require_forwardable(mut vm: Vm) -> Value needs { RubyRuntime } {
+    require_embedded(mut vm, "forwardable.rb", r##"
+# frozen_string_literal: true
+module Forwardable
+  VERSION = "1.3.3"
+  FORWARDABLE_VERSION = VERSION
+  class << self
+    attr_accessor :debug
+  end
+
+  def self.install(target, accessor, method, ali)
+    name = accessor.to_s
+    operation = method.to_sym
+    key = ali.to_sym
+    target.__send__(:define_method, key) do |*args, &block|
+      receiver = if name.start_with?("@@")
+        self.class.class_variable_get(name)
+      elsif name.start_with?("@")
+        instance_variable_get(name)
+      elsif name == "self"
+        self
+      elsif name.match?(/\A[a-z_][a-zA-Z0-9_]*[!?]?\z/)
+        __send__(name)
+      else
+        instance_eval(name)
+      end
+      receiver.__send__(operation, *args, &block)
+    end
+    target.__send__(:ruby2_keywords, key)
+    key
+  end
+
+  def def_instance_delegator(accessor, method, ali = method)
+    target = is_a?(Module) ? self : singleton_class
+    Forwardable.install(target, accessor, method, ali)
+  end
+
+  def def_instance_delegators(accessor, *methods)
+    methods.each do |name|
+      next if name.to_sym == :__send__ || name.to_sym == :__id__
+      def_instance_delegator(accessor, name)
+    end
+  end
+
+  def instance_delegate(table)
+    table.each do |names, accessor|
+      Array(names).each { |name| def_instance_delegator(accessor, name) }
+    end
+  end
+
+  alias def_delegator def_instance_delegator
+  alias def_delegators def_instance_delegators
+  alias delegate instance_delegate
+end
+
+module SingleForwardable
+  def def_single_delegator(accessor, method, ali = method)
+    Forwardable.install(singleton_class, accessor, method, ali)
+  end
+
+  def def_single_delegators(accessor, *methods)
+    methods.each do |name|
+      next if name.to_sym == :__send__ || name.to_sym == :__id__
+      def_single_delegator(accessor, name)
+    end
+  end
+
+  def single_delegate(table)
+    table.each do |names, accessor|
+      Array(names).each { |name| def_single_delegator(accessor, name) }
+    end
+  end
+
+  alias def_delegator def_single_delegator
+  alias def_delegators def_single_delegators
+  alias delegate single_delegate
+end
+"##)
+}

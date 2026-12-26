@@ -216,9 +216,7 @@ priv fn call_block(mut vm: Vm, block: Value, args: [Value]) -> Value needs { Rub
 }
 
 priv fn invoke_proc(mut vm: Vm, block: Value, args: [Value], given: Value) -> Value needs { RubyRuntime } {
-    if block is .Symbol(sym) && args.len() > 0 {
-        return send(mut vm, args[0], sym, args[1..], .Nil)
-    }
+    if block is .Symbol(sym) { return symbol_call(mut vm, sym, args, given) }
     let .Proc(id) = block else { return problem(mut vm, "LocalJumpError", "no block given") }
     if vm.heap.cells[id].callback != .Ruby { return callback(mut vm, id, args, given) }
     let f = proc_frame(vm, id, given, 0)
@@ -344,6 +342,12 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
         if super_method(vm, recv, f.owner, name) is .Some(m) {
             return invoke_method(mut vm, m, recv, args, block)
         }
+        // BasicObject#method_missing reports the original name, including
+        // when a dynamic conversion falls through to super.
+        if vm.code.names[name] == "method_missing" && arg_at(args, 0) is .Symbol(sym) {
+            let original = vm.code.names[sym].clone()
+            return no_method(mut vm, recv, original)
+        }
         if recv is .Class(k) {
             let hook = vm.code.names[name].clone()
             if hook == "append_features" || hook == "prepend_features" || hook == "extend_object" {
@@ -354,6 +358,9 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
         if vm.code.names[name] == "initialize" {
             if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.regexp_class) {
                 return initialize_regexp(mut vm, recv, args)
+            }
+            if recv is .Object(i) && vm.stringio_class != NO_SLOT && inherits(vm, vm.heap.cells[i].klass, vm.stringio_class) {
+                return initialize_stream(mut vm, vm.heap.cells[i].klass, args, false, recv)
             }
             if recv is .String(_) | .Array(_) | .Hash(_) { return collection_init(mut vm, recv, args, block) }
             if args.is_empty() { return .Nil }

@@ -1,0 +1,152 @@
+namespace blood_ruby
+
+@derive(Copy, Eq)
+priv enum CaseMap { Upper, Lower, Title, Swap, Fold }
+
+priv fn ascii_case(c: u32, op: CaseMap) -> u32 {
+    if c >= 65 && c <= 90 && (op is .Lower | .Swap | .Fold) { return c + 32 }
+    if c >= 97 && c <= 122 && (op is .Upper | .Swap | .Title) { return c - 32 }
+    c
+}
+
+// Most calls only see ASCII. Avoid even decoding the table until the first
+// non-ASCII conversion. Expansions can contain combining characters.
+priv fn map_scalar(table: [u8], mut out: str, c: u32, op: CaseMap, ascii: bool, turkic: bool) {
+    if turkic {
+        if (c == 73 || c == 304) && (op is .Lower | .Swap) { out.push_scalar(if c == 73 { 305 } else { 105 }); return }
+        if c == 105 && (op is .Upper | .Swap | .Title) { out.push_scalar(304); return }
+    }
+    if c < 128 || ascii { out.push_scalar(ascii_case(c, op)); return }
+    let lo: u64 = 0
+    let hi = CASE_ROWS
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let row = mid * 14
+        let key = std.bytes.load_u32_le(table, row)
+        if c < key { hi = mid }
+        else if c > key { lo = mid + 1 }
+        else {
+            let column: u64 = match op { .Upper => 4, .Lower => 6, .Title => 8, .Swap => 10, .Fold => 12 }
+            let at = CASE_ROWS * 14 + std.bytes.load_u16_le(table, row + column).to_u64()
+            let width = table[at].to_u64()
+            let chars = std.text.from_utf8_slice(table[at+1..at+1+width]) ?? ""
+            out.push(chars)
+            return
+        }
+    }
+    out.push_scalar(c)
+}
+
+priv fn case_text(mut vm: Vm, id: u64, op: CaseMap, ascii: bool, turkic: bool) -> str {
+    let enc = vm.heap.cells[id].encoding
+    if dummy_encoding(enc) && !ascii {
+        let _ = problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding with this operation: ${encoding_name(enc)}")
+        return ""
+    }
+    let unicode = enc == .Utf8 || wide_encoding(enc)
+    let simple = ascii || !(unicode || enc == .Latin1 || enc == .Windows1252)
+    let local = turkic && unicode
+    let plain = !vm.heap.cells[id].octets
+    if !simple && vm.case_table.is_empty() && (!plain || !vm.heap.cells[id].text.is_ascii()) {
+        let data = unicode_cases().replace("\n", "").trim()
+        vm.case_table = std.enc.base64_decode_vec(data, .Standard) catch {
+            std.Malformed { .. } => {
+                let _ = problem(mut vm, "RuntimeError", "invalid case mapping table")
+                return ""
+            }
+        }
+    }
+    let out = ""
+    let mode = op
+    if plain || (enc is .Binary | .Ascii) {
+        for c in vm.heap.cells[id].text.chars() {
+            map_scalar(vm.case_table, mut out, c, mode, simple, local)
+            if mode == .Title { mode = .Lower }
+        }
+        return out
+    }
+    // Encoded buffers store a scalar per byte. Leave multibyte legacy
+    // characters intact, including ASCII-looking trailing bytes.
+    let bytes = string_bytes(vm.heap.cells[id])
+    let result: Vec<u8> = Vec.with_capacity(bytes.len())
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        let size = encoded_span(bytes, pos, enc)
+        if size == 0 {
+            let _ = problem(mut vm, "ArgumentError", "input string invalid")
+            return ""
+        }
+        if size == 1 && bytes[pos] < 128 {
+            result.push(ascii_case(bytes[pos].to_u32(), mode).to_u8())
+        } else if wide_encoding(enc) || (!simple && (enc is .Latin1 | .Windows1252)) {
+            let c = decode_scalar(vm, enc, NO_SLOT, bytes[pos..pos+size])
+            let mapped = ""
+            map_scalar(vm.case_table, mut mapped, c, mode, simple, local)
+            let start = result.len()
+            for scalar in mapped.chars() {
+                if !append_scalar(vm, mut result, enc, NO_SLOT, scalar) {
+                    result.truncate(start)
+                    result.push(bytes[pos])
+                    break
+                }
+            }
+        } else {
+            for byte in bytes[pos..pos+size] { result.push(byte) }
+        }
+        if mode == .Title { mode = .Lower }
+        pos += size
+    }
+    octet_text(result)
+}
+
+priv fn case_convert(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
+    if dummy_encoding(vm.heap.cells[id].encoding) {
+        return problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding with this operation")
+    }
+    let op = match name {
+        "upcase" | "upcase!" => CaseMap.Upper,
+        "downcase" | "downcase!" => CaseMap.Lower,
+        "swapcase" | "swapcase!" => CaseMap.Swap,
+        _ => CaseMap.Title,
+    }
+    let ascii = false
+    let turkic = false
+    let lithuanian = false
+    for arg in args {
+        let .Symbol(i) = arg else { return problem(mut vm, "ArgumentError", "invalid case mapping option") }
+        match vm.code.names[i] {
+            "ascii" if args.len() == 1 => ascii = true,
+            "turkic" if !turkic => turkic = true,
+            "lithuanian" if !lithuanian => lithuanian = true,
+            "fold" if args.len() == 1 && op == .Lower => op = .Fold,
+            _ => { return problem(mut vm, "ArgumentError", "invalid case mapping option") },
+        }
+    }
+    let mapped = case_text(mut vm, id, op, ascii, turkic)
+    if vm.signal.kind != .Normal { return .Nil }
+    changed_text(mut vm, id, name, mapped)
+}
+
+priv fn case_compare(mut vm: Vm, i: u64, j: u64, equal: bool) -> Value {
+    if !compatible_text(vm.heap.cells[i], vm.heap.cells[j]) { return .Nil }
+    if !equal && vm.heap.cells[i].encoding == .Utf8 &&
+       (vm.heap.cells[i].octets || vm.heap.cells[j].octets) {
+        // casecmp is defined for invalid byte sequences. A raw byte above
+        // 127 still participates in the ordering with its unsigned value.
+        let a = string_bytes(vm.heap.cells[i])
+        let b = string_bytes(vm.heap.cells[j])
+        for k in 0..std.num.min(a.len(), b.len()) {
+            let x = ascii_case(a[k].to_u32(), .Lower)
+            let y = ascii_case(b[k].to_u32(), .Lower)
+            if x != y { return .Int(if x < y { -1 } else { 1 }) }
+        }
+        return .Int(if a.len() == b.len() { 0 } else if a.len() < b.len() { -1 } else { 1 })
+    }
+    let op = if equal { CaseMap.Fold } else { CaseMap.Lower }
+    let a = case_text(mut vm, i, op, !equal, false)
+    if vm.signal.kind != .Normal { return .Nil }
+    let b = case_text(mut vm, j, op, !equal, false)
+    if vm.signal.kind != .Normal { return .Nil }
+    if equal { return boolean(a == b) }
+    .Int(if a == b { 0 } else if a < b { -1 } else { 1 })
+}

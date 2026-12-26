@@ -19,9 +19,16 @@ priv fn splice_string(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value ne
         if vm.signal.kind != .Normal { return .Nil }
         if key is .Big(_) { return too_large(mut vm) }
         if count == 2 {
-            second = implicit_int(mut vm, second)
+            second = slice_index(mut vm, second)
             if vm.signal.kind != .Normal { return .Nil }
         }
+    }
+    if key is .Range(r) {
+        key = slice_range(mut vm, r)
+        if vm.signal.kind != .Normal { return .Nil }
+    } else if count == 2 && is_regexp(vm, key) && !(second is .Int(_) | .String(_) | .Symbol(_)) {
+        second = slice_index(mut vm, second)
+        if vm.signal.kind != .Normal { return .Nil }
     }
     if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
     let dest = replacement_encoding(vm.heap.cells[id])

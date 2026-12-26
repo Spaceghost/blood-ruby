@@ -54,12 +54,17 @@ priv fn binding_locals(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
 
 // Compile into the current program so methods and closures created by eval
 // keep valid function and symbol IDs after the evaluated expression returns.
-priv fn compile_eval(mut program: Program, source: str, outer: Builder) -> u64 fails { Syntax } {
+priv fn compile_eval(mut program: Program, source: str, outer: Builder, path: str, line0: i64) -> u64 fails { Syntax } {
     let nodes = parse(source)?
     let body = nodes.len() - 1
     nodes.push(Node { k: .Block, line: 1, a: body, text: "<eval>" })
+    if line0 != 1 {
+        for node in mut nodes {
+            node.line = (node.line.to_i64() + line0 - 1).to_u64()
+        }
+    }
     let file = program.file.clone()
-    program.file = "(eval)"
+    program.file = path.clone()
     let result = compile_scope(mut program, outer, nodes, body + 1) catch {
         Syntax { line, col, msg } => {
             program.file = file
@@ -70,8 +75,25 @@ priv fn compile_eval(mut program: Program, source: str, outer: Builder) -> u64 f
     result
 }
 
-priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { RubyRuntime } {
-    let .String(text) = source else { return problem(mut vm, "TypeError", "expected Ruby source text") }
+priv fn eval_in(mut vm: Vm, id: u64, source: Value, location: [Value]) -> Value needs { RubyRuntime } {
+    if location.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
+    let .String(text) = implicit_string(mut vm, source) else { return .Nil }
+    vm.roots.push(.String(text))
+    let caller = vm.frames[vm.frames.len()-1].fun
+    let filename = vm.code.names[vm.code.functions[caller].file].clone()
+    let path = "(eval at $filename:${vm.line.to_i64()})"
+    let line0: i64 = 1
+    if !location.is_empty() {
+        let .String(p) = implicit_string(mut vm, location[0]) else { return .Nil }
+        path = vm.heap.cells[p].text.clone()
+    }
+    if location.len() == 2 {
+        let number = implicit_int(mut vm, location[1])
+        if vm.signal.kind != .Normal { return .Nil }
+        let .Int(n) = number else { return too_large(mut vm) }
+        if n < -2147483648 || n > 2147483647 { return too_large(mut vm) }
+        line0 = n
+    }
     let outer = Builder { literals: source_options(vm.heap.cells[text].text, vm.heap.cells[text].encoding) }
     let env = vm.heap.cells[id].extra
     let parents: Vec<u64> = []
@@ -89,8 +111,8 @@ priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { RubyRuntime
         }
         else { outer.parents.push(locals) }
     }
-    let fun = compile_eval(mut vm.code, vm.heap.cells[text].text, outer) catch {
-        Syntax { line, msg, .. } => { return problem(mut vm, "SyntaxError", "(eval):$line: $msg") }
+    let fun = compile_eval(mut vm.code, vm.heap.cells[text].text, outer, path, line0) catch {
+        Syntax { line, msg, .. } => { return problem(mut vm, "SyntaxError", "$path:${line.to_i64() + line0 - 1}: $msg") }
     }
     let opened = Value.Nil
     if vm.code.functions[fun].nlocals != 0 {
@@ -111,12 +133,13 @@ priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { RubyRuntime
     result
 }
 
-priv fn eval_under(mut vm: Vm, recv: Value, k: u64, source: Value) -> Value needs { RubyRuntime } {
+priv fn eval_under(mut vm: Vm, recv: Value, k: u64, args: [Value]) -> Value needs { RubyRuntime } {
     let env = capture_binding(mut vm)
     let id = cell_id(env)
     vm.heap.cells[id].items[1] = recv
     vm.heap.cells[id].meta = k
-    eval_in(mut vm, id, source)
+    vm.roots.push(env)
+    eval_in(mut vm, id, args[0], args[1..])
 }
 
 test "evaluated code shares local bindings, methods and a captured block" {
