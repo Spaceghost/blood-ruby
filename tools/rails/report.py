@@ -155,7 +155,8 @@ def decimal_report(data):
     if not (decimal := data.get("decimal")):
         return ""
     return (f"The [decimal comparison](../tools/rails/decimal.rb) uses the bundle's **BigDecimal {decimal['version']}** "
-            "and ActiveSupport conversions. The engines produced identical bytes for "
+            "and ActiveSupport conversions. Blood Ruby matched CRuby using both the shared bundle and "
+            "a fresh local installation. The engines produced identical bytes for "
             f"{decimal['rows']} rows covering prices, rounding, coercion, special values, quotient types, "
             "formatting, powers and square roots.\n\n")
 

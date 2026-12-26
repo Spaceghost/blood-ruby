@@ -58,6 +58,10 @@ reject() {
 offline gem install --local "$pkg"
 offline -S gem install --local "$pkg" | grep -q "Already installed"
 offline gem list bloodshot | grep -Fx "bloodshot ($version)"
+# The wrapper version is independent of the interpreter version.
+gem build blood-ruby-inflector.gemspec --output "$tmp/wrapper.gem" > "$tmp/wrapper.log"
+offline gem install --local "$tmp/wrapper.gem"
+[[ $(offline -rblood_ruby/inflector -e 'puts BloodRuby::Inflector.squish(" red   stone ")') == 'red stone' ]]
 offline gem which bloodshot | grep -Fq "/bloodshot-$version/lib/bloodshot.rb"
 offline -S bloodshot-rb --demo > "$tmp/native"
 offline gem exec bloodshot-rb --demo > "$tmp/exec"
@@ -81,5 +85,11 @@ if [[ ${1:-} == --online ]]; then
     "$exe" gem install bloodshot -v "$version"
     "$exe" -S bloodshot-rb --demo > "$tmp/remote"
     cmp "$tmp/reference" "$tmp/remote"
+    "$exe" gem install bigdecimal -v 4.1.4
+    offline -rbigdecimal/util -e '
+      raise unless BigDecimal::VERSION == "4.1.4"
+      raise unless BigDecimal("5.5").divmod(2).first.instance_of?(Integer)
+      raise unless ["19.95", "6.74", "3.30"].sum(&:to_d).to_s("F") == "29.99"
+    '
 fi
 echo "RubyGems archive, dependency, executable, interoperability and rejection checks passed."

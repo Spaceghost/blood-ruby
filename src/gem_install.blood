@@ -17,21 +17,35 @@ priv fn gem_script_path(spec: GemInfo, cmd: str) -> str {
     if spec.bindir == "." { cmd.clone() } else { "${spec.bindir}/$cmd" }
 }
 
-priv fn gem_preflight(home: str, pkg: GemPackage) needs { std.sys.Fs } fails { GemError, std.sys.IoError } {
-    let spec = pkg.info
-    let label = "${spec.name}-${spec.version}"
-    // This ABI ships inside the interpreter. The source gem also carries
-    // the shared Ruby wrappers. Never execute extconf.rb from an archive.
-    let built_in = spec.extensions.len() == 1 && match spec.name {
-        "blood-ruby-inflector" => spec.version == ENGINE_VERSION && spec.extensions[0] == "ext/blood_ruby_inflector/extconf.rb",
+// Components and the interpreter ship independently. Match the tested
+// wrapper API and the exact extension path. Never run a gem's extconf.rb.
+priv fn supported_extension(spec: GemInfo) -> bool {
+    spec.extensions.len() == 1 && match spec.name {
+        "blood-ruby-inflector" => spec.version == "0.4.0" && spec.extensions[0] == "ext/blood_ruby_inflector/extconf.rb",
+        "bigdecimal" => spec.version == "4.1.4" && spec.extensions[0] == "ext/bigdecimal/extconf.rb",
         // These gems ship working Ruby fallbacks and rescue LoadError
         // when the optional native escape helpers aren't available.
         "cgi" => spec.version == "0.5.2" && spec.extensions[0] == "ext/cgi/escape/extconf.rb",
         "erb" => spec.version == "6.1.0" && spec.extensions[0] == "ext/erb/escape/extconf.rb",
         _ => false,
     }
-    if !spec.extensions.is_empty() && !built_in {
-        fail gem_error("$label requires a native extension (${spec.extensions[0]}). This installer accepts pure Ruby packages.")
+}
+
+test "native substitutes match the component version and exact extension list" {
+    let ext = "ext/blood_ruby_inflector/extconf.rb"
+    assert supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.4.0", extensions: [ext.clone()] })
+    assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "99.0.0", extensions: [ext.clone()] })
+    assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.4.0", extensions: [ext, "other.rb"] })
+    assert supported_extension(GemInfo { name: "bigdecimal", version: "4.1.4", extensions: ["ext/bigdecimal/extconf.rb"] })
+    assert !supported_extension(GemInfo { name: "bigdecimal", version: "4.1.4", extensions: ["other.rb"] })
+    assert !supported_extension(GemInfo { name: "bigdecimal", version: "4.1.5", extensions: ["ext/bigdecimal/extconf.rb"] })
+}
+
+priv fn gem_preflight(home: str, pkg: GemPackage) needs { std.sys.Fs } fails { GemError, std.sys.IoError } {
+    let spec = pkg.info
+    let label = "${spec.name}-${spec.version}"
+    if !spec.extensions.is_empty() && !supported_extension(spec) {
+        fail gem_error("$label requires a native extension (${spec.extensions[0]}). No compatible built-in implementation is available.")
     }
     for file in pkg.files {
         if file.path == GEM_MANIFEST || file.path.starts_with("$GEM_MANIFEST/") {

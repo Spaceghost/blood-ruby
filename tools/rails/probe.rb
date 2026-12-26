@@ -18,6 +18,7 @@ RUBY = [RbConfig.ruby, "--disable-gems"].freeze
 BLOOD = [BIN].freeze
 GEMS = { "GEM_HOME" => HOME_DIR, "GEM_PATH" => HOME_DIR }.freeze
 VM_GEMS = { "GEM_HOME" => ENV.fetch("VM_GEMS"), "GEM_PATH" => HOME_DIR }.freeze
+LOCAL_GEMS = VM_GEMS.merge("GEM_PATH" => ENV.fetch("VM_GEMS")).freeze
 ADAPTER = [BIN, "-rblood-ruby-activesupport"].freeze
 ROUNDS = Integer(ENV.fetch("DIRECT_ROUNDS", "9"))
 WORKLOAD = File.join(__dir__, "workload.rb")
@@ -137,17 +138,19 @@ def decimal
   script = File.join(__dir__, "decimal.rb")
   expected, err, ok = Open3.capture3("timeout", "30", "bundle", "exec", "ruby", script)
   raise "stock decimal check failed: #{err}" unless ok.success?
-  actual, err, ok = Open3.capture3(GEMS, "timeout", "30", BIN, script)
-  raise "VM decimal check failed: #{err}" unless ok.success?
-  raise "decimal output differs from CRuby" unless expected == actual
+  [GEMS, LOCAL_GEMS].each do |env|
+    actual, err, ok = Open3.capture3(env, "timeout", "30", BIN, script)
+    raise "VM decimal check failed: #{err}" unless ok.success?
+    raise "decimal output differs from CRuby" unless expected == actual
+  end
   version, *rows = expected.lines(chomp: true)
   raise "incomplete decimal output" unless rows.size == 11 && version == "4.1.4"
-  { version: version, rows: rows.size, output_sha256: Digest::SHA256.hexdigest(actual) }
+  { version: version, rows: rows.size, output_sha256: Digest::SHA256.hexdigest(expected) }
 end
 
 def installed_adapter
-  env = VM_GEMS.merge("GEM_PATH" => ENV.fetch("VM_GEMS"))
-  archives = %w[cgi-0.5.2 erb-6.1.0 concurrent-ruby-1.3.8 tzinfo-2.0.6 i18n-1.14.8 activesupport-7.2.4]
+  env = LOCAL_GEMS
+  archives = %w[bigdecimal-4.1.4 cgi-0.5.2 erb-6.1.0 concurrent-ruby-1.3.8 tzinfo-2.0.6 i18n-1.14.8 activesupport-7.2.4]
   gems = archives.map { |name| "#{HOME_DIR}/cache/#{name}.gem" }
   _, err, ok = Open3.capture3(env, "timeout", "60", BIN, "gem", "install", "--local", "--ignore-dependencies", *gems)
   raise "probe gem install failed (#{ok}): #{err}" unless ok.success?
@@ -189,9 +192,9 @@ unless ARGV.include?("--quick")
 end
 result[:locales] = locales
 puts "#{result[:locales][:files]} Redmine locale files match on #{result[:locales][:values]} scalar values"
-result[:decimal] = decimal
-puts "BigDecimal #{result[:decimal][:version]} matches on #{result[:decimal][:rows]} result rows"
 result[:installed] = installed_adapter
+result[:decimal] = decimal
+puts "BigDecimal #{result[:decimal][:version]} matches on #{result[:decimal][:rows]} result rows in both gem homes"
 puts "#{result[:installed][:observations]} stock and installed adapter observations match"
 result[:inflections] = inflections
 puts "#{result[:inflections][:comparisons]} direct inflector results match with and without adapter"
