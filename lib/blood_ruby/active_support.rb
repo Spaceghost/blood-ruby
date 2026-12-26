@@ -4,10 +4,26 @@ require "active_support/inflector"
 require "blood_ruby/inflector"
 
 module BloodRuby
+  module Inflector::XMLMethods
+    def json_escape(s)
+      result = BloodRuby::Inflector.json_escape(s)
+      return super unless result
+      s.html_safe? ? result.html_safe : result
+    end
+  end
+
   # Install during application initialization. Removing a method from the
   # prepended module restores the original owner without a forwarding call.
   module ActiveSupport
-    METHODS = [:underscore, :camelize, :blank?, :squish, :strip_heredoc, :xml_name_escape].freeze
+    METHODS = %i[underscore camelize humanize titleize parameterize
+                 blank? squish squish! strip_heredoc truncate_words truncate_bytes xml_name_escape json_escape].freeze
+    # Very short calls can cost more over FFI than Ruby's own matchers.
+    # Keep them available for explicit selection and backend comparisons.
+    DEFAULTS = case RUBY_ENGINE
+               when "ruby" then METHODS
+               when "truffleruby" then %i[underscore humanize titleize squish squish! strip_heredoc truncate_bytes].freeze
+               else (METHODS - %i[blank? xml_name_escape json_escape]).freeze
+               end
     module FastMethods; end
     module FastStrings; end
     module FastXML; end
@@ -34,19 +50,44 @@ module BloodRuby
         end
         super
       end
+
+      def parameterize(string, separator: "-", preserve_case: false, locale: nil)
+        result = BloodRuby::Inflector.parameterize(string, separator, preserve_case)
+        return result if result
+        super
+      end
+
+      def humanize(lower_case_and_underscored_word, capitalize: true, keep_id_suffix: false)
+        if BloodRuby::ActiveSupport.default_humans?
+          result = BloodRuby::Inflector.humanize(lower_case_and_underscored_word, capitalize, keep_id_suffix)
+          return result if result
+        end
+        super
+      end
+
+      def titleize(word, keep_id_suffix: false)
+        if BloodRuby::ActiveSupport.default_humans?
+          result = BloodRuby::Inflector.titleize(word, keep_id_suffix)
+          return result if result
+        end
+        super
+      end
     end
 
     class << self
       def install!(*methods)
-        methods = METHODS if methods.empty?
+        methods = DEFAULTS if methods.empty?
         methods.each do |name|
           raise ArgumentError, "unsupported method #{name.inspect}" unless METHODS.include?(name)
         end
         require "active_support/core_ext/object/blank" if methods.intersect?([:blank?, :xml_name_escape])
-        require "active_support/core_ext/string/filters" if methods.include?(:squish)
+        require "active_support/core_ext/string/filters" if methods.intersect?([:squish, :squish!, :truncate_words, :truncate_bytes])
         require "active_support/core_ext/string/strip" if methods.include?(:strip_heredoc)
         require "active_support/core_ext/erb/util" if methods.include?(:xml_name_escape)
+        require "active_support/core_ext/string/output_safety" if methods.include?(:json_escape)
         ::ActiveSupport::Inflector.inflections(:en) { |rules| @english = rules }
+        # Rails 8.1 uses a dedicated English instance ahead of locale fallbacks.
+        @direct_english = ::ActiveSupport::Inflector::Inflections.instance_variable_defined?(:@__en_instance__)
         select_methods(::ActiveSupport::Inflector.singleton_class, FastMethods, Naming, methods)
         select_methods(String, FastStrings, Inflector::StringMethods, methods)
         select_methods(defined?(::ERB::Util) && ::ERB::Util.singleton_class, FastXML, Inflector::XMLMethods, methods)
@@ -76,7 +117,11 @@ module BloodRuby
       # lookup. The public :en rule object wins whenever English is first.
       # Read the live table on every call as clear can replace the hash.
       def default_acronyms?
-        @english.acronyms.empty? && ::I18n.fallbacks[:en].first == :en
+        @english.acronyms.empty? && (@direct_english || ::I18n.fallbacks[:en].first == :en)
+      end
+
+      def default_humans?
+        @english.humans.empty? && default_acronyms?
       end
 
       private

@@ -1,0 +1,102 @@
+# frozen_string_literal: true
+
+# One mode per fresh process. compare-components.py checks every digest
+# and balances the order of the stock and adapter measurements.
+require "json"
+require "digest"
+gem "activesupport", ENV["AS_VERSION"] if ENV.key?("AS_VERSION")
+require "active_support/version"
+require "active_support/inflector"
+require "active_support/core_ext/object/blank"
+require "active_support/core_ext/string/filters"
+require "active_support/core_ext/string/inflections"
+require "active_support/core_ext/string/strip"
+require "active_support/core_ext/erb/util"
+require "active_support/core_ext/string/output_safety"
+
+root, mode, output = ARGV
+case mode
+when "stock"
+  abort "unexpected adapter" if defined?(BloodRuby::ActiveSupport)
+when "adapter"
+  require "blood-ruby-activesupport"
+when "all"
+  require "blood_ruby/active_support"
+  BloodRuby::ActiveSupport.install!(*BloodRuby::ActiveSupport::METHODS)
+else
+  abort "specify REDMINE_DIR stock|adapter|all OUTPUT"
+end
+
+# Treat Redmine's fixture YAML strictly as text. No ERB or YAML evaluation.
+fixture = File.read(File.join(root, "test/fixtures/issues.yml"), encoding: "UTF-8")
+subjects = fixture.scan(/^  subject: (.+)$/).flatten
+fields = fixture.scan(/^  ([a-z_]+):/).flatten.uniq
+values = fixture.scan(/^  [a-z_]+:([^\n]*)$/).flatten.map(&:strip)
+records = fixture.split(/^issues_\d+:\s*$/).drop(1).map { |s| s.delete_prefix("\n") }
+models = Dir.chdir(root) { Dir["app/models/**/*.rb"].sort.map { |name| name.delete_prefix("app/models/").delete_suffix(".rb") } }
+# Fixed source names avoid using either implementation to generate the input.
+constants = models.map { |name| name.split("/").map { |part| part.split("_").map(&:capitalize).join }.join("::") }
+issues = subjects.each_with_index.map { |title, i| [title, fields[i % fields.size], models[i % models.size]] }
+jobs = {
+  "underscore" => [constants, ->(s) { s.underscore }],
+  "camelize" => [models, ->(s) { s.camelize }],
+  "humanize" => [fields, ->(s) { s.humanize }],
+  "titleize" => [constants, ->(s) { s.titleize }],
+  "parameterize" => [subjects, ->(s) { s.parameterize }],
+  "truncate_words" => [subjects, ->(s) { s.truncate_words(3) }],
+  "truncate_bytes" => [records, ->(s) { s.truncate_bytes(96) }],
+  "json_escape" => [records.map { |s| JSON.generate({ issue: s }) }, ->(s) { ERB::Util.json_escape(s) }],
+  "blank?" => [values, ->(s) { s.blank? }],
+  "xml_name_escape" => [fields, ->(s) { ERB::Util.xml_name_escape(s) }],
+  "squish" => [records, ->(s) { s.squish }],
+  "squish!" => [records, ->(s) { s.dup.squish! }],
+  "strip_heredoc" => [records, ->(s) { s.strip_heredoc }],
+  "issue_card" => [issues, ->(row) {
+    title, field, model = row
+    [title.parameterize, title.truncate_words(3), field.humanize, model.camelize.titleize]
+  }]
+}
+
+def batch(inputs, op, repeats)
+  repeats.times { inputs.each(&op) }
+end
+
+def digest(items)
+  Digest::SHA256.hexdigest(JSON.generate(items))
+end
+
+def counter
+  GC.stat(:total_allocated_objects) if RUBY_ENGINE == "ruby"
+end
+
+warm = Integer(ENV.fetch("WARMUP", "10000"))
+calls = Integer(ENV.fetch("CALLS", "15000"))
+rounds = Integer(ENV.fetch("ROUNDS", "7"))
+rows = {}
+jobs.to_a.shuffle(random: Random.new(Integer(ENV.fetch("ORDER_SEED", "7157")))).each do |key, (inputs, op)|
+  abort "empty #{key} workload" if inputs.empty?
+  before = digest(inputs)
+  expected = digest(inputs.map(&op))
+  repeats = calls.fdiv(inputs.size).ceil
+  batch(inputs, op, warm.fdiv(inputs.size).ceil)
+  ns, allocations = [], []
+  rounds.times do
+    objects = counter
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+    batch(inputs, op, repeats)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start
+    allocations << counter - objects if objects
+    ns << elapsed
+  end
+  abort "unstable output from #{key}" unless digest(inputs.map(&op)) == expected && digest(inputs) == before
+  rows[key] = { inputs: inputs.size, inputs_sha256: before, outputs_sha256: expected,
+                operations: inputs.size * repeats, ns: ns, allocations: allocations }
+end
+data = {
+  ruby: RUBY_DESCRIPTION, engine: RUBY_ENGINE, active_support: ActiveSupport::VERSION::STRING,
+  mode: mode, warmup: warm, calls: calls, rounds: rounds,
+  enabled: mode == "stock" ? [] : BloodRuby::ActiveSupport::METHODS.select { |m| BloodRuby::ActiveSupport.enabled?(m) },
+  gems: %w[blood-ruby-inflector blood-ruby-activesupport].filter_map { |name| Gem.loaded_specs[name]&.file_name },
+  jobs: rows
+}
+File.write(output, JSON.pretty_generate(data) + "\n")

@@ -21,7 +21,7 @@ when "trace"
   require "active_support/core_ext/erb/util"
 
   module Calls
-    LOG = { "underscore" => [], "camelize" => [], "blank?" => [], "xml_name_escape" => [] }
+    LOG = { "underscore" => [], "camelize" => [], "humanize" => [], "blank?" => [], "xml_name_escape" => [] }
 
     # Preserve bytes, encoding, subclass and mutability. Keep the raw trace
     # local to this isolated run. Only digests and counts enter the report.
@@ -38,6 +38,13 @@ when "trace"
     def camelize(value, upper = true)
       if value.instance_of?(String)
         LOG["camelize"] << [Calls.capture(value), !!upper && upper != :lower]
+      end
+      super
+    end
+
+    def humanize(value, capitalize: true, keep_id_suffix: false)
+      if value.instance_of?(String)
+        LOG["humanize"] << [Calls.capture(value), !!capitalize, !!keep_id_suffix]
       end
       super
     end

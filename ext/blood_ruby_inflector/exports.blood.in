@@ -12,7 +12,7 @@ pub fn bru_camelize(input: [u8], mut out: [u8], upper: u8) -> i64 {
 
 @export("bru_blank")
 pub fn bru_blank(input: [u8]) -> i64 {
-    blank_ascii(input)
+    blank_text(input)
 }
 
 @export("bru_xml_name")
@@ -22,12 +22,42 @@ pub fn bru_xml_name(input: [u8]) -> i64 {
 
 @export("bru_squish")
 pub fn bru_squish(input: [u8], mut out: [u8]) -> i64 {
-    squish_ascii(input, mut out)
+    squish_text(input, mut out)
 }
 
 @export("bru_strip_heredoc")
 pub fn bru_strip_heredoc(input: [u8], mut out: [u8]) -> i64 {
     strip_heredoc_ascii(input, mut out)
+}
+
+@export("bru_parameterize")
+pub fn bru_parameterize(input: [u8], mut out: [u8], separator: u8, preserve_case: u8) -> i64 {
+    parameterize_ascii(input, mut out, separator, preserve_case != 0)
+}
+
+@export("bru_humanize")
+pub fn bru_humanize(input: [u8], mut out: [u8], capitalize: u8, keep_id: u8) -> i64 {
+    humanize_ascii(input, mut out, capitalize != 0, keep_id != 0)
+}
+
+@export("bru_titleize")
+pub fn bru_titleize(input: [u8], mut out: [u8], keep_id: u8) -> i64 {
+    titleize_ascii(input, mut out, keep_id != 0)
+}
+
+@export("bru_truncate_words")
+pub fn bru_truncate_words(input: [u8], mut out: [u8], words: i64) -> i64 {
+    truncate_words_text(input, mut out, words)
+}
+
+@export("bru_json_escape")
+pub fn bru_json_escape(input: [u8], mut out: [u8]) -> i64 {
+    json_escape_text(input, mut out)
+}
+
+@export("bru_truncate_bytes")
+pub fn bru_truncate_bytes(input: [u8], mut out: [u8], limit: i64) -> i64 {
+    truncate_bytes_text(input, mut out, limit)
 }
 
 // The package entry is empty. The C ABI exports are the library's roots.

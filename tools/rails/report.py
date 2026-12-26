@@ -204,6 +204,8 @@ also passed {data['comparisons']:,} comparisons against the original methods.
 
 A separate boot and one request per route recorded real ActiveSupport inputs. We replayed
 them in order, including duplicates, and verified matching input and output hashes.
+For the naming methods we captured plain string arguments, including the options for
+`camelize` and `humanize`. [Separate fixtures](components.md) exercise the full adapter.
 The table shows medians of seven samples with at least 20,000 operations per sample.
 
 | Method | Calls in trace | Stock ns/call | Adapter ns/call | Speedup | Objects/call |

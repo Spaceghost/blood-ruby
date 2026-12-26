@@ -1,3 +1,10 @@
 # frozen_string_literal: true
 
-require "blood_ruby/inflector_native"
+if RUBY_ENGINE != "ruby"
+  require_relative "inflector_ffi"
+else
+  require "rbconfig"
+  abi = RbConfig::CONFIG.fetch("ruby_version")
+  native = File.expand_path("native/#{abi}/inflector_native.so", __dir__)
+  require File.file?(native) ? native : "blood_ruby/inflector_native"
+end

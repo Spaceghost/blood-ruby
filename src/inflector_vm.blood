@@ -12,29 +12,60 @@ priv fn require_inflector(mut vm: Vm) -> Value {
 }
 
 priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
-    let naming = name == "underscore" || name == "camelize"
-    if !naming && name != "blank?" && name != "squish" && name != "strip_heredoc" && name != "xml_name" {
-        return no_method(mut vm, .Class(k), name)
+    let n: u64 = match name {
+        "json_escape" | "underscore" | "blank?" | "squish" | "strip_heredoc" | "xml_name" => 1,
+        "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
+        "parameterize" | "humanize" => 3,
+        _ => { return no_method(mut vm, .Class(k), name) },
     }
-    let n: u64 = if name == "camelize" { 2 } else { 1 }
     if args.len() != n { return wrong_count(mut vm, args.len(), n) }
     let .String(id) = args[0] else { return .Nil }
+    let copies_ivars = name is "underscore" | "json_escape" | "truncate_bytes" | "squish" | "humanize" | "parameterize" | "truncate_words"
     if vm.heap.cells[id].klass != 0 || vm.heap.cells[id].singleton != NO_SLOT ||
-       vm.heap.cells[id].octets || (name == "squish" && vm.heap.cells[id].fields.len() != 0) {
+       vm.heap.cells[id].octets || (copies_ivars && vm.heap.cells[id].fields.len() != 0) {
         return .Nil
     }
     let input = vm.heap.cells[id].text
     if name == "blank?" {
-        if !input.is_ascii() { return .Nil }
-        return boolean(blank_ascii(input) == 1)
+        if vm.heap.cells[id].encoding != .Utf8 && !input.is_ascii() { return .Nil }
+        return boolean(blank_text(input) == 1)
     }
     if name == "xml_name" { return if xml_name_ascii(input) == 1 { args[0] } else { .Nil } }
+    if (name is "squish" | "truncate_words" | "json_escape") && vm.heap.cells[id].encoding != .Utf8 &&
+       !input.is_ascii() { return .Nil }
+    if name == "truncate_bytes" && vm.heap.cells[id].encoding != .Utf8 { return .Nil }
     let out: Vec<u8> = []
-    out.resize_u8(if naming { input.len()*2 } else { input.len() }, 0)
+    let capacity = match name {
+        "underscore" | "camelize" | "titleize" => input.len()*2,
+        "truncate_words" => input.len()+3,
+        "json_escape" => json_escape_text(input, mut out).to_u64(),
+        _ => input.len(),
+    }
+    out.resize_u8(capacity, 0)
     let size = match name {
         "underscore" => underscore_ascii(input, mut out),
         "camelize" => camelize_ascii(input, mut out, truth(args[1])),
-        "squish" => squish_ascii(input, mut out),
+        "parameterize" => {
+            let .String(sep) = args[1] else { return .Nil }
+            if vm.heap.cells[id].encoding == .Binary || vm.heap.cells[sep].klass != 0 ||
+               vm.heap.cells[sep].singleton != NO_SLOT || vm.heap.cells[sep].octets { return .Nil }
+            let separator: u8 = match vm.heap.cells[sep].text {
+                "-" => '-', "_" => '_', "" => 0, _ => { return .Nil },
+            }
+            parameterize_ascii(input, mut out, separator, truth(args[2]))
+        },
+        "humanize" => humanize_ascii(input, mut out, truth(args[1]), truth(args[2])),
+        "titleize" => titleize_ascii(input, mut out, truth(args[1])),
+        "truncate_words" => {
+            let .Int(words) = args[1] else { return .Nil }
+            truncate_words_text(input, mut out, words)
+        },
+        "truncate_bytes" => {
+            let .Int(limit) = args[1] else { return .Nil }
+            truncate_bytes_text(input, mut out, limit)
+        },
+        "json_escape" => json_escape_text(input, mut out),
+        "squish" => squish_text(input, mut out),
         _ => strip_heredoc_ascii(input, mut out),
     }
     if size < 0 { return .Nil }
@@ -72,6 +103,22 @@ test "text filters keep the receiver or preserve encoding and freeze semantics" 
           p f.xml_name("bad name")
         "#], SearchPaths {})
         assert run.err == ""
-        assert run.out == "[true, false, nil]\n\"a b c\"\n\"ASCII-8BIT\"\n\"ab\\n  cd\\n\"\ntrue\ntrue\nnil\n"
+        assert run.out == "[true, false, false]\n\"a b c\"\n\"ASCII-8BIT\"\n\"ab\\n  cd\\n\"\ntrue\ntrue\nnil\n"
+    }
+}
+
+test "inflector shares label, slug and word kernels with Ruby" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let run = drive(["-rblood_ruby/inflector", "-e", r#"
+          f = BloodRuby::Inflector
+          p f.humanize("admin_user_id", true, false)
+          p f.titleize("XMLReader_id", true)
+          p f.parameterize("Born in Blood!", "-", false)
+          p f.parameterize("Born in Blood!", "", true)
+          p f.truncate_words("as  easy as that", 2)
+          p [f.truncate_words("ab", 0), f.parameterize("a".b, "-", true), f.parameterize("a", "::", true)]
+        "#], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "\"Admin user\"\n\"Xml Reader Id\"\n\"born-in-blood\"\n\"BorninBlood\"\n\"as  easy...\"\n[nil, nil, nil]\n"
     }
 }

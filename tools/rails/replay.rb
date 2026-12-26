@@ -33,6 +33,10 @@ def replay(name, calls)
     calls.each { |word| ActiveSupport::Inflector.underscore(word) }
   when "camelize"
     calls.each { |word, upper| ActiveSupport::Inflector.camelize(word, upper) }
+  when "humanize"
+    calls.each do |word, capitalize, keep_id|
+      ActiveSupport::Inflector.humanize(word, capitalize: capitalize, keep_id_suffix: keep_id)
+    end
   when "blank?"
     calls.each { |word| word.blank? }
   when "xml_name_escape"
@@ -45,16 +49,18 @@ results = {}
 JSON.parse(File.read(source)).each do |name, records|
   raise "empty trace" if records.empty?
   calls = records.map do |record|
-    name == "camelize" ? [restore(record.first), record.last] : restore(record)
+    %w[camelize humanize].include?(name) ? [restore(record.first), *record.drop(1)] : restore(record)
   end
   outputs = calls.map do |input|
     result = case name
+             when "humanize"
+               ActiveSupport::Inflector.humanize(input[0], capitalize: input[1], keep_id_suffix: input[2])
              when "blank?" then input.blank?
              when "xml_name_escape" then ERB::Util.xml_name_escape(input)
              else ActiveSupport::Inflector.public_send(name, *input)
              end
     if result.is_a?(String)
-      [result.class.name, result.encoding.name, result.frozen?, result.equal?(input), result.unpack1("H*")]
+      [result.class.name, result.encoding.name, result.frozen?, result.equal?(Array === input ? input.first : input), result.unpack1("H*")]
     else
       result
     end

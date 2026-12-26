@@ -75,3 +75,89 @@ test "inflector respects namespaces, digit boundaries, acronym runs and unsuppor
     assert camelize_ascii("a/b", mut out[..1], true) < 0
     assert camelize_ascii("", mut out, true) == 0
 }
+// Rails transliterates non-ASCII inputs through I18n. For ASCII and the
+// common separators we can replace, collapse, trim and fold in one pass.
+// Keep a separator pending so neither end needs a second scan.
+priv fn parameterize_ascii(input: [u8], mut out: [u8], separator: u8, preserve_case: bool) -> i64 {
+    if out.len() < input.len() || (separator != '-' && separator != '_' && separator != 0) { return -1 }
+    let at: u64 = 0
+    let pending = false
+    for c in input {
+        if c >= 128 { return -1 }
+        if c == separator || !(inf_lower(c) || inf_upper(c) || inf_digit(c) || c == '-' || c == '_') {
+            pending = at > 0 && separator != 0
+            continue
+        }
+        if pending {
+            out[at] = separator
+            at += 1
+            pending = false
+        }
+        out[at] = if !preserve_case && inf_upper(c) { c + 32 } else { c }
+        at += 1
+    }
+    at.to_i64()
+}
+
+// Humanize removes a literal "_id" only when a preceding space survives
+// left stripping. "_id" on its own therefore becomes "Id".
+priv fn humanize_buffer(mut out: [u8], capitalize: bool, keep_id: bool, title: bool) -> i64 {
+    let n = out.len()
+    let i: u64 = 0
+    while i < n && (out[i] == '_' || out[i] == 0 || ascii_space(out[i])) { i += 1 }
+    if !keep_id && n-i > 3 && out[n-3] == '_' && out[n-2] == 'i' && out[n-1] == 'd' { n -= 3 }
+    let at: u64 = 0
+    let word = false
+    let previous_word = false
+    let join = false
+    while i < n {
+        let c = out[i]
+        let letter = inf_lower(c) || inf_upper(c)
+        let upper = if title { !word && !(join && previous_word) } else { capitalize && at == 0 }
+        if c == '_' { c = ' ' }
+        if upper && inf_lower(c) { c -= 32 }
+        if !upper && inf_upper(c) { c += 32 }
+        out[at] = c
+        // ASCII part of titleize's negative lookbehind for apostrophes,
+        // backticks and parentheses after a word character.
+        join = c == 39 || c == 96 || c == '(' || c == ')'
+        previous_word = word
+        word = letter || inf_digit(c)
+        at += 1
+        i += 1
+    }
+    at.to_i64()
+}
+
+priv fn humanize_ascii(input: [u8], mut out: [u8], capitalize: bool, keep_id: bool) -> i64 {
+    if out.len() < input.len() { return -1 }
+    for i in 0..input.len() {
+        if input[i] >= 128 { return -1 }
+        out[i] = input[i]
+    }
+    humanize_buffer(mut out[..input.len()], capitalize, keep_id, false)
+}
+
+priv fn titleize_ascii(input: [u8], mut out: [u8], keep_id: bool) -> i64 {
+    let n = underscore_ascii(input, mut out)
+    if n < 0 { return -1 }
+    humanize_buffer(mut out[..n.to_u64()], true, keep_id, true)
+}
+
+test "one-pass slugs and labels handle identifier suffixes and apostrophes" {
+    let out: Vec<u8> = []
+    out.resize_u8(128, 0)
+    let p = parameterize_ascii(" --Hello, _Rack--app! ", mut out, '-', false)
+    assert p > 0 && std.bytes.to_str(out[..p.to_u64()])? == "hello-_rack-app"
+    let u = parameterize_ascii("__Rails -- USER__", mut out, '_', true)
+    assert u > 0 && std.bytes.to_str(out[..u.to_u64()])? == "Rails_--_USER"
+    let h = humanize_ascii(" _POST_user_id", mut out, true, false)
+    assert h > 0 && std.bytes.to_str(out[..h.to_u64()])? == "Post user"
+    let id = humanize_ascii("_id", mut out, true, false)
+    assert id == 2 && std.bytes.to_str(out[..2])? == "Id"
+    let t = titleize_ascii("anXMLParser's_order_id", mut out, false)
+    assert t > 0 && std.bytes.to_str(out[..t.to_u64()])? == "An Xml Parser's Order"
+    assert parameterize_ascii("olé", mut out, '-', false) < 0
+    assert parameterize_ascii("a", mut out, '+', false) < 0
+    assert humanize_ascii("hello", mut out[..1], true, false) < 0
+}

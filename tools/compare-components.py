@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Run balanced pairs of Ruby processes, verify every sample, then combine reports."""
+
+import argparse
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from statistics import median
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+METHODS = ("underscore", "camelize", "humanize", "titleize", "parameterize", "truncate_words",
+           "truncate_bytes", "squish", "squish!", "strip_heredoc", "blank?", "xml_name_escape",
+           "json_escape", "issue_card")
+LABELS = {"ruby": "CRuby", "jruby": "JRuby", "truffleruby": "TruffleRuby"}
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def write(path, data):
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def run(args):
+    check(args.pairs >= 2 and args.pairs % 2 == 0, "Use an even number of pairs")
+    check(min(args.warmup, args.calls, args.rounds) > 0, "All counts must be positive")
+    modes = ["stock", "all" if args.all else "adapter"]
+    runs = []
+    env = dict(os.environ, CALLS=str(args.calls), WARMUP=str(args.warmup), ROUNDS=str(args.rounds),
+               AS_VERSION=args.version)
+    check(not any(env.get(k) for k in ("BLOOD_RUBY_INFLECTOR_LIB", "RUBYOPT", "RUBYLIB")),
+          "Use installed gems in a clean environment")
+    with tempfile.TemporaryDirectory() as directory:
+        for index in range(args.pairs):
+            env["ORDER_SEED"] = str(7157 + index)
+            for mode in modes[::1 if index % 2 == 0 else -1]:
+                path = Path(directory) / f"{mode}-{index}.json"
+                print(f"Pair {index + 1}/{args.pairs} · {mode}", flush=True)
+                subprocess.run(["taskset", "-c", args.cpus, args.ruby, "tools/benchmark-components.rb",
+                                str(args.redmine.resolve()), mode, str(path)], env=env, check=True, cwd=ROOT)
+                sample = json.loads(path.read_text())
+                check(sample["mode"] == mode and sample["active_support"] == args.version, "Unexpected mode or Rails")
+                runs.append(sample)
+    packages = next(x["gems"] for x in runs if x["mode"] != "stock")
+    check(len(packages) == 2, "Expected both installed component gems")
+    info = {
+        "utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cpus": args.cpus,
+        "cpu": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                    if line.startswith("model name")),
+        "ruby": runs[0]["ruby"], "engine": runs[0]["engine"], "active_support": args.version,
+        "pairs": args.pairs, "warmup": args.warmup, "calls": args.calls, "rounds": args.rounds, "modes": modes,
+        "enabled": next(x["enabled"] for x in runs if x["mode"] != "stock"),
+        "gems": {name: digest(ROOT / "pkg/components" / name) for name in packages},
+        "samples": runs
+    }
+    info["summary"] = summarize(info)
+    write(args.output, info)
+    for name, row in info["summary"].items():
+        print(f"{name:18s} {row['stock_ns']:8.1f} {row['adapter_ns']:8.1f}  {row['speedup']:5.2f}×")
+
+
+def summarize(info):
+    samples = info["samples"]
+    pairs = info["pairs"]
+    modes = info["modes"]
+    check([r["mode"] for r in samples] == [m for i in range(pairs) for m in (modes if i % 2 == 0 else modes[::-1])],
+          "Missing run or order changed")
+    for sample in samples:
+        for key in ("engine", "ruby", "active_support", "rounds", "calls", "warmup"):
+            check(info[key] == sample[key], f"Different {key} across processes")
+        stock = sample["mode"] == "stock"
+        check(sample["enabled"] == ([] if stock else info["enabled"]), "Selection changed")
+        check(sample["gems"] == ([] if stock else list(info["gems"])), "Unexpected components")
+        check(set(sample["jobs"]) == set(METHODS), "Missing method")
+    summary = {}
+    for name in METHODS:
+        first = samples[0]["jobs"][name]
+        keys = ("inputs", "inputs_sha256", "outputs_sha256", "operations")
+        row = {k: first[k] for k in keys}
+        times = {m: [] for m in modes}
+        alloc = {m: [] for m in modes}
+        for sample in samples:
+            job = sample["jobs"][name]
+            check(all(first[k] == job[k] for k in keys), f"Inputs or outputs changed for {name}")
+            n = job["operations"]
+            check(n >= info["calls"] and first["inputs"] > 0 and len(job["ns"]) == info["rounds"] and
+                  min(job["ns"]) > 0, f"Invalid sample for {name}")
+            times[sample["mode"]].append(median(job["ns"]) / n)
+            if info["engine"] == "ruby":
+                check(len(job["allocations"]) == info["rounds"], "Missing allocations")
+                alloc[sample["mode"]].append(median(job["allocations"]) / n)
+        a, b = (times[m] for m in modes)
+        row.update(stock_ns=median(a), adapter_ns=median(b), speedup=median(a) / median(b),
+                   paired_speedups=[x / y for x, y in zip(a, b)],
+                   enabled=name in info["enabled"] or name == "issue_card")
+        if info["engine"] == "ruby":
+            row.update(stock_allocations=median(alloc[modes[0]]), adapter_allocations=median(alloc[modes[1]]))
+        summary[name] = row
+    return summary
+
+
+def report(args):
+    measurements = {}
+    for file in args.inputs:
+        data = json.loads(file.read_text())
+        check(summarize(data) == data["summary"], "Invalid summary")
+        for gem, value in data["gems"].items():
+            check(value == digest(ROOT / "pkg/components" / gem), f"Rebuild or remeasure {gem}")
+        key = data["engine"]
+        check(key not in measurements, f"Duplicate {key} input")
+        measurements[key] = data
+    first = next(iter(measurements.values()))
+    for data in measurements.values():
+        for key in ("active_support", "pairs", "rounds", "calls", "cpu", "modes"):
+            check(first[key] == data[key], f"Different {key} on {data['engine']}")
+        for name in METHODS:
+            for key in ("inputs_sha256", "outputs_sha256"):
+                check(data["summary"][name][key] == first["summary"][name][key], f"Different {key} on {name}")
+    write(ROOT / "results/components.json", measurements)
+    lines = [f"# ActiveSupport {first['active_support']} component benchmarks", "",
+             "These measurements isolate individual methods using Redmine 6.1.7 fixtures. "
+             "See the [separate Redmine test](redmine.md) for full Rails requests.", "",
+             f"Each number is stock time divided by adapter time on the same runtime. **Higher is faster.** "
+             "An em dash means the default adapter leaves the method with Rails on that runtime.", "",
+             "| Operation | " + " | ".join(LABELS[k] for k in measurements) + " |",
+             "| --- |" + " ---: |" * len(measurements)]
+    for name in (*METHODS[-1:], *METHODS[:-1]):
+        values = [data["summary"][name] for data in measurements.values()]
+        ratios = [f"{row['speedup']:.2f}×" if row["enabled"] else "—" for row in values]
+        lines.append(f"| `{name}` | " + " | ".join(ratios) + " |")
+    lines.extend(["", "The `issue_card` row is a synthetic composition of five calls. It makes a slug, "
+                  "a three-word summary, a field label and a model title. It does not render HTML or query a database.",
+                  "", "## Inputs and timing", "",
+                  "Model paths, class names, issue subjects, attribute names and multiline fixture records "
+                  "come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. "
+                  "The JSON test encodes the records before timing. The byte test allows 96 bytes per record. "
+                  "The destructive `squish!` test includes a fresh copy on both sides.", "",
+                  f"Host CPU was {first['cpu']}. We ran {first['pairs']} pairs of fresh processes in alternating order "
+                  f"with {first['rounds']} samples of at least {first['calls']:,} operations per method per process. "
+                  "Each pair used the same shuffled order. We divide the medians of the per-process medians. "
+                  "The input and result digests must match in every process across engines. Timings include garbage "
+                  "collection and exclude loading, warmup and the output checks. JIT compilation and system load can "
+                  "still affect the results. Compare stock and adapter columns within each engine.", ""])
+    for key, data in measurements.items():
+        lines += [f"## {LABELS[key]}", "", f"`{data['ruby']}`", "",
+                  f"CPU affinity `{data['cpus']}` with at least {data['warmup']:,} warmup calls per workload.", "",
+                  "| Workload | Stock ns | Adapter ns | Paired ratios |", "| --- | ---: | ---: | --- |"]
+        for name in METHODS:
+            row = data["summary"][name]
+            if not row["enabled"]:
+                continue
+            ratios = ", ".join(f"{v:.2f}×" for v in row["paired_speedups"])
+            lines.append(f"| `{name}` | {row['stock_ns']:,.1f} | {row['adapter_ns']:,.1f} | {ratios} |")
+        lines.append("")
+    lines += ["[Raw samples and gem checksums](components.json) · [Reproduce the runs](../docs/components.md)"]
+    (ROOT / "results/components.md").write_text("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    runner = commands.add_parser("run")
+    runner.add_argument("redmine", type=Path)
+    runner.add_argument("output", type=Path)
+    runner.add_argument("--ruby", default="ruby")
+    runner.add_argument("--cpus", default=str(max(os.sched_getaffinity(0))))
+    runner.add_argument("--version", default="8.1.4.1")
+    runner.add_argument("--pairs", type=int, default=4)
+    runner.add_argument("--warmup", type=int, default=16000)
+    runner.add_argument("--calls", type=int, default=16000)
+    runner.add_argument("--rounds", type=int, default=7)
+    runner.add_argument("--all", action="store_true", help="explicitly select every adapter method")
+    runner.set_defaults(func=run)
+    combine = commands.add_parser("report")
+    combine.add_argument("inputs", type=Path, nargs="+")
+    combine.set_defaults(func=report)
+    options = parser.parse_args()
+    options.func(options)

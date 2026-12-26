@@ -23,6 +23,8 @@ abort "selective install changed String" unless filters.all? { |name, method| St
 abort "unexpected selection" unless adapter.underscore? && !adapter.camelize?
 adapter.install!
 adapter.install!
+abort "unexpected defaults" unless adapter::METHODS.select { |m| adapter.enabled?(m) } == adapter::DEFAULTS
+adapter.install!(*adapter::METHODS)
 abort "installed twice" unless original.singleton_class.ancestors.count(adapter::FastMethods) == 1
 begin
   adapter.install!(:typo)
@@ -79,6 +81,9 @@ def stress
         raise "thread mismatch" unless "HTTPSConnection".underscore == "https_connection"
         raise "thread mismatch" unless "rack/middleware".camelize == "Rack::Middleware"
         raise "thread mismatch" unless "  ".blank? && " Hello\nWorld ".squish == "Hello World"
+        raise "thread mismatch" unless "new_JSON_user_id".titleize == "New Json User"
+        raise "thread mismatch" unless "hello world".parameterize == "hello-world"
+        raise "thread mismatch" unless "one two 3".truncate_words(2) == "one two..."
         raise "thread mismatch" unless ERB::Util.xml_name_escape(:"data-testid") == "data-testid"
       end
     end
@@ -137,7 +142,7 @@ expected = cases.map { |word, name| evaluate(name, word) }
 adapter.install!(:blank?)
 abort "blank-only install" unless adapter.enabled?(:blank?) && !adapter.camelize? &&
   !adapter.enabled?(:squish) && ERB::Util.method(:xml_name_escape) == escape
-adapter.install!
+adapter.install!(*adapter::METHODS)
 cases.each_with_index do |(word, name), index|
   result = evaluate(name, word)
   next if result == expected[index]
@@ -145,4 +150,128 @@ cases.each_with_index do |(word, name), index|
 end
 comparisons += cases.size
 adapter.disable!
-puts "#{comparisons} ActiveSupport comparisons passed, plus opt-in, acronym, GC and thread checks"
+
+
+# Capture primitives before installation. In particular, a bound original
+# titleize would still call the current underscore and humanize methods.
+def snapshot(result, input)
+  return result unless result.is_a?(String)
+  ivars = result.instance_variables.sort.map { |name| [name, result.instance_variable_get(name)] }
+  [result.b, result.encoding, result.class, result.frozen?, result.equal?(input), ivars]
+end
+
+def observe(receiver, callback)
+  input = receiver.is_a?(String) && !receiver.frozen? ? receiver.clone : receiver
+  begin
+    result = snapshot(callback.call(input), input)
+  rescue StandardError => e
+    result = [e.class, e.message]
+  end
+  [result, snapshot(input, input)]
+end
+
+def compare_group(adapter, inputs, operations)
+  expected = operations.map { |_, op| inputs.map { |s| observe(s, op) } }
+  adapter.install!(*adapter::METHODS)
+  operations.each_with_index do |(name, op), i|
+    inputs.each_with_index do |s, j|
+      actual = observe(s, op)
+      next if actual == expected[i][j]
+      abort "#{name}(#{s.inspect[0, 140]}, #{s.encoding}): expected #{expected[i][j].inspect[0, 450]}, got #{actual.inspect[0, 450]}"
+    end
+  end
+  adapter.disable!
+  operations.size * inputs.size
+end
+
+labels = [
+  "_id", " id", "__id", "_ _id", "Id", "user_ID", "_user_id", "a___id", " first_ID",
+  "employee_id", "man from the boondocks", "TheManWithoutAPast", "x-men: the last stand",
+  "rock'n'roll", "t'es(t)a", "ex)cel(l)ent", "one`day", "john’s_house", "a\0b\0c", "x_1st",
+  "   \n_id", "\r\t_1_id", "~\n `ProjectIssue_id", "Foo.bar-id", "a\\\\b", "café déjà vu",
+  "issue_id".dup.tap { |s| s.instance_variable_set(:@metadata, 1) },
+  "Admin_User_id".dup.tap { |s| s.instance_variable_set(:@metadata, 2) },
+  "a_b".dup.tap { |s| def s.to_s = "custom_label_id" },
+  "ab c".encode("US-ASCII"), "x\ty z".b, "abc".encode("UTF-16LE"), "foo".dup.force_encoding("GB18030"),
+  "foo's\tbar".dup, ActiveSupport::SafeBuffer.new("web_post_id"), Class.new(String).new("custom_thing_id")
+]
+punctuation = ("ABCabx0123_–-'()" + 96.chr + ".,:!/\r\n\t_ ").chars
+1_200.times { labels << Array.new(rng.rand(0..45)) { punctuation.sample(random: rng) }.join }
+more = samples.grep(String).first(3000) + words.first(525)
+comparisons += compare_group(adapter, labels + more, {
+  underscore: ->(s) { original.underscore(s) },
+  camelize: ->(s) { original.camelize(s) },
+  humanize: ->(s) { original.humanize(s) },
+  lower: ->(s) { original.humanize(s, capitalize: false, keep_id_suffix: true) },
+  titleize: ->(s) { original.titleize(s) },
+  keep_id: ->(s) { original.titleize(s, keep_id_suffix: true) },
+  slug: ->(s) { original.parameterize(s) },
+  custom_slug: ->(s) { original.parameterize(s, separator: "_", preserve_case: true, locale: :en) },
+  empty_separator: ->(s) { original.parameterize(s, separator: "") }
+})
+comparisons += compare_group(adapter, labels.first(34) + words.first(35), {
+  nil_separator: ->(s) { original.parameterize(s, separator: nil) },
+  unicode_separator: ->(s) { original.parameterize(s, separator: "∙") },
+  multi_separator: ->(s) { original.parameterize(s, separator: ".+") },
+  nul_separator: ->(s) { original.parameterize(s, separator: "\0") },
+  binary_separator: ->(s) { original.parameterize(s, separator: "-".b) },
+  odd_separator: ->(s) { original.parameterize(s, separator: "-".encode("UTF-16LE")) },
+  zero: ->(s) { s.truncate_words(0) },
+  negative: ->(s) { s.truncate_words(-1) },
+  float: ->(s) { s.truncate_words(2.5) },
+  huge: ->(s) { s.truncate_words(1 << 68) },
+  custom: ->(s) { s.truncate_words(2, separator: /[ _]+/, omission: "#") },
+  options: ->(s) { s.truncate_words(1, { separator: "x" }) }
+})
+words.each_slice(2500) do |chunk|
+  comparisons += compare_group(adapter, chunk, {
+    squish!: ->(s) { s.squish! },
+    one: ->(s) { s.truncate_words(1) },
+    two: ->(s) { s.truncate_words(2) },
+    four: ->(s) { s.truncate_words(4) }
+  })
+end
+
+labels_and_rules = {
+  class_label: ->(s) { original.titleize(s) },
+  attribute: ->(s) { original.humanize(s) }
+}
+original.inflections(:en) { |rules| rules.acronym("JSON"); rules.human(/_cnt\z/, " count") }
+comparisons += compare_group(adapter, %w[json_api_cnt admin_cnt foo_id], labels_and_rules)
+utf8 = ["é", "A\u0301BC", "A\u0301BCDE", "👨‍👩‍👧‍👦 Family", "🇯🇵", "🇨🇦\r\n👋", "a𝄞b", "one\r\ntwo",
+        "<script>&\u2028\n\u2029 漢字", "x\u00a0y", " x</script> " * 200, "<&>" * 513,
+        "\u0000\u2028", " 123 \u3000 test   foo ", "hello".encode("UTF-16BE")]
+codes = [0x85, 0xa0, 0x1680, 0x180e, *(0x1fff..0x200f), 0x2027, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]
+codes.each do |cp|
+  c = cp.chr(Encoding::UTF_8)
+  utf8.concat([c, " \t#{c} ", "#{c}🚄#{c}Été#{c}", c.b])
+end
+alpha = ["&", "<", ">", "é", "\r", "\n", "日", "👩🏽‍💻", "\u0301", "\0", "ruby", " ", "\t", "\u0085", "\u2028", "\u2029", "\u3000"]
+500.times { utf8 << Array.new(rng.rand(1..64)) { alpha.sample(random: rng) }.join }
+utf8.concat(words.first(100))
+comparisons += compare_group(adapter, utf8, {
+  spaces: ->(s) { s.blank? },
+  squish: ->(s) { s.squish },
+  squish!: ->(s) { s.squish! },
+  escape: ->(s) { ERB::Util.json_escape(s) },
+  words: ->(s) { s.truncate_words(2) },
+  bytes: ->(s) { s.truncate_bytes(7) },
+  too_small: ->(s) { s.truncate_bytes(2) },
+  exact: ->(s) { s.truncate_bytes(3) },
+  room: ->(s) { s.truncate_bytes(20) },
+  truncated: ->(s) { s.truncate_bytes(6, omission: nil) },
+  omitted: ->(s) { s.truncate_bytes(7, omission: "[]") },
+  nil_options: ->(s) { s.truncate_words(2, nil) },
+  empty_options: ->(s) { s.truncate_words(2, {}) }
+})
+adapter.install!
+original.inflections(:en) { |rules| rules.clear(:acronyms) }
+abort "human rule missed" unless original.humanize("issue_cnt") == "Issue count"
+original.inflections(:en) { |rules| rules.clear(:humans) }
+abort "stale custom rule" unless original.humanize("issue_cnt") == "Issue cnt"
+adapter.install!(:titleize, :squish!)
+abort "unexpected selection" unless adapter.enabled?(:squish!) && !adapter.enabled?(:squish) &&
+  adapter.enabled?(:titleize) && !adapter.enabled?(:humanize)
+abort "fused label" unless original.titleize("order_id") == "Order"
+adapter.disable!
+puts "#{comparisons} ActiveSupport comparisons passed, plus opt-in, custom rules, GC and thread checks"
