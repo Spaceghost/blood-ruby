@@ -138,6 +138,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         if name == "options" { return .Int(vm.heap.cells[id].home.to_i64()) }
     }
     match name {
+        "garbage_collect" if vm.constants.lookup("GC") is .Some(.Class(gc)) && object_is_a(vm, recv, gc) => {
+            collect(mut vm)
+            return .Nil
+        },
         "rand" | "srand" => { return random_method(mut vm, .Nil, name, args) },
         "sprintf" | "printf" | "format" => { return format_output(mut vm, recv, name, args) },
         "open" if !(recv is .Class(_)) => {

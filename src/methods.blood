@@ -152,3 +152,10 @@ test "visibility, singleton classes and closure-backed methods" {
     assert output.err == ""
     assert output.out == "hey SAM!\nYES\n3\n"
 }
+
+priv fn native_methods(mut vm: Vm, owner: u64, names: str, visibility: Visibility) {
+    for name in names.split_whitespace() {
+        let id = symbol_id(mut vm, name)
+        vm.classes[owner].methods.insert(id, Method { owner, id, kind: .Native, visibility })
+    }
+}

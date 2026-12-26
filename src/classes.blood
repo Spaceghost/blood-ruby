@@ -299,12 +299,8 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         vm.roots.truncate(top)
         return .Int(count)
     }
-    if vm.classes[k].name == "GC" {
-        if name == "start" { collect(mut vm); return .Nil }
-        if name == "stress=" { vm.stress = truth(arg_at(args, 0)); return boolean(vm.stress) }
-        if name == "stress" { return boolean(vm.stress) }
-        if name == "count" { return .Int(vm.heap.collections.to_i64()) }
-    }
+    if vm.classes[k].name == "GC::Profiler" { return gc_profiler(mut vm, k, name, args) }
+    if vm.classes[k].name == "GC" { return gc_method(mut vm, k, name, args) }
     no_method(mut vm, .Class(k), name)
 }
 

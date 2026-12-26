@@ -111,7 +111,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 vm.signal = Signal {}
             }
         }
-        if vm.stress || (vm.heap.free.is_empty() && vm.heap.cells.len() >= vm.heap.limit) { collect(mut vm) }
+        if !vm.gc_disabled && (vm.stress || (vm.heap.free.is_empty() && vm.heap.cells.len() >= vm.heap.limit)) { collect(mut vm) }
         let ins = vm.code.functions[f.fun].code[pc]
         pc += 1
         let x = base + ins.x

@@ -55,9 +55,12 @@ priv struct Heap {
     saved_methods: Map<u64, Method> = Map.new()
     limit: u64 = 2048
     collections: u64 = 0
+    allocations: u64 = 0
+    gc_ns: u64 = 0
 }
 
 priv fn alloc(mut heap: Heap, move cell: Cell) -> u64 {
+    heap.allocations += 1
     if !heap.free.is_empty() {
         let i = heap.free.pop() ?? 0
         heap.cells[i] = cell

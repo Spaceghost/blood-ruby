@@ -129,6 +129,10 @@ priv struct Vm {
     traces: Map<u64, Value> = Map.new()
     tracing: Vec<u64> = []
     stress: bool = false
+    gc_disabled: bool = false
+    gc_measure: bool = true
+    gc_profile: bool = false
+    gc_samples: Vec<GcSample> = []
     at_exit: Vec<Value> = []
     matchers: Vec<Pattern> = []
     patterns: Map<str, u64> = Map.new()
@@ -211,7 +215,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("Math::E", .Float(std.f64.E))
     let kernel = create_class(mut vm, "Kernel", 0, true)
     vm.classes[0].mixins.push(kernel)
-    let _ = create_class(mut vm, "GC", 0, true)
+    init_gc(mut vm)
     let _ = create_class(mut vm, "Warning", 0, true)
     let enumerable = create_class(mut vm, "Enumerable", 0, true)
     vm.enumerable = enumerable
@@ -386,11 +390,13 @@ priv fn no_method(mut vm: Vm, recv: Value, name: str) -> Value {
     problem(mut vm, "NoMethodError", "undefined method '$name' for $klass")
 }
 
-priv fn collect(mut vm: Vm) needs { std.sys.Fs } {
+priv fn collect(mut vm: Vm) needs { std.sys.Fs, std.sys.Clock } {
     let _ = collect_live(mut vm, false)
 }
 
-priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.Fs } {
+priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.Fs, std.sys.Clock } {
+    let start: u64 = if vm.gc_measure || vm.gc_profile { monotonic_ns() } else { 0 }
+    let before = vm.heap.cells.len() - vm.heap.free.len()
     let work: Vec<Value> = []
     mark(mut work, vm.fiber)
     mark(mut work, vm.default_random)
@@ -419,6 +425,15 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { std.sys.F
         }
     }
     if vm.matchers.len() > 32 { sweep_patterns(mut vm) }
+    if vm.gc_measure || vm.gc_profile {
+        let elapsed = monotonic_ns() - start
+        if vm.gc_measure { vm.heap.gc_ns += elapsed }
+        if vm.gc_profile {
+            let slots = vm.heap.cells.len()
+            let live = slots - vm.heap.free.len()
+            vm.gc_samples.push(GcSample { count: vm.heap.collections, elapsed, slots, live, before })
+        }
+    }
     objects
 }
 
@@ -431,7 +446,7 @@ test "classes, fields and exception ancestry" {
     assert get_field(vm, obj, 2) == .Int(12)
     assert class_name(vm, obj) == "Counter"
     vm.roots.push(obj)
-    provide { std.sys.MemFs } { collect(mut vm) }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } { collect(mut vm) }
     assert class_name(vm, obj) == "Counter"
     let _ = no_method(mut vm, obj, "other")
     assert vm.signal.kind == .Raise

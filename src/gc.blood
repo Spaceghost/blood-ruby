@@ -1,0 +1,153 @@
+namespace blood_ruby
+
+priv fn init_gc(mut vm: Vm) {
+    let gc = create_class(mut vm, "GC", 0, true)
+    let owner = singleton_owner(mut vm, .Class(gc))
+    native_methods(mut vm, gc, "garbage_collect", .Public)
+    native_methods(mut vm, owner,
+        "config stat start garbage_collect count enable disable stress stress= total_time measure_total_time measure_total_time=", .Public)
+    let profiler = create_class(mut vm, "GC::Profiler", 0, true)
+    let methods = singleton_owner(mut vm, .Class(profiler))
+    native_methods(mut vm, methods, "enable disable enabled? clear total_time raw_data result report", .Public)
+}
+
+// This VM does full mark-and-sweep collections. Count VM heap cells,
+// including reused slots, and never infer counts from process RSS.
+priv fn gc_stats(mut vm: Vm, args: [Value]) -> Value {
+    if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
+    let target = arg_at(args, 0)
+    if !(target is .Nil | .Symbol(_) | .Hash(_)) {
+        return problem(mut vm, "TypeError", "non-hash or symbol given")
+    }
+    if target is .Hash(h) && vm.heap.cells[h].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
+    let free = vm.heap.free.len()
+    let slots = vm.heap.cells.len()
+    let live = slots - free
+    let entries: Vec<(str, u64)> = [
+        ("count", vm.heap.collections), ("major_gc_count", vm.heap.collections), ("minor_gc_count", 0),
+        ("time", vm.heap.gc_ns / 1000000), ("heap_free_slots", free), ("heap_live_slots", live),
+        ("heap_available_slots", slots), ("total_allocated_objects", vm.heap.allocations),
+        ("total_freed_objects", vm.heap.allocations - live),
+    ]
+    if target is .Symbol(symbol) {
+        let key = vm.code.names[symbol].clone()
+        for (name, item) in entries { if key == name { return .Int(item.to_i64()) } }
+        return problem(mut vm, "ArgumentError", "unknown key: $key")
+    }
+    let id = if target is .Hash(h) { h } else { alloc(mut vm.heap, Cell {}) }
+    for (name, item) in entries {
+        let key = symbol_id(mut vm, name)
+        dict_put(mut vm.heap, id, .Symbol(key), .Int(item.to_i64()))
+    }
+    .Hash(id)
+}
+
+priv fn gc_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "config" { return gc_config(mut vm, args) }
+    if name == "stat" { return gc_stats(mut vm, args) }
+    if name == "start" || name == "garbage_collect" {
+        if !args.is_empty() && (args.len() > 1 || !(args[0] is .Hash(_))) { return wrong_count(mut vm, args.len(), 0) }
+        collect(mut vm)
+        return .Nil
+    }
+    if name == "stress=" || name == "measure_total_time=" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        if name == "stress=" { vm.stress = truth(args[0]) }
+        else { vm.gc_measure = truth(args[0]) }
+        return args[0]
+    }
+    if !args.is_empty() { return no_method(mut vm, .Class(owner), name) }
+    match name {
+        "enable" | "disable" => {
+            let before = vm.gc_disabled
+            vm.gc_disabled = name == "disable"
+            boolean(before)
+        },
+        "count" => .Int(vm.heap.collections.to_i64()),
+        "stress" => boolean(vm.stress),
+        "measure_total_time" => boolean(vm.gc_measure),
+        "total_time" => .Int(vm.heap.gc_ns.to_i64()),
+        _ => no_method(mut vm, .Class(owner), name),
+    }
+}
+priv fn gc_config(mut vm: Vm, args: [Value]) -> Value {
+    if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
+    let settings = arg_at(args, 0)
+    let implementation = symbol_id(mut vm, "implementation")
+    let measure = symbol_id(mut vm, "measure_total_time")
+    if settings is .Hash(h) {
+        if dict_find(vm.heap, h, .Symbol(implementation)) != NO_SLOT {
+            return problem(mut vm, "ArgumentError", "Attempting to set read-only key \"Implementation\"")
+        }
+        let pos = dict_find(vm.heap, h, .Symbol(measure))
+        if pos != NO_SLOT { vm.gc_measure = truth(vm.heap.cells[h].items[pos+1]) }
+    } else if settings != .Nil {
+        return problem(mut vm, "ArgumentError", "expected a Hash of collector settings")
+    }
+    let result = alloc(mut vm.heap, Cell {})
+    if settings == .Nil {
+        let label = string_value(mut vm.heap, "blood-mark-sweep")
+        dict_put(mut vm.heap, result, .Symbol(implementation), label)
+    }
+    dict_put(mut vm.heap, result, .Symbol(measure), boolean(vm.gc_measure))
+    .Hash(result)
+}
+
+@derive(Copy)
+priv struct GcSample {
+    count: u64
+    elapsed: u64
+    before: u64
+    live: u64
+    slots: u64
+}
+
+priv fn gc_profiler(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if !args.is_empty() && (args.len() != 1 || name != "report") { return wrong_count(mut vm, args.len(), 0) }
+    if name == "enabled?" { return boolean(vm.gc_profile) }
+    if name == "enable" || name == "disable" { vm.gc_profile = name == "enable"; return .Nil }
+    if name == "clear" { vm.gc_samples.clear(); return .Nil }
+    if name == "total_time" {
+        let ns: u64 = 0
+        for sample in vm.gc_samples { ns += sample.elapsed }
+        return .Float(ns.to_f64() / 1000000000.0)
+    }
+    if name == "raw_data" {
+        if !vm.gc_profile { return .Nil }
+        let data: Vec<Value> = []
+        for i in 0..vm.gc_samples.len() {
+            let sample = vm.gc_samples[i]
+            let table = alloc(mut vm.heap, Cell {})
+            let entries: Vec<(str, Value)> = [
+                ("GC_TIME", .Float(sample.elapsed.to_f64() / 1000000000.0)),
+                ("GC_IS_MARKED", .True), ("HEAP_TOTAL_OBJECTS", .Int(sample.slots.to_i64())),
+                ("HEAP_LIVE_OBJECTS", .Int(sample.live.to_i64())),
+                ("HEAP_FREE_OBJECTS", .Int((sample.slots - sample.live).to_i64())),
+            ]
+            for (key, value) in entries {
+                let sym = symbol_id(mut vm, key)
+                dict_put(mut vm.heap, table, .Symbol(sym), value)
+            }
+            data.push(.Hash(table))
+        }
+        return array_value(mut vm.heap, data)
+    }
+    if name == "result" || name == "report" {
+        let text = ""
+        if !vm.gc_samples.is_empty() {
+            text.push("Collection  Duration (ns)  Before  After  Slots\n")
+            for sample in vm.gc_samples {
+                text.push("${sample.count}  ${sample.elapsed}  ${sample.before}  ${sample.live}  ${sample.slots}\n")
+            }
+        }
+        if name == "result" { return string_value(mut vm.heap, text) }
+        if args.is_empty() { emit_output(mut vm, false, text) }
+        else {
+            let write = symbol_id(mut vm, "write")
+            let report = string_value(mut vm.heap, text)
+            let _ = send(mut vm, args[0], write, [report], .Nil)
+        }
+        return .Nil
+    }
+    no_method(mut vm, .Class(owner), name)
+}

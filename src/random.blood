@@ -35,13 +35,6 @@ test "the memory host cannot supply entropy" {
         """)?
     assert output.out == "failed to get urandom\n"
 }
-priv fn register_random(mut vm: Vm, owner: u64, names: str, visibility: Visibility) {
-    for name in names.split_whitespace() {
-        let id = symbol_id(mut vm, name)
-        vm.classes[owner].methods.insert(id, Method { owner, id, kind: .Native, visibility })
-    }
-}
-
 priv fn init_random(mut vm: Vm) {
     let fmt = create_class(mut vm, "Random::Formatter", 0, true)
     let base = create_class(mut vm, "Random::Base", 0, false)
@@ -50,11 +43,11 @@ priv fn init_random(mut vm: Vm) {
     let cls = create_class(mut vm, "Random", base, false)
     vm.random_class = cls
     let owner = singleton_owner(mut vm, .Class(cls))
-    register_random(mut vm, owner, "seed rand random_number bytes srand new_seed urandom", .Public)
-    register_random(mut vm, base, "seed rand random_number bytes", .Public)
-    register_random(mut vm, base, "initialize", .Private)
-    register_random(mut vm, cls, "==", .Public)
-    register_random(mut vm, cls, "state left", .Private)
+    native_methods(mut vm, owner, "seed rand random_number bytes srand new_seed urandom", .Public)
+    native_methods(mut vm, base, "seed rand random_number bytes", .Public)
+    native_methods(mut vm, base, "initialize", .Private)
+    native_methods(mut vm, cls, "==", .Public)
+    native_methods(mut vm, cls, "state left", .Private)
 }
 
 priv fn new_seed(mut vm: Vm) -> Value needs { RubyRuntime } {
