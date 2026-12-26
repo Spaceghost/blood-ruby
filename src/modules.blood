@@ -44,7 +44,15 @@ priv fn ancestors(vm: Vm, start: u64) -> Vec<u64> {
 }
 
 priv fn dispatch_class(vm: Vm, obj: Value) -> u64 {
-    if obj is .Class(k) && vm.classes[k].eigen != NO_SLOT { return vm.classes[k].eigen }
+    if obj is .Class(k) {
+        // A subclass can inherit singleton methods and mixins before
+        // its own singleton class has been materialized.
+        let cursor = k
+        while vm.classes[cursor].eigen == NO_SLOT && cursor != vm.basic && !vm.classes[cursor].is_module {
+            cursor = vm.classes[cursor].parent
+        }
+        if vm.classes[cursor].eigen != NO_SLOT { return vm.classes[cursor].eigen }
+    }
     let id = cell_id(obj)
     if id != NO_SLOT && vm.heap.cells[id].singleton != NO_SLOT { return vm.heap.cells[id].singleton }
     class_of(vm, obj)
@@ -55,25 +63,17 @@ priv fn object_is_a(vm: Vm, obj: Value, k: u64) -> bool {
 }
 
 priv fn super_method(vm: Vm, recv: Value, owner: u64, name: u64) -> Option<Method> {
-    // Inherited singleton methods can run before the subclass has its own
-    // singleton class. Start at the closest materialized one so super sees
-    // extended modules, their siblings and the Class methods behind them.
     let start = dispatch_class(vm, recv)
-    if recv is .Class(k) && !vm.classes[k].is_module {
-        let cursor = k
-        while vm.classes[cursor].eigen == NO_SLOT && cursor != vm.basic {
-            cursor = vm.classes[cursor].parent
-        }
-        if vm.classes[cursor].eigen != NO_SLOT { start = vm.classes[cursor].eigen }
-    }
     let order = ancestors(vm, start)
     let past = false
     for k in order {
         if past && vm.classes[k].methods.lookup(name) is .Some(m) {
             return if m.id == NO_SLOT { .None } else { .Some(m) }
         }
-        if past && k == 1 && vm.code.names[name] == "new" {
-            return .Some(Method { owner: k, id: name, kind: .Native })
+        // Builtins participate in the same ancestor order as Ruby methods.
+        // Object allocation and initialize have separate receiver-specific paths.
+        if past && vm.code.names[name] != "initialize" && native_visibility(vm, k, vm.code.names[name]) is .Some(visibility) {
+            return .Some(Method { owner: k, id: name, kind: .Native, visibility })
         }
         if k == owner { past = true }
     }

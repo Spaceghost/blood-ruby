@@ -92,6 +92,7 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
         if b.implicit != 0 {
             for i in 1..=b.implicit { args.push("_$i") }
         } else if resolve(b, "it").1 == NO_SLOT {
+            b.fun.implicit_it = true
             args.push("it")
         }
         b.fun.required = args.len()

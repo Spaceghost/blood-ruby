@@ -62,7 +62,7 @@ priv fn install_method(mut vm: Vm, k: u64, name: u64, method: Method) {
 
 priv fn visible(vm: Vm, method: Method, caller: Value) -> bool {
     if method.visibility == .Public { return true }
-    method.visibility == .Protected && inherits(vm, class_of(vm, caller), method.owner)
+    method.visibility == .Protected && object_is_a(vm, caller, method.owner)
 }
 
 priv fn set_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {

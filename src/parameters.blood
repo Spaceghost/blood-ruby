@@ -1,0 +1,130 @@
+namespace blood_ruby
+
+// Parameters and arity share the same compiled slots that bind arguments.
+// A Proc treats positional arguments as optional unless invoked as a lambda.
+priv fn add_parameter(mut vm: Vm, mut rows: Vec<Value>, kind: str, name: str) {
+    let values: Vec<Value> = [.Symbol(symbol_id(mut vm, kind))]
+    let label = match name {
+        "<rest>" => "*", "<keywords>" => "**", "<block>" => "&",
+        _ => if name.starts_with("<") { "" } else { name.clone() },
+    }
+    if !label.is_empty() { values.push(.Symbol(symbol_id(mut vm, label))) }
+    else if kind == "opt" && name.starts_with("<") { values.push(.Nil) }
+    rows.push(array_value(mut vm.heap, values))
+}
+
+priv fn function_signature(mut vm: Vm, fun_id: u64, strict: bool, arity: bool) -> Value {
+    let fun = vm.code.functions[fun_id]
+    let nokey = fun.keyword_rest != NO_SLOT && fun.locals[fun.keyword_rest] == "nil"
+    if arity {
+        let count = (fun.required + fun.post).to_i64()
+        let required = for key in fun.keywords { if key.required { break true } } else { false }
+        if required { count += 1 }
+        let optional = !required && (!fun.keywords.is_empty() || (fun.keyword_rest != NO_SLOT && !nokey))
+        if fun.rest != NO_SLOT || (strict && (fun.positional > fun.required || optional)) {
+            return .Int(-count-1)
+        }
+        return .Int(count)
+    }
+    // Looking up a parameter's symbol can grow the program's name table.
+    // Snapshot the compact description before allocating any Ruby values.
+    let params: Vec<(str, str)> = []
+    for i in 0..fun.positional {
+        let local = if fun.implicit_it && i == 0 { "<it>" } else { fun.locals[i].clone() }
+        params.push((if strict && i < fun.required { "req" } else { "opt" }, local))
+    }
+    let after = fun.positional
+    if fun.rest != NO_SLOT {
+        params.push(("rest", fun.locals[fun.rest].clone()))
+        after += 1
+    }
+    for i in after..after+fun.post {
+        params.push((if strict { "req" } else { "opt" }, fun.locals[i].clone()))
+    }
+    for required in [true, false] {
+        for key in fun.keywords {
+            if key.required == required {
+                params.push((if required { "keyreq" } else { "key" }, fun.locals[key.slot].clone()))
+            }
+        }
+    }
+    if nokey { params.push(("nokey", "")) }
+    else if fun.keyword_rest != NO_SLOT { params.push(("keyrest", fun.locals[fun.keyword_rest].clone())) }
+    else if fun.forward_keywords { params.push(("keyrest", "**")) }
+    if fun.block != NO_SLOT {
+        let name = fun.locals[fun.block]
+        if name == "nil" { params.push(("noblock", "")) }
+        else { params.push(("block", name.clone())) }
+    }
+    let rows: Vec<Value> = []
+    for param in params { add_parameter(mut vm, mut rows, param.0, param.1) }
+    array_value(mut vm.heap, rows)
+}
+
+priv fn builtin_signature(mut vm: Vm, count: i64, arity: bool) -> Value {
+    if arity { return .Int(count) }
+    let rows: Vec<Value> = []
+    let required = if count < 0 { -count-1 } else { count }
+    for _ in 0..required.to_u64() { add_parameter(mut vm, mut rows, "req", "") }
+    if count < 0 { add_parameter(mut vm, mut rows, "rest", "") }
+    array_value(mut vm.heap, rows)
+}
+
+priv fn native_arity(owner: str, name: str) -> i64 {
+    if owner == "Hash" && name == "[]" { return 1 }
+    if owner == "Hash" && name == "[]=" { return 2 }
+    if owner == "Array" && (name == "join" || name == "first" || name == "last") { return -1 }
+    match name {
+        "+" | "-" | "/" | "*" | "**" | "<=>" | "==" | "!=" | "equal?" | "eql?" | "===" | "=~" |
+        ">" | "<" | ">=" | "<=" | "is_a?" | "kind_of?" | "instance_of?" | "instance_variable_get" |
+        "instance_variable_defined?" | "method" | "public_method" | "instance_method" |
+        "getbyte" | "include?" | "key?" | "deconstruct_keys" => 1,
+        "instance_variable_set" | "setbyte" => 2,
+        "object_id" | "__id__" | "class" | "name" | "inspect" | "to_s" | "to_str" | "to_ary" |
+        "empty?" | "length" | "size" | "bytesize" | "hash" | "itself" | "nil?" | "frozen?" | "freeze" |
+        "source_location" | "arity" | "lambda?" | "owner" | "members" | "deconstruct" => 0,
+        _ => -1,
+    }
+}
+
+priv fn method_signature(mut vm: Vm, id: u64, arity: bool) -> Value {
+    let sym = vm.heap.cells[id].meta
+    if vm.heap.saved_methods.lookup(id) is .Some(m) {
+        if m.kind == .Reader { return builtin_signature(mut vm, 0, arity) }
+        if m.kind == .Writer { return builtin_signature(mut vm, 1, arity) }
+        if m.kind == .Callback { return callback_signature(mut vm, cell_id(m.closure), arity) }
+        if m.kind == .Native {
+            let count = if vm.classes[m.owner].data_layout { 0 } else { native_arity(vm.classes[m.owner].name, vm.code.names[m.id]) }
+            return builtin_signature(mut vm, count, arity)
+        }
+        return function_signature(mut vm, m.id, true, arity)
+    }
+    let receiver = vm.heap.cells[id].extra
+    let count = native_arity(class_name(vm, receiver), vm.code.names[sym])
+    builtin_signature(mut vm, count, arity)
+}
+
+priv fn callback_signature(mut vm: Vm, id: u64, arity: bool) -> Value {
+    if vm.heap.cells[id].callback == .Bound {
+        let target = vm.heap.cells[id].extra
+        if target is .Symbol(_) { return builtin_signature(mut vm, -2, arity) }
+        if target is .Object(inner) && vm.heap.cells[inner].klass == vm.method_class {
+            return method_signature(mut vm, inner, arity)
+        }
+    }
+    builtin_signature(mut vm, -1, arity)
+}
+
+priv fn proc_signature(mut vm: Vm, id: u64, args: [Value], arity: bool) -> Value {
+    let strict = vm.heap.cells[id].flag
+    if !args.is_empty() {
+        if arity || args.len() != 1 || !(args[0] is .Hash(_)) || !vm.heap.cells[cell_id(args[0])].keywords {
+            return wrong_count(mut vm, args.len(), 0)
+        }
+        let option = pack_option(vm, args[0], "lambda")
+        if option != .Nil { strict = truth(option) }
+    }
+    if vm.heap.cells[id].callback != .Ruby { return callback_signature(mut vm, id, arity) }
+    let fun = vm.heap.cells[id].meta
+    function_signature(mut vm, fun, strict, arity)
+}

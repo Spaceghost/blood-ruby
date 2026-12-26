@@ -346,6 +346,10 @@ priv fn argument(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
 }
 
 priv fn arguments(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
+    argument_list(mut p, close, close != "]")?
+}
+
+priv fn argument_list(mut p: Parser, close: str, keywords: bool) -> Vec<u64> fails { Syntax } {
     let delimited = close != ""
     let list: Vec<u64> = []
     let pairs: Vec<u64> = []
@@ -376,7 +380,7 @@ priv fn arguments(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
         newlines(mut p)
     }
     if !pairs.is_empty() {
-        let text = if close == "]" { "" } else { "keywords" }
+        let text = if keywords { "keywords" } else { "" }
         list.push(add_node(mut p, Node { k: .Hash, list: pairs, line, text }))
     }
     if delimited { expect(mut p, close)? }
@@ -432,7 +436,9 @@ priv fn postfix(mut p: Parser, start: u64, allow_do: bool) -> u64 fails { Syntax
                 lhs = add_node(mut p, Node { k, line, text, a: lhs, list })
             }
         } else if accept(mut p, "[") {
-            let list = arguments(mut p, "]")?
+            // Brackets after a receiver call #[] with keywords. Array
+            // literals use the same grammar but keep an ordinary Hash.
+            let list = argument_list(mut p, "]", true)?
             lhs = add_node(mut p, Node { k: .Send, line, text: "[]", a: lhs, list })
         } else if (at(p, "{") || (allow_do && at(p, "do"))) &&
                   (p.nodes[lhs].k is .Send | .Name | .SafeSend | .Super) && p.nodes[lhs].b == 0 {

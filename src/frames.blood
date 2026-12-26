@@ -326,7 +326,10 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
     if (ins.w & YIELD_CALL) != 0 { return call_block(mut vm, f.given, args) }
     if (ins.w & SUPER_CALL) != 0 {
         let name = f.called
-        if block == .Nil { block = f.given }
+        if (ins.w & IMPLICIT_ARGS) != 0 && f.lambda && f.block == .Nil && vm.code.functions[f.fun].is_block {
+            return problem(mut vm, "RuntimeError", "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly.")
+        }
+        if (ins.w & PASS_BLOCK) == 0 { block = f.given }
         if super_method(vm, recv, f.owner, name) is .Some(m) {
             return invoke_method(mut vm, m, recv, args, block)
         }
@@ -358,6 +361,12 @@ test "class bodies carry control transfers through ensure to enclosing loops" {
         i = 0
         result = while true
           i += 1
+        if vm.code.symbols.lookup("method_missing") is .Some(missing) && missing != name &&
+           find_method(vm, recv, missing) is .Some(method) {
+            let forwarded: Vec<Value> = [.Symbol(name)]
+            for arg in args { forwarded.push(arg) }
+            return invoke_method(mut vm, method, recv, forwarded, block)
+        }
           $$i = i
           class Outer
             class Inner
@@ -392,6 +401,13 @@ priv fn bind_keywords(mut vm: Vm, fun: Function, base: u64, keywords: Value) -> 
     if !missing.is_empty() { return invalid_keywords(mut vm, "missing", missing) }
     if keywords is .Hash(id) {
         let unknown: Vec<str> = []
+    if rest != NO_SLOT && fun.locals[rest] == "nil" {
+        if keywords is .Hash(id) && !vm.heap.cells[id].items.is_empty() {
+            let _ = problem(mut vm, "ArgumentError", "no keywords accepted")
+            return false
+        }
+        return true
+    }
         let i: u64 = 0
         while i < vm.heap.cells[id].items.len() {
             let key = vm.heap.cells[id].items[i]

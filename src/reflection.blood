@@ -39,7 +39,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
             """,
         "Struct" => " [] []= members size length to_a to_h each each_pair values ",
         "String" => """
-             unpack unpack1 length size empty? [] []= encoding bytesize getbyte valid_encoding?
+             unpack unpack1 + * delete delete! count tr! tr_s tr_s! squeeze squeeze! length size empty? [] []= encoding bytesize getbyte valid_encoding?
              force_encoding encode encode! byteslice setbyte ascii_only? scrub scrub! to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub
              sub match? start_with? end_with? strip replace to_sym intern succ tr << concat dump prepend append_as_bytes
              insert slice! gsub! sub! clear slice b reverse swapcase strip! downcase! upcase! capitalize
@@ -67,7 +67,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Integer" => " size chr bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ upto downto ",
         "Float" => " to_i to_f nan? finite? infinite? ceil floor round ",
         "Symbol" => " empty? size length name id2name to_sym to_proc ",
-        "Proc" => " call yield [] arity lambda? to_proc curry ruby2_keywords ",
+        "Proc" => " call yield [] arity parameters lambda? to_proc curry ruby2_keywords ",
         "Fiber" => " resume alive? blocking? storage storage= raise kill ",
         "Module" => """
              name singleton_class? autoload autoload? ancestors included_modules include prepend include? const_get const_set const_defined?
@@ -75,14 +75,14 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              public_method_defined? instance_methods private_instance_methods public_instance_methods
              protected_instance_methods
             """,
-        "Class" => " new superclass attached_object subclasses ",
+        "Class" => " new allocate superclass attached_object subclasses ",
         "BasicObject" => " equal? __id__ __send__ instance_eval instance_exec == != ! ",
         "#<Class:Kernel>" => kernel_functions(),
         "#<Class:Module>" => " nesting ",
         "#<Class:Array>" => " [] ",
         "#<Class:Hash>" => " [] ",
-        "Method" => " name arity owner receiver call [] === unbind source_location ",
-        "UnboundMethod" => " name arity owner bind bind_call source_location ",
+        "Method" => " name arity parameters owner receiver call [] === unbind source_location ",
+        "UnboundMethod" => " name arity parameters owner bind bind_call source_location ",
         "SystemExit" => " status success? ",
         _ => "",
     }
@@ -242,23 +242,12 @@ priv fn method_operation(mut vm: Vm, id: u64, name: str, args: [Value], block: V
         let path = string_value(mut vm.heap, vm.code.names[fun.file].clone())
         return .Some(array_value(mut vm.heap, [path, .Int(fun.line.to_i64())]))
     }
+    if name == "arity" || name == "parameters" {
+        if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+        return .Some(method_signature(mut vm, id, name == "arity"))
+    }
     let .Some(m) = vm.heap.saved_methods.lookup(id) else { return .None }
     if name == "owner" { return .Some(.Class(m.owner)) }
-    if name == "arity" {
-        if m.kind == .Reader { return .Some(.Int(0)) }
-        if m.kind == .Writer { return .Some(.Int(1)) }
-        if m.kind == .Callback {
-            let target = vm.heap.cells[cell_id(m.closure)].extra
-            if target is .Object(inner) && vm.heap.saved_methods.contains(inner) {
-                return method_operation(mut vm, inner, name, [], .Nil)
-            }
-            return .Some(.Int(-1))
-        }
-        if m.kind == .Native { return .Some(.Int(-1)) }
-        let fun = vm.code.functions[m.id]
-        let count = (fun.required + fun.post).to_i64()
-        return .Some(.Int(if fun.rest != NO_SLOT || fun.positional > fun.required { -count-1 } else { count }))
-    }
     if bound {
         if name == "unbind" { return .Some(method_object(mut vm, sym, m, .Nil, false)) }
         if name is "call" | "[]" | "===" { return .Some(invoke_method(mut vm, m, receiver, args, block)) }
@@ -293,6 +282,7 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
     if x is .Some(a) && y is .Some(b) {
         if a.owner != b.owner || a.kind != b.kind || a.closure != b.closure { return false }
         if a.id == b.id { return true }
+        if a.kind == .Native && native_identity(vm, recv, vm.code.names[a.id]) == native_identity(vm, recv, vm.code.names[b.id]) { return true }
         if a.kind == .Native && a.owner == vm.match_class {
             let first = vm.code.names[a.id]
             let second = vm.code.names[b.id]

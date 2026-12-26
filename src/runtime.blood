@@ -33,6 +33,7 @@ priv struct Klass {
     variables: Vec<Value> = []
     members: Vec<Member> = []
     keyword_init: Value = .Nil
+    data_layout: bool = false
 }
 
 @derive(Copy, Eq)

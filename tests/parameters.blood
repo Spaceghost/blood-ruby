@@ -1,0 +1,97 @@
+namespace blood_ruby
+
+test "method parameters and arity include post, keyword and forwarded arguments" {
+    check_ruby(r##"
+        class A
+          attr_accessor :state
+          def combine(x,y=42,*rest,z,limit: 10, strict:, **opts, &done); end
+          def forward(...); end
+          def no_keys(**nil); end
+        end
+        [:state,:state=,:combine,:forward,:no_keys].each do |name|
+          m = A.new.method(name)
+          p [m.parameters, m.arity, m.parameters == m.unbind.parameters, m.to_proc.parameters == m.parameters]
+        end
+        p proc{|a,b=1,**kwargs|}.parameters
+        p proc{|a,b=1,**kwargs|}.parameters(lambda: true)
+        p :upcase.to_proc.parameters
+        p "a".method(:+).parameters
+        p [].method(:pop).parameters
+        "##, "[[], 0, true, true]\n[[[:req]], 1, true, true]\n[[[:req, :x], [:opt, :y], [:rest, :rest], [:req, :z], [:keyreq, :strict], [:key, :limit], [:keyrest, :opts], [:block, :done]], -4, true, true]\n[[[:rest, :*], [:keyrest, :**], [:block, :&]], -1, true, true]\n[[[:nokey]], 0, true, true]\n[[:opt, :a], [:opt, :b], [:keyrest, :kwargs]]\n[[:req, :a], [:opt, :b], [:keyrest, :kwargs]]\n[[:req], [:rest]]\n[[:req]]\n[[:rest]]\n")?
+}
+
+test "inherited builtins and missing-method wrappers retain receiver and signature" {
+    check_ruby(r##"
+        class Plugin
+          def self.subclasses
+            super.map(&:name).sort
+          end
+        end
+        class TextPlugin < Plugin; end
+        class WebPlugin < Plugin; end
+        class Frontend < WebPlugin; end
+        p Plugin.subclasses, WebPlugin.subclasses, TextPlugin.subclasses
+        class Dynamic
+          def respond_to_missing?(name, private_ok = false)
+            name == :custom || super
+          end
+          def method_missing(name, *args)
+            return args.join(", ") if name == :custom
+            super
+          end
+        end
+        d = Dynamic.new
+        m = d.method(:custom)
+        p [m.parameters, m.arity, m.unbind.arity, m.call("hi", "world")]
+        "##, "[\"TextPlugin\", \"WebPlugin\"]\n[\"Frontend\"]\n[]\n[[[:rest]], -1, -1, \"hi, world\"]\n")?
+}
+
+test "protected class methods are visible through singleton mixins and subclasses" {
+    check_ruby(r##"
+        module Callbacks
+          def register(child)
+            child.set_callback("ready")
+          end
+          protected
+          def set_callback(name)
+            [self.name, name]
+          end
+        end
+        class Framework
+          extend Callbacks
+        end
+        class Plugin < Framework; end
+        p Framework.register(Plugin)
+        p Plugin.register(Framework)
+        begin
+          Plugin.set_callback("bad")
+        rescue => e
+          p e.class
+        end
+        "##, "[\"Plugin\", \"ready\"]\n[\"Framework\", \"ready\"]\nNoMethodError\n")?
+}
+
+test "super respects an explicit nil block and invokes method_missing" {
+    check_ruby(r##"
+        class Parent
+          def ok(x); [x, block_given?]; end
+          undef_method :is_a?
+        end
+        class Child < Parent
+          def ok(x); super(x, &nil); end
+          def is_a?(klass); super; end
+          def method_missing(name, *args)
+            [name, args]
+          end
+        end
+        p Child.new.ok(4) { true }, Child.new.is_a?(Array)
+        class Dynamic < Parent
+          define_method(:ok) { |x| super }
+        end
+        begin
+          Dynamic.new.ok(4)
+        rescue RuntimeError => e
+          p e.class
+        end
+        "##, "[4, false]\n[:is_a?, [Array]]\nRuntimeError\n")?
+}

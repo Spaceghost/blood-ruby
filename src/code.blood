@@ -67,6 +67,7 @@ priv struct Function {
     forward_keywords: bool = false
     rest: u64 = NO_SLOT
     block: u64 = NO_SLOT
+    implicit_it: bool = false
     is_block: bool = false
     is_class: bool = false
     unpack: bool = false
