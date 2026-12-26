@@ -123,11 +123,11 @@ def collect(directory, cpu):
     suite = {mode: tests(directory / f"{mode}.log") for mode in MODES}
     verify(suite["stock"] == suite["adapter"], "Stock and adapter tests or skips differ")
     probe = read(directory / "probe.json")
-    for name in ("gzip", "concurrent_map"):
+    for name in ("gzip", "concurrent_map", "rouge"):
         verify(probe["load"][name]["match"], f"Failed Rails load probe {name}")
     verify(probe["decimal"]["rows"] == 11 and len(probe["decimal"]["output_sha256"]) == 64,
            "Incomplete BigDecimal comparison")
-    verify(probe["installed"]["methods"] == 23 and probe["installed"]["observations"] == 110 and
+    verify(probe["installed"]["methods"] == 23 and probe["installed"]["observations"] == 125 and
            len(probe["installed"]["sha256"]) == 64, "Incomplete installed adapter comparison")
     verify(probe["inflections"]["modes"] == list(MODES) and
            probe["inflections"]["comparisons"] == probe["inflections"]["inputs"] * 13 > 0,
@@ -176,10 +176,12 @@ def markdown(data):
     tests = data["tests"]["adapter"]
     rev = data["runtime_commit"]
     commit = f"[`{rev[:7]}`](https://github.com/Spaceghost/blood-ruby/commit/{rev})" if rev else "local build"
-    scan = "\n".join(f"| {k} | {v['blood_ruby']} / {v['ruby']} | {len(v['non_ruby'])} |" for k, v in data["parser"].items())
+    corpora = {"activesupport": "Active Support", "railties": "Railties", "redmine": "Redmine",
+               "installed_gems": "Installed gem libraries"}
+    scan = "\n".join(f"| {corpora.get(k, k)} | {v['blood_ruby']} / {v['ruby']} | {len(v['non_ruby'])} |" for k, v in data["parser"].items())
     names = {"redmine": "Redmine, stock", "redmine_map": "Redmine, map adapter",
              "concurrent_map": "Concurrent::Map, map adapter", "gzip": "ActiveSupport::Gzip",
-             "inflector": "ActiveSupport::Inflector"}
+             "inflector": "ActiveSupport::Inflector", "rouge": "Rouge Ruby to HTML"}
     boot = "\n".join(f"- **{names.get(k, k)}** " + ("returned the reference output." if item["match"] else
                      f"stopped at `{item['error'] or 'unexpected output'}`.") for k, item in data["load"].items())
     warm = "\n".join(
@@ -234,7 +236,8 @@ The test also checks Unicode truncation, indentation, custom inflections, CGI fo
 
 {locale_report(data)}{decimal_report(data)}A syntax check compiles the file without loading its dependencies. Each denominator counts
 files accepted by CRuby `-c`. The Redmine generator template containing ERB tags fails
-that check and is excluded.
+that check and is excluded. The installed gem libraries include Active Support and
+Railties, so their rows overlap.
 
 | Corpus | Compiled by blood-ruby | Excluded by CRuby |
 |---|---:|---:|

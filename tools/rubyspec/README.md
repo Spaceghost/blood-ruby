@@ -93,16 +93,29 @@ environment. The harness retains those results.
 ## Publish a full snapshot
 
 ```sh
-tools/rubyspec/run --offline --report
+tools/rubyspec/run --offline --report --out /tmp/blood-ruby-spec
+python3 tools/rubyspec/examples.py --from-run /tmp/blood-ruby-spec
 ```
 
 This requires `bin/blood-ruby`, both engines and the full inventory. It writes
 `results/rubyspec.md` and `results/rubyspec.json` after verifying the engine
 and harness stayed unchanged. The JSON records source commits, SHA-256
 digests, the container image, versions and run settings. Keep the verbose
-per-example logs local. To update the pins, change the revisions and
+per-example logs local.
+
+The second command writes [the public example rows](../../results/rubyspec-examples.json).
+It checks that the local summary matches the published report, then aligns
+descriptions by occurrence and verifies the outcome, expectation and shared
+counts for every file. Each row has four fields — description, occurrence
+starting at 1, Blood Ruby result and CRuby result. A result is a verdict
+paired with an expectation count, or `null` if the engine reported no such
+example. Diagnostic text stays in the local output directory. The
+[descriptions](../../notices/RubySpec-LICENSE.txt) come from the pinned RubySpec revision.
+
+To update the pins, change the revisions and
 independently verified checksums in `run` together and review any changes to
 the inventory and smoke expectations.
+
 ## Compare local builds
 
 Keep a baseline directory and use a separate directory for each build.

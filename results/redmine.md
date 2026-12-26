@@ -1,6 +1,6 @@
 # Running Redmine with blood-ruby
 
-Measured on 2026-12-26 UTC with blood-ruby [`1961da0`](https://github.com/Spaceghost/blood-ruby/commit/1961da07ace6781124336b4b15a5ebb1a4b9e64a) on Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, logical CPU 3.
+Measured on 2026-12-26 UTC with blood-ruby [`4b1f540`](https://github.com/Spaceghost/blood-ruby/commit/4b1f5407f647d832f416dda434a127b5d2758f78) on Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, logical CPU 3.
 [Raw measurements](redmine.json) · [Reproduce the experiment](../tools/rails/README.md) · [Four-way comparison](README.md)
 
 The app is [Redmine 6.1.7.stable](https://www.redmine.org/projects/redmine/wiki/Download)
@@ -10,8 +10,9 @@ Tests use the app's own fixtures and run offline without a web server or externa
 ## Direct interpreter
 
 - **Redmine, stock** stopped at `<internal:thread>:360: deadlock; recursive locking (ThreadError)`.
-- **Redmine, map adapter** stopped at `/redmine/config/application.rb:18: uninitialized constant Bundler (NameError)`.
+- **Redmine, map adapter** stopped at `<internal:bundler.rb>:37: Cannot load roadie-rails: cannot load such file -- nokogiri/nokogiri (Bundler::GemRequireError)`.
 - **Concurrent::Map, map adapter** returned the reference output.
+- **Rouge Ruby to HTML** returned the reference output.
 - **ActiveSupport::Gzip** returned the reference output.
 - **ActiveSupport::Inflector** returned the reference output.
 
@@ -27,7 +28,7 @@ The [comparison script](../tools/rails/inflections.rb) calls 13 Rails inflector 
 Both VMs ran unmodified Rails first. Blood Ruby repeated the checks with the two installed
 gems enabled. The inflector timing below combines four naming calls per iteration.
 
-A [separate install test](../tools/rails/vm-adapter.rb) matched all **110 observations**
+A [separate install test](../tools/rails/vm-adapter.rb) matched all **125 observations**
 on stock CRuby. It checks exact output bytes and result classes before enabling all
 23 methods, with the adapter enabled, and again after disabling it.
 The test also checks Unicode truncation, indentation, custom inflections, CGI form encoding and an ERB template.
@@ -38,13 +39,15 @@ The [decimal comparison](../tools/rails/decimal.rb) uses the bundle's **BigDecim
 
 A syntax check compiles the file without loading its dependencies. Each denominator counts
 files accepted by CRuby `-c`. The Redmine generator template containing ERB tags fails
-that check and is excluded.
+that check and is excluded. The installed gem libraries include Active Support and
+Railties, so their rows overlap.
 
 | Corpus | Compiled by blood-ruby | Excluded by CRuby |
 |---|---:|---:|
-| redmine | 348 / 348 | 1 |
-| activesupport | 281 / 281 | 0 |
-| railties | 151 / 151 | 0 |
+| Redmine | 348 / 348 | 1 |
+| Active Support | 281 / 281 | 0 |
+| Railties | 151 / 151 | 0 |
+| Installed gem libraries | 6236 / 6236 | 0 |
 
 Both interpreters run [the same workloads](../tools/rails/workload.rb) against the original
 Redmine and ActiveSupport source files. The driver compares their answers before accepting
@@ -52,12 +55,12 @@ timings. CRuby runs with RubyGems disabled and no JIT. These are individual libr
 
 | Workload | CRuby fresh ms | blood-ruby fresh ms | CRuby warm µs | blood-ruby warm µs |
 |---|---:|---:|---:|---:|
-| permissions | 11.540 | 4.039 | 3.822 | 10.742 |
-| diff | 11.385 | 3.704 | 15.563 | 54.056 |
-| text | 11.176 | 3.575 | 11.008 | 14.411 |
-| grouping | 10.982 | 3.370 | 4.350 | 5.819 |
-| concern | 10.843 | 3.265 | 0.753 | 2.118 |
-| inflector | 23.219 | 18.445 | 50.835 | 277.782 |
+| permissions | 11.434 | 4.243 | 3.784 | 11.358 |
+| diff | 11.762 | 3.831 | 15.511 | 57.833 |
+| text | 11.360 | 3.646 | 11.787 | 14.902 |
+| grouping | 11.174 | 3.609 | 4.304 | 6.121 |
+| concern | 10.983 | 3.310 | 0.753 | 2.233 |
+| inflector | 23.715 | 20.564 | 52.037 | 288.982 |
 
 Fresh times include startup, source parsing, loading, one result, output and exit.
 We discard the first pair and report the median of nine subsequent pairs in alternating order.
@@ -73,15 +76,15 @@ Blood Ruby VM.
 
 | Workload | Stock fresh ms | Adapter fresh ms | Stock warm µs | Adapter warm µs | Warm speedup |
 |---|---:|---:|---:|---:|---:|
-| text | 3.575 | 20.958 | 14.411 | 2.562 | 5.62× |
-| inflector | 18.445 | 21.484 | 277.782 | 133.663 | 2.08× |
+| text | 3.646 | 22.439 | 14.902 | 2.833 | 5.26× |
+| inflector | 20.564 | 24.371 | 288.982 | 141.225 | 2.05× |
 
 ## CRuby with an opt-in Blood component
 
 The [two preview gems](../docs/components.md) replace selected ActiveSupport operations
 inside CRuby. Both configurations ran **1,051 tests and 4,167 assertions**
 with zero failures, zero errors and 3 identical skips. The adapter
-also passed 396,337 comparisons against the original methods.
+also passed 404,626 comparisons against the original methods.
 
 A separate boot and one request per route recorded real ActiveSupport inputs. We replayed
 them in order, including duplicates, and verified matching input and output hashes.
@@ -92,18 +95,18 @@ The table shows medians of seven samples with at least 20,000 operations per sam
 
 | Method | Calls in trace | Stock ns/call | Adapter ns/call | Speedup | Objects/call |
 |---|---:|---:|---:|---:|---:|
-| `underscore` | 855 | 3370 | 1017 | 3.32× | 7.64 → 2.00 |
-| `camelize` | 139 | 2267 | 1015 | 2.23× | 6.60 → 2.00 |
-| `humanize` | 72 | 4869 | 1082 | 4.50× | 13.83 → 2.00 |
-| `pluralize` | 353 | 14435 | 2313 | 6.24× | 7.20 → 3.00 |
-| `singularize` | 326 | 17069 | 2400 | 7.11× | 7.12 → 3.00 |
-| `blank?` | 6822 | 193 | 104 | 1.85× | 0.00 → 0.00 |
-| `present?` | 2078 | 233 | 143 | 1.63× | 0.00 → 0.00 |
-| `presence` | 85 | 291 | 184 | 1.58× | 0.00 → 0.00 |
-| `tidy_bytes` | 2444 | 100 | 80 | 1.26× | 0.00 → 0.00 |
-| `xml_name_escape` | 1966 | 436 | 134 | 3.25× | 0.35 → 0.35 |
-| `html_escape` | 4 | 773 | 596 | 1.30× | 1.00 → 1.00 |
-| `unwrapped_html_escape` | 2776 | 246 | 145 | 1.70× | 0.02 → 0.02 |
+| `underscore` | 855 | 3329 | 1063 | 3.13× | 7.64 → 2.00 |
+| `camelize` | 139 | 2282 | 1083 | 2.11× | 6.60 → 2.00 |
+| `humanize` | 72 | 5011 | 1072 | 4.67× | 13.83 → 2.00 |
+| `pluralize` | 353 | 14394 | 2326 | 6.19× | 7.20 → 3.00 |
+| `singularize` | 326 | 17258 | 2502 | 6.90× | 7.12 → 3.00 |
+| `blank?` | 6822 | 195 | 106 | 1.84× | 0.00 → 0.00 |
+| `present?` | 2078 | 229 | 143 | 1.60× | 0.00 → 0.00 |
+| `presence` | 85 | 295 | 200 | 1.48× | 0.00 → 0.00 |
+| `tidy_bytes` | 2444 | 99 | 79 | 1.26× | 0.00 → 0.00 |
+| `xml_name_escape` | 1966 | 443 | 133 | 3.33× | 0.35 → 0.35 |
+| `html_escape` | 4 | 784 | 583 | 1.34× | 1.00 → 1.00 |
+| `unwrapped_html_escape` | 2776 | 235 | 148 | 1.59× | 0.02 → 0.02 |
 
 ## End-to-end requests on CRuby
 
@@ -114,14 +117,14 @@ The check allows dynamic form tokens, cookies and timestamps to differ.
 
 | Median elapsed ms | Stock | With adapter |
 |---|---:|---:|
-| Boot | 2541.02 | 2540.45 |
-| `/` | 16.28 | 16.05 |
-| `/login` | 11.74 | 11.72 |
-| `/projects` | 40.62 | 41.86 |
-| `/issues` | 58.08 | 58.60 |
-| `/issues/1` | 76.28 | 76.81 |
-| `/projects/ecookbook` | 33.06 | 33.28 |
-| **Six-page round** | **242.33** | **245.67** |
+| Boot | 2535.06 | 2531.15 |
+| `/` | 15.85 | 16.80 |
+| `/login` | 11.90 | 12.29 |
+| `/projects` | 40.98 | 43.18 |
+| `/issues` | 58.66 | 60.27 |
+| `/issues/1` | 76.35 | 79.01 |
+| `/projects/ecookbook` | 32.62 | 33.73 |
+| **Six-page round** | **245.17** | **249.71** |
 
 Each path has 28 timed observations per configuration. The final row takes the median of
 the 28 round totals. There was no overall page speedup in this run. A faster individual method may account for very little

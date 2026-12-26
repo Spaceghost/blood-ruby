@@ -69,7 +69,7 @@ passed with no skips.
 
 On JRuby 10.1 and TruffleRuby Community 40.1, run
 `tools/rails/test-activesupport.sh --compare` to compare both configurations
-even when stock Rails fails. In the 0.7.0 checks for each Rails version,
+even when stock Rails fails. In the 0.8.0 checks for each Rails version,
 JRuby had four failures and two errors and TruffleRuby had five failures.
 They covered grapheme length and constant lookup on both engines and timestamps on JRuby.
 Both modes produced the same assertions, failures, errors and backtraces.
@@ -94,10 +94,13 @@ The default command still requires a clean run.
   It checks the version, result types and exact bytes, including
   the integer quotient that BigDecimal 4 returns from `divmod`. The [installed adapter
   test](vm-adapter.rb) runs with just the two local source gems and seven
-  archives from the locked bundle. It checks 110 observations before, during
+  archives from the locked bundle. It checks 125 observations before, during
   and after enabling all 23 methods. The script compares stock CRuby with
   Blood Ruby byte for byte. A separate check compresses and restores
   11,000 bytes with the actual `ActiveSupport::Gzip` wrapper.
+  The parser check also includes the installed gems' `lib` trees, which
+  overlap the Rails source counts. A separate execution check compares
+  Rouge's version and generated HTML for a Ruby method with a Unicode comment.
   The stock app boot uses the installed bundle. A second process preloads
   `blood_ruby/concurrent_map` after `./config/boot` to work around
   concurrent-ruby's non-reentrant synchronized backend. The adapter performs

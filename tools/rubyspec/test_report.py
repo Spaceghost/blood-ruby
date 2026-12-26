@@ -7,6 +7,7 @@ import unittest
 import json
 
 from report import counts, matched, summarize, total
+from examples import pair, validate
 
 files_under = runpy.run_path(str(Path(__file__).with_name("run")))["files_under"]
 comparison = runpy.run_path(str(Path(__file__).with_name("compare")))
@@ -18,6 +19,32 @@ def result(*examples, status="complete", mspec="1.8.0"):
 
 
 class AccountingTest(unittest.TestCase):
+    def test_published_examples_pair_occurrences_and_remove_diagnostics(self):
+        blood = result(("x", "skip", 0), ("x", "pass", 1), ("y", "fail", 2))
+        blood["examples"][-1][3] = "private exception"
+        ruby = result(("z", "pass", 1), ("x", "pass", 1), ("x", "pass", 1))
+        table = pair({"blood-ruby": blood, "ruby": ruby})
+        self.assertEqual(table, [["x", 1, ["skip", 0], ["pass", 1]], ["x", 2, ["pass", 1], ["pass", 1]],
+                                 ["y", 1, ["fail", 2], None], ["z", 1, None, ["pass", 1]]])
+        expected = {"f": {"blood-ruby": counts(blood), "ruby": counts(ruby), "shared": 1}}
+        validate({"f": table}, expected)
+        with self.assertRaises(ValueError):
+            validate({"f": table[:-1]}, expected)
+        # Same per-engine totals, but the matching pair has been broken.
+        table[1][3], table[3][3] = ["pass", 2], ["pass", 0]
+        with self.assertRaises(ValueError):
+            validate({"f": table}, expected)
+
+    def test_incomplete_files_never_produce_shared_passes_in_the_explorer(self):
+        blood = result(("ok", "pass", 1), status="load_error")
+        ruby = result(("ok", "pass", 1))
+        rows = {"f": pair({"blood-ruby": blood, "ruby": ruby})}
+        expected = {"f": {"blood-ruby": counts(blood), "ruby": counts(ruby), "shared": 0}}
+        validate(rows, expected)
+        rows["f"][0][1] = 2
+        with self.assertRaises(ValueError):
+            validate(rows, expected)
+
     def test_same_name_needs_same_occurrence_and_positive_expectation_count(self):
         left = result(("one", "pass", 2), ("two", "pass", 1), ("repeat", "pass", 1),
                       ("repeat", "fail", 1), ("empty", "skip", 0))

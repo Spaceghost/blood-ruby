@@ -41,6 +41,9 @@ const descriptions = {
   strip_heredoc: 'Remove shared indentation from the fixture records.',
   'blank?': 'Check field values for empty strings and whitespace.',
   xml_name_escape: 'Check issue field names for use as XML names.',
+  xml_name_escape_unicode: 'Escape a field name, a multiplication sign and an issue title as one XML name.',
+  truncate_separator: 'Shorten titles to 20 characters at a space with an ellipsis.',
+  truncate_unicode: 'Cut a record with a Japanese prefix to 80 characters at a space.',
   json_escape: 'Escape JSON strings made from the issue records.'
 }
 

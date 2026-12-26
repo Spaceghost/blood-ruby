@@ -19,7 +19,7 @@ continue to work.
 The site build assembles a static tree using the current source, the native CLI,
 the WASI playground and the checked-in results. After VM changes rerun
 `make compare`, [the Redmine suite](../tools/rails/README.md) and
-[`tools/rubyspec/run --report`](../tools/rubyspec/README.md). Keep
+[both RubySpec export steps](../tools/rubyspec/README.md#publish-a-full-snapshot). Keep
 the same native binary for the measurements and the download. Use
 `site/build.sh --skip-compile` to package an already measured build.
 `python3 site/check-build.py` verifies that the packaged Linux executable,
@@ -28,6 +28,10 @@ component gems, RubySpec harness and published samples have matching hashes.
 The [RubySpec explorer](https://spacegho.st/blood-ruby#rubyspec) uses one
 mark per source file. Filters update both engines and the shared example
 count. Click a mark or use the arrow keys to inspect the pinned source.
+Open **Compare examples** for detailed results. The browser fetches a group
+of 128 files on demand. Both the build and the browser check that the
+detailed records refer to the current run. The site also verifies the
+shipped groups against the full example export.
 
 For a new component release, build the Linux and Java gems with
 `tools/build-components.sh --platforms`, install them in the target runtimes,

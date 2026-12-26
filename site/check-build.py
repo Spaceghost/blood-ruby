@@ -4,6 +4,8 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 from statistics import median
 
@@ -34,6 +36,7 @@ check(binary == (root / "bin/blood-ruby").read_bytes(), "binary")
 for name in ("single", "batch", "bootstrap"):
     check(results(name)["executables_sha256"]["blood-ruby"] == digest(binary), name)
 spec = results("rubyspec")
+subprocess.run([sys.executable, root / "tools/rubyspec/examples.py", "--check", dist / "results"], check=True)
 check(spec["binary_sha256"] == digest(binary), "RubySpec interpreter")
 check(set(spec["versions"]) == {"ruby", "blood-ruby"}, "RubySpec engines")
 check(len(spec["files"]) == spec["summary"]["ruby"]["files"] == spec["summary"]["blood-ruby"]["files"], "RubySpec inventory")
@@ -65,8 +68,10 @@ for name, sha in spec["harness"].items():
     check(digest((root / "tools/rubyspec" / name).read_bytes()) == sha, f"RubySpec harness {name}")
 rails = results("redmine")
 check(rails["sha256"] == digest(binary), "Redmine interpreter")
-check(rails["load"]["gzip"]["match"] and rails["load"]["concurrent_map"]["match"],
-      "Rails gzip or concurrent map probe")
+check(all(rails["load"][probe]["match"] for probe in ("gzip", "concurrent_map", "rouge")),
+      "Rails gzip, concurrent map or Rouge probe")
+deps = rails["parser"]["installed_gems"]
+check(deps["blood_ruby"] == deps["ruby"] > 0, "Ruby syntax in installed gem libraries")
 check((dist / "blood-ruby.wasm").read_bytes() == (root / "bin/blood-ruby.wasm").read_bytes(), "WASI")
 components = results("components")
 check(set(components) == {"ruby", "jruby", "truffleruby"}, "component engines")
@@ -103,7 +108,7 @@ with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
                                         "ext/blood_ruby_inflector/*.c", "ext/blood_ruby_inflector/*.blood.in",
                                         "tools/test-*.rb", "results/*.md", "results/*.json")
                         for p in root.glob(pattern)]
-    for path in (*expected_sources, "package.blood", "package.lock", "tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py",
+    for path in (*expected_sources, "package.blood", "package.lock", "tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py", "tools/rubyspec/examples.py", "notices/RubySpec-LICENSE.txt",
                  "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/decimal.rb", "tools/rails/locales.rb", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
                  "tools/benchmark-append.rb", "tools/compare-append.py", "docs/components.md",
                  "tools/compare-components.py", "motion/blood-motion.gemspec",

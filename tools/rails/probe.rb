@@ -157,7 +157,7 @@ def installed_adapter
 
   script = File.join(__dir__, "vm-adapter.rb")
   reference, err, ok = Open3.capture3("timeout", "60", "bundle", "exec", "ruby", script, "stock")
-  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 110
+  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 125
   actual, err, ok = Open3.capture3(env, "timeout", "60", BIN, script, "adapter")
   raise "Blood Ruby adapter failed: #{err}" unless ok.success?
   raise "installed ActiveSupport observations differ" unless reference == actual
@@ -167,7 +167,7 @@ end
 def boot(name, require_path, code, blood_preloads: [])
   ruby, err, status = Open3.capture3("bundle", "exec", "ruby", "-r#{require_path}", "-e", code)
   raise "reference #{name} failed: #{err}" unless status.success? && !ruby.strip.empty?
-  out, err, status = Open3.capture3(GEMS, "timeout", "30", BIN, *blood_preloads.map { |path| "-r#{path}" }, "-r#{require_path}", "-e", code)
+  out, err, status = Open3.capture3(GEMS, "timeout", "60", BIN, *blood_preloads.map { |path| "-r#{path}" }, "-r#{require_path}", "-e", code)
   raise "#{name} crashed or timed out" if status.signaled? || status.exitstatus > 2
   { reference: ruby.strip, match: status.success? && ruby == out, exit: status.exitstatus,
     output: out.strip.slice(0, 300), error: status.success? ? "" : err.lines.last.to_s.strip.delete_prefix("#{HOME_DIR}/gems/").slice(0, 300) }
@@ -181,7 +181,9 @@ result = {
   parser: {}, load: {}, direct: {}
 }
 unless ARGV.include?("--quick")
-  { redmine: [".", %w[app lib config]], activesupport: [AS, ["."]], railties: [RAILS, ["."]] }.each do |key, (root, dirs)|
+  # The installed libraries include Rails. Report each corpus independently.
+  { redmine: [".", %w[app lib config]], activesupport: [AS, ["."]], railties: [RAILS, ["."]],
+    installed_gems: ["#{HOME_DIR}/gems", ["*/lib"]] }.each do |key, (root, dirs)|
     item = syntax(root, dirs)
     result[:parser][key] = item
     puts "#{key} parsed #{item[:blood_ruby]}/#{item[:ruby]}, #{item[:non_ruby].size} reference exclusions"
@@ -201,6 +203,12 @@ unless ARGV.include?("--quick")
     cache[:f] = false
     cache[:n] = nil
     p [cache[:f], cache[:n], cache[:a], cache[:a], calls, cache[:a].equal?(cache[:a]), cache.size]
+  RUBY
+  result[:load][:rouge] = boot("Rouge", "rouge", <<~'RUBY', blood_preloads: ["./config/boot"])
+    puts Rouge.version
+    code = "def ruby(name)\n  # 雪\n  puts name if name && name.size > 1\nend\n"
+    lex = Rouge::Lexers::Ruby.new
+    puts Rouge::Formatters::HTML.new.format(lex.lex(code))
   RUBY
   result[:load][:gzip] = boot("gzip", "active_support/gzip", <<~'RUBY')
     original = "🎯赤\0red" * 1000

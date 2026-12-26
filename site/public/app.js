@@ -2,6 +2,37 @@ const $ = id => document.getElementById(id)
 const code = $('code')
 const examples = {
   facets: code.value,
+  julia: `# Change c to redraw the Julia set.
+c = -0.4 + 0.6i
+ink = "   ·.:░▒▓██"
+(-12..12).each do |y|
+  row = ""
+  (-32..32).each do |x|
+    z = x / 20.0 + (y / 10.0).i
+    n = 0
+    while n < 50 && z.abs2 <= 4
+      z = z * z + c
+      n += 1
+    end
+    row << ink[[n / 3, 10].min]
+  end
+  puts row
+end`,
+  patterns: `# Sort a parcel of stones by weight.
+parcel = { origin: "Mogok", stones: [
+  [:ruby, 42], [:garnet, 7], [:ruby, 19]
+] }
+
+parcel => { origin:, stones: }
+puts "Shipment from #{origin}"
+stones.each do |stone|
+  case stone
+  in [:ruby, weight] if weight > 20
+    puts "◆ Reserve · #{weight} ct"
+  in [name, weight]
+    puts "◇ #{name.capitalize} · #{weight} ct"
+  end
+end`,
   packet: `# Four ASCII bytes, one network-order count,
 # a compact integer and a double.
 layout = "a4nwG"
@@ -93,7 +124,7 @@ const drafts = {...examples}
 function highlight() {
   const colors = $('colors')
   const source = code.value
-  const tokens = /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|%w\[[^\]]*\]|\b(?:class|module|def|return|unless|if|else|while|do|end|super|true|false|nil|puts|p|yield|break|next|self)\b|\b\d+\b/g
+  const tokens = /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|%w\[[^\]]*\]|\b(?:class|module|def|return|unless|if|else|while|do|end|super|true|false|nil|puts|p|yield|break|next|self|case|in|then|using|refine)\b|\b\d+(?:\.\d+)?r?i?\b/g
   colors.replaceChildren()
   let pos = 0
   for (const hit of source.matchAll(tokens)) {
@@ -127,6 +158,8 @@ function finish({text,status}) {
   terminate()
   $('console').textContent = text || '(no output)'
   $('console').classList.toggle('error',status!==0)
+  $('console').classList.toggle('julia', example==='julia' && !showingDump && status===0 &&
+    /^(?:[ ·.:░▒▓█]{65}\n){25}$/.test(text))
   $('console').scrollTo(0,0)
   $('status').textContent = status!==0 ? 'Exit '+status : showingDump ? 'Compiled' : 'Exit 0'
 }

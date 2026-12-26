@@ -7,6 +7,7 @@ if [[ ${1:-} != --skip-compile ]]; then make build wasm; fi
 dir=site/dist
 mkdir -p "$dir/files" "$dir/results"
 cp results/{single,batch,bootstrap,redmine,components,rubyspec,append}.json "$dir/results/"
+python3 tools/rubyspec/examples.py --site "$dir/results"
 cp -a site/public/. "$dir/"
 # The film is a fixed release, even as newer measurements ship. Reuse the
 # locally rendered edition or the same verified file from the project release.
@@ -26,10 +27,10 @@ tools/build-components.sh
 mkdir -p "$dir/gems"
 # Use the exact platform binaries measured by the component benchmark.
 # Run tools/build-components.sh --platforms to prepare a new release.
-for name in blood-ruby-activesupport-0.7.0.gem blood-ruby-inflector-0.7.0{,-java,-x86_64-linux-gnu}.gem; do
+for name in blood-ruby-activesupport-0.8.0.gem blood-ruby-inflector-0.8.0{,-java,-x86_64-linux-gnu}.gem; do
     file="pkg/components/$name"
     if [[ ! -f "$file" ]]; then
-        curl -fLsS --retry 3 "https://github.com/Spaceghost/blood-ruby/releases/download/v0.8.0/$name" -o "$file.part"
+        curl -fLsS --retry 3 "https://github.com/Spaceghost/blood-ruby/releases/download/v0.9.0/$name" -o "$file.part"
         mv "$file.part" "$file"
     fi
     python3 - "$file" <<'PY'

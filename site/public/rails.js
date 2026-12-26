@@ -42,7 +42,7 @@ async function render() {
   const checks = tests.adapter
   const cruby = versions.ruby.split(' ')[1]
   const gap = 100*(requests.adapter.six_pages_ms/requests.stock.six_pages_ms-1)
-  const labels = {redmine:'Redmine', activesupport:'ActiveSupport', railties:'Railties'}
+  const labels = {redmine:'Redmine', activesupport:'ActiveSupport', railties:'Railties', installed_gems:'Installed gems (including Rails)'}
   $('rails-label').textContent = `${data.utc.slice(0,10)} UTC / Redmine ${versions.redmine.split('.stable')[0]} / Rails ${versions.rails} / CRuby ${cruby} / SQLite ${versions.sqlite}`
   $('parser-summary').textContent = 'Ruby files compiled by the VM — ' + Object.entries(parser)
     .map(([key, p])=>`${labels[key]||key} ${p.blood_ruby}/${p.ruby}`).join(', ')+'.'
@@ -51,6 +51,7 @@ async function render() {
   if (load.redmine_map) notes.push(loadStatus(load.redmine_map,'Boot with the opt-in concurrent map adapter'))
   notes.push(loadStatus(load.inflector,'The Rails inflector'))
   if (load.gzip) notes.push(loadStatus(load.gzip,'The 11,000-byte ActiveSupport gzip round trip'))
+  if (load.rouge) notes.push(loadStatus(load.rouge,'Ruby highlighting with Rouge'))
   $('load-summary').textContent = notes.join(' ')
   const comparison = data.inflections
   if (comparison && data.installed) {

@@ -16,7 +16,90 @@ function decode(row, columns) {
   return values
 }
 
+// Load one group of 128 files when a reader opens the example table.
+// Each row aligns one occurrence of a description across the two engines.
+function examplePanel(data) {
+  const panel = $('spec-examples'), state = $('case-status'), filter = $('case-filter')
+  const table = $('case-scroll'), rows = $('case-rows')
+  const chunks = new Map()
+  let selected, ticket = 0
+  const query = new URLSearchParams(location.search)
+  const requested = query.get('examples')
+  if (Object.hasOwn(data.files,query.get('spec')) && [...filter.options].some(o=>o.value===requested)) {
+    filter.value = requested
+    panel.open = true
+  }
+
+  function fetchChunk(id) {
+    if (!chunks.has(id)) {
+      chunks.set(id,load('results/spec-'+id+'.json').then(chunk=>{
+        if (chunk.binary_sha256!==data.binary_sha256 || chunk.utc!==data.utc ||
+            chunk.spec!==data.sources.spec.commit) throw Error('Stale RubySpec examples')
+        return chunk.files
+      }).catch(error=>{
+        chunks.delete(id)
+        throw error
+      }))
+    }
+    return chunks.get(id)
+  }
+
+  function makeRow([name,occurrence,blood,ruby]) {
+    const tr = document.createElement('tr')
+    const label = document.createElement('th')
+    label.scope = 'row'
+    label.textContent = name.replaceAll('\0','\\0').replaceAll('\n','\\n')+(occurrence>1?' (#'+occurrence+')':'')
+    tr.append(label)
+    for (const cell of [blood,ruby]) {
+      const td = document.createElement('td')
+      td.dataset.verdict = cell?.[0] || 'absent'
+      td.textContent = cell ? cell[0]+' · '+number(cell[1]) : '—'
+      tr.append(td)
+    }
+    return tr
+  }
+
+  async function display() {
+    const id = ++ticket
+    rows.replaceChildren()
+    table.hidden = true
+    if (!selected) return
+    const file = selected, key = filter.value
+    const link = new URL($('spec-link').href)
+    if (panel.open) link.searchParams.set('examples',key)
+    else link.searchParams.delete('examples')
+    $('spec-link').href = link
+    if (!panel.open) return
+    state.textContent = 'Loading examples…'
+    try {
+      const files = await fetchChunk(file.chunk)
+      if (ticket!==id) return
+      const all = files[file.path]
+      const shared = ([,,a,b])=>!file.blood.incomplete && !file.ruby.incomplete &&
+        a?.[0]==='pass' && b?.[0]==='pass' && a[1]>0 && a[1]===b[1]
+      if (all.filter(shared).length!==file.shared) throw Error('Inconsistent example data')
+      const filtered = all.filter(row=>key==='all' || (key==='matched' ? shared(row) :
+        key==='unmatched' ? !shared(row) : row[2]?.[0]===key))
+      rows.replaceChildren(...filtered.map(makeRow))
+      table.hidden = !filtered.length
+      table.scrollTop = 0
+      state.textContent = all.length ? number(filtered.length)+' of '+number(all.length)+
+        (all.length===1?' example':' examples') : 'Neither engine reported examples for this file.'
+    } catch {
+      if (ticket===id) state.textContent = 'Examples unavailable. Reopen to retry.'
+    }
+  }
+  panel.addEventListener('toggle',display)
+  filter.addEventListener('change',display)
+  return file=>{
+    selected = file
+    panel.hidden = !file
+    display()
+  }
+}
+
 function explore(data,baseline) {
+  const selectFile = examplePanel(data)
   const report = document.querySelector('.spec-report')
   const buttons = document.querySelectorAll('[data-suite]')
   const filters = document.querySelectorAll('[data-outcome]')
@@ -35,7 +118,7 @@ function explore(data,baseline) {
     Object.entries(data.harness).every(([path,sha])=>baseline.harness?.[path] === sha) &&
     ['spec','mspec'].every(k=>baseline.sources?.[k]?.commit === data.sources[k].commit)
   const files = Object.entries(data.files).map(([path,row],i)=>({
-    path, shared:row.shared, previous:compare ? baseline.matches[i] : null,
+    path, chunk:Math.floor(i/128), shared:row.shared, previous:compare ? baseline.matches[i] : null,
     blood:decode(row['blood-ruby'],data.file_columns), ruby:decode(row.ruby,data.file_columns)
   }))
   const changes = {
@@ -101,7 +184,7 @@ function explore(data,baseline) {
   }
 
   function choose(index) {
-    if (!visible.length) return
+    if (!visible.length) return selectFile(null)
     current = Math.max(0,Math.min(index,visible.length-1))
     const {path,blood,ruby,shared,previous} = visible[current]
     const label = $('spec-file')
@@ -111,6 +194,7 @@ function explore(data,baseline) {
     url.searchParams.set('spec',path)
     url.hash = 'rubyspec'
     $('spec-link').href = url
+    selectFile(visible[current])
     const outcome = status[blood.status]||labels[blood.outcome]
     const counts = run => `${number(run.pass)} passed, ${number(run.fail)} failed, ${number(run.error)} errors`
     $('spec-detail').textContent = `${outcome} · Blood Ruby ${counts(blood)} · CRuby ${counts(ruby)} · ${number(shared)} matched`

@@ -30,10 +30,20 @@ try {
     return value
   }
   await result()
-  const cases = {facets:'◆ RUBY',packet:'16 bytes\n52554259002a8f6a3ff4000000000000\nUlVCWQAqj2o/9AAAAAAAAA==\nLot 2026 · RUBY × 42\n52.5 carats',gzip:'CRC32 4b4c9b1b\nVerified 1800 entries',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
+  const cases = {facets:'◆ RUBY',julia:'·:█████████▒▓▓▓▒█████████:·',patterns:'Shipment from Mogok\n◆ Reserve · 42 ct\n◇ Garnet · 7 ct\n◇ Ruby · 19 ct',packet:'16 bytes\n52554259002a8f6a3ff4000000000000\nUlVCWQAqj2o/9AAAAAAAAA==\nLot 2026 · RUBY × 42\n52.5 carats',gzip:'CRC32 4b4c9b1b\nVerified 1800 entries',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
   for (const [id, part] of Object.entries(cases)) {
     await page.click('[data-example="'+id+'"]')
-    assert((await result()).includes(part))
+    const output = await result()
+    assert(output.includes(part))
+    assert.equal(await page.locator('#console.julia').count(), id==='julia' ? 1 : 0)
+    if (id==='julia') {
+      assert.deepEqual(output.split('\n').slice(0,-1).map(row=>row.length), Array(25).fill(65))
+      assert.equal(output.split('\n').length,26)
+      for (const width of [320,390,748,1012,1560]) {
+        await page.setViewportSize({width,height:940})
+        assert(await page.locator('#console').evaluate(e=>e.scrollWidth<=e.clientWidth && e.scrollHeight<=e.clientHeight), 'Julia set fits at '+width)
+      }
+    }
     const preview = new URL(await page.getAttribute('#example-link','href'))
     assert.equal(preview.pathname,new URL(url).pathname)
     assert.equal(preview.search,'?example='+id)
@@ -174,6 +184,8 @@ try {
     for (const method of ['truncate_words','truncate_bytes']) {
       if (run.enabled.includes(method)) indirect.push(...Object.keys(run.summary).filter(key=>key.startsWith(method+'_')))
     }
+    if (run.enabled.includes('truncate')) indirect.push('truncate_separator','truncate_unicode')
+    if (run.enabled.includes('xml_name_escape')) indirect.push('xml_name_escape_unicode')
     if (run.enabled.includes('tidy_bytes')) indirect.push('tidy_bytes_unicode','tidy_bytes_repair','tidy_bytes_force')
     if (run.enabled.includes('blank?')) indirect.push('present?','presence')
     if (run.enabled.includes('unwrapped_html_escape')) indirect.push('html_escape')
@@ -212,6 +224,8 @@ try {
   assert(detail.includes('opt-in concurrent map adapter'))
   assert(progress.load.gzip.match && detail.includes('gzip round trip passed'))
   assert(progress.load.concurrent_map.match)
+  assert(progress.load.rouge.match && detail.includes('Ruby highlighting with Rouge passed'))
+  assert((await page.textContent('#parser-summary')).includes('Installed gems'))
   assert.equal(await page.textContent('#rail-figure'), progress.summary.replay.underscore.speedup.toFixed(2)+'×')
   for (const metric of ['pages','fresh','warm','replay']) {
     await page.click('[data-rails="'+metric+'"]')
@@ -244,6 +258,32 @@ try {
   assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),'1')
   assert.equal(await page.textContent('#spec-matches'),'10')
   assert.equal(await page.inputValue('#spec-search'),'core/array/comparison_spec.rb')
+  const exampleRows = page.locator('#case-rows tr')
+  assert.equal(await exampleRows.count(),0)
+  await page.click('#spec-examples summary')
+  await page.waitForSelector('#case-scroll')
+  assert.equal(await exampleRows.count(),10)
+  await page.selectOption('#case-filter','unmatched')
+  await page.waitForFunction(()=>document.querySelector('#case-status').textContent==='0 of 10 examples')
+  assert.equal(await exampleRows.count(),0)
+  const path = 'language/lambda_spec.rb'
+  await page.fill('#spec-search',path)
+  await page.selectOption('#case-filter','error')
+  const errors = specs.files[path]['blood-ruby'][specs.file_columns.indexOf('error')]
+  await page.waitForFunction(n=>document.querySelector('#case-status').textContent.startsWith(n+' of '),errors)
+  assert.equal(await page.locator('#case-rows td:nth-child(2)[data-verdict=error]').count(),errors)
+  await page.selectOption('#case-filter','matched')
+  await page.waitForFunction(n=>document.querySelectorAll('#case-rows tr').length===n,specs.files[path].shared)
+  const exampleLink = new URL(await page.getAttribute('#spec-link','href'))
+  assert.equal(exampleLink.searchParams.get('examples'),'matched')
+  await page.goto(exampleLink.href)
+  await page.waitForSelector('#case-scroll')
+  assert.equal(await page.inputValue('#case-filter'),'matched')
+  assert.equal(await exampleRows.count(),specs.files[path].shared)
+  await page.setViewportSize({width:320,height:820})
+  assert(await page.locator('#case-scroll').evaluate(e=>e.scrollWidth<=e.clientWidth))
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+  await page.setViewportSize({width:1440,height:820})
   await page.addInitScript(()=>{
     const get = HTMLCanvasElement.prototype.getContext
     HTMLCanvasElement.prototype.getContext = function(kind,...args) {
