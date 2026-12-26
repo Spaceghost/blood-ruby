@@ -39,6 +39,7 @@ priv struct Signal {
     target: u64 = 0
     dest: u64 = NO_SLOT
     line: u64 = 0
+    file: u64 = 0
 }
 
 @derive(Copy)
@@ -79,6 +80,7 @@ priv struct Frame {
 
 priv struct Vm {
     heap: Heap = Heap {}
+    features: Features = Features {}
     regexp_class: u64 = 0
     match_class: u64 = 0
     enum_class: u64 = 0
@@ -158,6 +160,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.binding_class = create_class(mut vm, "Binding", 0, false)
     let script_error = create_class(mut vm, "ScriptError", exc, false)
     let _ = create_class(mut vm, "SyntaxError", script_error, false)
+    let _ = create_class(mut vm, "LoadError", script_error, false)
     vm.classes[9].mixins.push(enumerable)
     vm.classes[10].mixins.push(enumerable)
     vm.classes[11].mixins.push(enumerable)
@@ -170,6 +173,14 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("Regexp::MULTILINE", .Int(4))
     let _ = create_class(mut vm, "ObjectSpace", 0, true)
     vm.io_class = create_class(mut vm, "IO", 0, false)
+    let io = vm.io_class
+    let _ = create_class(mut vm, "File", io, false)
+    let _ = create_class(mut vm, "IOError", std_error, false)
+    let system_error = create_class(mut vm, "SystemCallError", std_error, false)
+    let _ = create_class(mut vm, "Errno", 0, true)
+    let _ = create_class(mut vm, "Errno::ENOENT", system_error, false)
+    let _ = create_class(mut vm, "Errno::EACCES", system_error, false)
+    let _ = create_class(mut vm, "Errno::EISDIR", system_error, false)
     vm.stdout_id = symbol_id(mut vm, "$$stdout")
     vm.stderr_id = symbol_id(mut vm, "$$stderr")
     let stdout = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class }))
@@ -184,6 +195,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("ARGV", vector)
     let engine = string_value(mut vm.heap, "blood-ruby")
     vm.constants.insert("RUBY_ENGINE", engine)
+    let version = string_value(mut vm.heap, "0.1.0")
+    vm.constants.insert("RUBY_ENGINE_VERSION", version)
     let file = string_value(mut vm.heap, vm.code.file.clone())
     let zero = symbol_id(mut vm, "$0")
     vm.globals.insert(zero, file)
@@ -262,7 +275,8 @@ priv fn set_field(mut vm: Vm, obj: Value, key: u64, value: Value) -> Value {
 }
 
 priv fn raise_value(mut vm: Vm, value: Value) -> Value {
-    vm.signal = Signal { kind: .Raise, value, line: vm.line }
+    let file = if vm.frames.is_empty() { 0 } else { vm.code.functions[vm.frames[vm.frames.len()-1].fun].file }
+    vm.signal = Signal { kind: .Raise, value, line: vm.line, file }
     .Nil
 }
 

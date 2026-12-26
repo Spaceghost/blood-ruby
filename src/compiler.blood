@@ -22,6 +22,8 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
         b.parents = outer.parents.clone()
         b.parents.push(outer.locals.clone())
     }
+    let file = prog.file.clone()
+    b.fun.file = intern(mut prog, file)
     b.fun.name = intern(mut prog, n.text)
     if n.k == .For {
         b.locals.push("")

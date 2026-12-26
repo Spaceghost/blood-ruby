@@ -1,0 +1,113 @@
+namespace blood_ruby
+
+// The single-argument forms used by plain Ruby data files. JSON strings
+// and documents are validated and escaped by Blood's standard library.
+priv fn require_json(mut vm: Vm) -> Value {
+    if vm.constants.lookup("JSON::ParserError").is_some() { return .False }
+    let _ = create_class(mut vm, "JSON", 0, true)
+    let .Class(parent) = vm.constants.lookup("StandardError") ?? Value.Class(0) else { return .False }
+    let error = create_class(mut vm, "JSON::JSONError", parent, false)
+    let _ = create_class(mut vm, "JSON::ParserError", error, false)
+    let generator = create_class(mut vm, "JSON::GeneratorError", error, false)
+    let _ = create_class(mut vm, "JSON::NestingError", generator, false)
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let entry = string_value(mut vm.heap, "json.rb")
+        vm.heap.cells[id].items.push(entry)
+    }
+    .True
+}
+
+priv fn json_value(mut vm: Vm, node: std.json.Value, depth: u64) -> Value {
+    if depth > 100 { return problem(mut vm, "JSON::NestingError", "too deeply nested") }
+    match node {
+        .Null => .Nil,
+        .Bool { value } => boolean(value),
+        .Str { value } => string_value(mut vm.heap, value.clone()),
+        .Number { value } => {
+            if node.as_i64() is .Some(n) { return .Int(n) }
+            if !value.text.contains(".") && !value.text.contains("e") && !value.text.contains("E") {
+                return string_integer(mut vm, value.text, 10, true)
+            }
+            if node.as_f64() is .Some(f) { return .Float(f) }
+            problem(mut vm, "JSON::ParserError", "number is out of range")
+        },
+        .List { items } => {
+            let list: Vec<Value> = []
+            for i in 0..items.len() {
+                list.push(json_value(mut vm, items[i], depth+1))
+                if vm.signal.kind != .Normal { return .Nil }
+            }
+            array_value(mut vm.heap, list)
+        },
+        .Object { keys, values } => {
+            let id = alloc(mut vm.heap, Cell {})
+            for i in 0..keys.len() {
+                let key = string_value(mut vm.heap, keys[i].clone())
+                let v = json_value(mut vm, values[i], depth+1)
+                if vm.signal.kind != .Normal { return .Nil }
+                dict_put(mut vm.heap, id, key, v)
+            }
+            .Hash(id)
+        },
+    }
+}
+
+priv fn json_write(mut vm: Vm, v: Value, mut out: str, depth: u64) {
+    if depth > 100 {
+        let _ = problem(mut vm, "JSON::NestingError", "too deeply nested")
+        return
+    }
+    match v {
+        .Nil => out.push("null"),
+        .Float(f) if !f.is_finite() => {
+            let _ = problem(mut vm, "JSON::GeneratorError", "non-finite number")
+        },
+        .True | .False | .Int(_) | .Big(_) | .Float(_) => out.push(show_value(vm, v, false)),
+        .Array(id) => {
+            out.push("[")
+            for i in 0..vm.heap.cells[id].items.len() {
+                if i > 0 { out.push(",") }
+                let x = vm.heap.cells[id].items[i]
+                json_write(mut vm, x, mut out, depth+1)
+                if vm.signal.kind != .Normal { return }
+            }
+            out.push("]")
+        },
+        .Hash(id) => {
+            out.push("{")
+            for i in 0..vm.heap.cells[id].items.len()/2 {
+                if i > 0 { out.push(",") }
+                let key = vm.heap.cells[id].items[2*i]
+                let name = show_value(vm, key, false)
+                out.push(std.json.encode(name))
+                out.push(":")
+                let x = vm.heap.cells[id].items[2*i+1]
+                json_write(mut vm, x, mut out, depth+1)
+                if vm.signal.kind != .Normal { return }
+            }
+            out.push("}")
+        },
+        _ => {
+            let text = show_value(vm, v, false)
+            out.push(std.json.encode(text))
+        },
+    }
+}
+
+priv fn json_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    if name == "parse" {
+        let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a JSON string") }
+        let node = std.json.Value.parse(vm.heap.cells[id].text) catch {
+            std.json.Bad { .. } => { return problem(mut vm, "JSON::ParserError", "invalid JSON") }
+        }
+        return json_value(mut vm, node, 0)
+    }
+    if name == "generate" {
+        let out = ""
+        json_write(mut vm, args[0], mut out, 0)
+        if vm.signal.kind != .Normal { return .Nil }
+        return string_value(mut vm.heap, out)
+    }
+    no_method(mut vm, .Class(k), name)
+}

@@ -67,7 +67,7 @@ priv fn compile_eval(mut program: Program, source: str, outer: Builder) -> u64 f
     result
 }
 
-priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value {
+priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value needs { std.sys.Fs } {
     let .String(text) = source else { return problem(mut vm, "TypeError", "expected Ruby source text") }
     let outer = Builder {}
     let env = vm.heap.cells[id].extra
@@ -105,7 +105,7 @@ priv fn eval_in(mut vm: Vm, id: u64, source: Value) -> Value {
     result
 }
 
-priv fn eval_under(mut vm: Vm, recv: Value, k: u64, source: Value) -> Value {
+priv fn eval_under(mut vm: Vm, recv: Value, k: u64, source: Value) -> Value needs { std.sys.Fs } {
     let env = capture_binding(mut vm)
     let id = cell_id(env)
     vm.heap.cells[id].items[1] = recv

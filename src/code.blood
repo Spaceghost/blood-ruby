@@ -50,6 +50,7 @@ priv struct Keyword {
 }
 
 priv struct Function {
+    file: u64 = 0
     name: u64 = 0
     code: Vec<Instruction> = []
     nlocals: u64 = 0

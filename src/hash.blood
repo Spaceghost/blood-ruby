@@ -1,6 +1,6 @@
 namespace blood_ruby
 
-priv fn hash_read(mut vm: Vm, id: u64, key: Value) -> Value {
+priv fn hash_read(mut vm: Vm, id: u64, key: Value) -> Value needs { std.sys.Fs } {
     let pos = dict_find(vm.heap, id, key)
     if pos != NO_SLOT { return vm.heap.cells[id].items[pos + 1] }
     let default_value = vm.heap.cells[id].extra
@@ -10,7 +10,7 @@ priv fn hash_read(mut vm: Vm, id: u64, key: Value) -> Value {
     default_value
 }
 
-priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value {
+priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     let recv = Value.Hash(id)
     let len = vm.heap.cells[id].items.len()
     let key = arg_at(args, 0)

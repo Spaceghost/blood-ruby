@@ -159,3 +159,29 @@ test "ObjectSpace visits a snapshot even if Ruby code invokes the collector" {
         p [total, ids.sort, live.size]
         """, "[3, [0, 1, 2], 3]\n")?
 }
+test "JSON keeps nested measurement data, large integers and escapes" {
+    check_ruby(r##"
+        p require('json'), require('json')
+        object = JSON.parse('{"a":[1,2.5,true,false,null],"b":10000000000000000000}')
+        puts JSON.generate(object)
+        p JSON.parse(JSON.generate({"s" => "line\n2"}))["s"]
+        begin
+          JSON.parse("oops")
+        rescue JSON::ParserError
+          puts "bad json"
+        end
+    "##, "true\nfalse\n{\"a\":[1,2.5,true,false,null],\"b\":10000000000000000000}\n\"line\\n2\"\nbad json\n")?
+}
+test "File uses the caller's filesystem and reports missing inputs" {
+    check_ruby(r##"
+        name = File.join("measure", "data.json")
+        p File.basename(name), File.dirname(name), File.exist?(name)
+        p File.write("a.txt", "café")
+        puts File.read("a.txt")
+        begin
+          File.read("unknown")
+        rescue Errno::ENOENT
+          puts "missing"
+        end
+    "##, "\"data.json\"\n\"measure\"\nfalse\n5\ncafé\nmissing\n")?
+}

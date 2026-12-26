@@ -2,7 +2,7 @@ namespace blood_ruby
 
 priv fn arg_at(args: [Value], i: u64) -> Value { if i < args.len() { args[i] } else { .Nil } }
 
-priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
+priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { std.sys.Fs } {
     let stream = if class_of(vm, recv) == vm.io_class { recv }
                  else { vm.globals.lookup(if name == "warn" { vm.stderr_id } else { vm.stdout_id }) ?? Value.Nil }
     let err = if stream is .Object(i) && vm.heap.cells[i].klass == vm.io_class { vm.heap.cells[i].flag } else { name == "warn" }
@@ -26,8 +26,18 @@ priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
     array_value(mut vm.heap, args.to_vec())
 }
 
-priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value {
+priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     let first = arg_at(args, 0)
+    if name == "require" || name == "require_relative" || name == "load" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let .String(i) = first else { return problem(mut vm, "TypeError", "expected a file name") }
+        let feature = vm.heap.cells[i].text.clone()
+        return load_feature(mut vm, feature, name == "require_relative", name == "load")
+    }
+    if name == "__dir__" {
+        let path = source_directory(vm)
+        return string_value(mut vm.heap, path)
+    }
     if (name == "match" || name == "match?") && (is_regexp(vm, recv) || recv is .String(_)) {
         let pattern = if is_regexp(vm, recv) { recv } else if first is .String(_) { regexp_new(mut vm, [first]) } else { first }
         let string = if is_regexp(vm, recv) { first } else { recv }

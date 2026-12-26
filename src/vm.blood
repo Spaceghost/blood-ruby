@@ -1,6 +1,6 @@
 namespace blood_ruby
 
-priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value {
+priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs { std.sys.Fs } {
     let owner = vm.frames[vm.frames.len()-1].owner
     if ins.z == 2 {
         let cls = singleton_owner(mut vm, parent)
@@ -33,7 +33,7 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value {
     call_frame(mut vm, frame, none)
 }
 
-priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) -> Value {
+priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) -> Value needs { std.sys.Fs } {
     let name = vm.code.names[ins.y]
     if ins.z != 0 && !(recv is .Class(_)) { return problem(mut vm, "TypeError", "expected a class or module") }
     let owner = if ins.z != 0 && recv is .Class(k) { k } else { frame.owner }
@@ -60,7 +60,7 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
     problem(mut vm, "NameError", "uninitialized constant $name")
 }
 
-priv fn dispatch(mut vm: Vm, fi: u64) -> Step {
+priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { std.sys.Fs } {
     let f = vm.frames[fi]
     let base = f.base
     let pc = f.pc
@@ -371,10 +371,21 @@ pub struct Output {
 }
 
 pub fn execute(move prog: Program, args: Vec<str>) -> Output {
+    provide { std.sys.MemFs } {
+        run_program(prog, args, SearchPaths {})
+    }
+}
+
+priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> Output needs { std.sys.Fs } {
     let vm = new_vm(prog, args)
+    install_paths(mut vm, paths)
     let main_obj = Value.Object(alloc(mut vm.heap, Cell { flag: true }))
     let start = Frame { fun: vm.code.entry, receiver: main_obj }
     if push_frame(mut vm, start, 0, 0) {
+        for feature in paths.preload {
+            let _ = load_feature(mut vm, feature, false, false)
+            if vm.signal.kind != .Normal { break }
+        }
         let _ = run_frames(mut vm, 0)
     }
     while !vm.at_exit.is_empty() {
@@ -396,7 +407,8 @@ pub fn execute(move prog: Program, args: Vec<str>) -> Output {
     } else if sig.kind != .Normal {
         let kind_name = if sig.kind == .Raise { class_name(vm, sig.value) } else { "LocalJumpError" }
         let message = if sig.kind == .Raise { show_value(vm, sig.value, false) } else { "unexpected control transfer" }
-        vm.errors.push("${vm.code.file}:${sig.line}: $message ($kind_name)\n")
+        let file = if sig.file == 0 { vm.code.file.clone() } else { vm.code.names[sig.file].clone() }
+        vm.errors.push("$file:${sig.line}: $message ($kind_name)\n")
         status = 1
     }
     Output { out: vm.output, err: vm.errors, status }

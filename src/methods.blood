@@ -106,7 +106,7 @@ priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value
     .Symbol(called)
 }
 
-priv fn eval_block(mut vm: Vm, obj: Value, owner: u64, block: Value, args: [Value]) -> Value {
+priv fn eval_block(mut vm: Vm, obj: Value, owner: u64, block: Value, args: [Value]) -> Value needs { std.sys.Fs } {
     let .Proc(id) = block else { return problem(mut vm, "ArgumentError", "expected a block") }
     if vm.heap.cells[id].callback != .Ruby { return call_block(mut vm, block, args) }
     let f = Frame {

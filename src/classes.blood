@@ -26,7 +26,7 @@ priv fn define_attributes(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value
     array_value(mut vm.heap, names)
 }
 
-priv fn array_new(mut vm: Vm, args: [Value], block: Value) -> Value {
+priv fn array_new(mut vm: Vm, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     if args.len() == 0 { return array_value(mut vm.heap, []) }
     if args[0] is .Array(id) && args.len() == 1 {
         let items = vm.heap.cells[id].items.clone()
@@ -46,7 +46,7 @@ priv fn array_new(mut vm: Vm, args: [Value], block: Value) -> Value {
     array
 }
 
-priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value {
+priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     if k == vm.struct_class { return new_struct(mut vm, args, block) }
     if vm.classes[k].parent == vm.struct_class { return struct_instance(mut vm, k, args) }
     let name = vm.classes[k].name.clone()
@@ -115,7 +115,7 @@ priv fn math_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
     .Float(result)
 }
 
-priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value {
+priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     if vm.classes[k].parent == vm.struct_class {
         if name == "[]" { return struct_instance(mut vm, k, args) }
         if name == "members" { return struct_method(mut vm, .Class(k), k, name, args, block) }
@@ -152,6 +152,8 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         }
         return .Class(k)
     }
+    if vm.classes[k].name == "File" { return file_method(mut vm, k, name, args) }
+    if vm.classes[k].name == "JSON" { return json_method(mut vm, k, name, args) }
     if vm.classes[k].name == "Math" { return math_call(mut vm, k, name, args) }
     if vm.classes[k].name == "ObjectSpace" && name == "each_object" {
         let filter = if args.is_empty() { Value.Class(0) } else { args[0] }

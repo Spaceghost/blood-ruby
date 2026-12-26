@@ -144,7 +144,7 @@ priv fn changed_text(mut vm: Vm, id: u64, name: str, move value: str) -> Value {
     string_value(mut vm.heap, value)
 }
 
-priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value {
+priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     let recv = Value.String(id)
     let first = arg_at(args, 0)
     if is_regexp(vm, first) && (name == "split" || name == "scan" || name == "sub" || name == "sub!" ||

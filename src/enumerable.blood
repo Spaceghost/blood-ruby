@@ -77,7 +77,7 @@ priv fn enumerable_name(name: str) -> bool {
     }
 }
 
-priv fn reduce_pair(mut vm: Vm, sym: u64, a: Value, b: Value) -> Value {
+priv fn reduce_pair(mut vm: Vm, sym: u64, a: Value, b: Value) -> Value needs { std.sys.Fs } {
     let name = vm.code.names[sym].clone()
     let n = Node { k: .Binary, line: vm.line }
     let op = binary_op(name, n) catch {
@@ -101,7 +101,7 @@ priv fn sorted(mut vm: Vm, items: Vec<Value>, keys: Vec<Value>) -> Value {
     array_value(mut vm.heap, out)
 }
 
-priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value {
+priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     let .Some(it) = iteration(vm, recv, name, args) else { return no_method(mut vm, recv, name) }
     if it.step == 0 { return problem(mut vm, "ArgumentError", "step can't be 0") }
     let first = arg_at(args, 0)

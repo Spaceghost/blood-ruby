@@ -4,6 +4,8 @@ priv const VERSION: str = "blood-ruby 0.1.0 (Blood Ruby interpreter)"
 priv const USAGE: str = """
     Usage: blood-ruby [options] [file.rb | -] [arguments]
       -e CODE       evaluate Ruby code (repeatable)
+      -I DIR        prepend DIR to the library search path
+      -r LIBRARY    require a library before running the program
       -c            check syntax without running
       --dump        disassemble the Ruby bytecode
       -v, --version print version
@@ -30,7 +32,7 @@ priv fn disassemble(p: Program) -> str {
     s
 }
 
-priv fn run_source(source: str, file: str, args: Vec<str>, check: bool, dump: bool) -> Output {
+priv fn run_source(source: str, file: str, args: Vec<str>, check: bool, dump: bool, paths: SearchPaths) -> Output needs { std.sys.Fs } {
     let prog = compile(source, file) catch {
         Syntax { line, col, msg } => {
             return Output { out: "", err: "$file:$line:$col: $msg (SyntaxError)\n", status: 1 }
@@ -38,14 +40,16 @@ priv fn run_source(source: str, file: str, args: Vec<str>, check: bool, dump: bo
     }
     if check { return Output { out: "Syntax OK\n", err: "", status: 0 } }
     if dump { return Output { out: disassemble(prog), err: "", status: 0 } }
-    execute(prog, args)
+    if std.os.target() is .Wasm { return execute(prog, args) }
+    run_program(prog, args, paths)
 }
 
 priv fn cli_error(msg: str) -> Output {
     Output { out: "", err: "blood-ruby: $msg\n", status: 1 }
 }
 
-priv fn drive(args: Vec<str>) -> Output needs { std.sys.Stdio, std.sys.Fs } {
+priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.Stdio, std.sys.Fs } {
+    let paths = SearchPaths {}
     let source = ""
     let file = "-"
     let inline_code = false
@@ -59,6 +63,17 @@ priv fn drive(args: Vec<str>) -> Output needs { std.sys.Stdio, std.sys.Fs } {
         if arg == "-h" || arg == "--help" { return Output { out: "$USAGE\n", err: "", status: 0 } }
         if arg == "-c" { check = true }
         else if arg == "--dump" { dump = true }
+        else if arg.starts_with("-I") || arg.starts_with("-r") {
+            let option = arg[..2].clone()
+            let value = arg[2..].clone()
+            if value.is_empty() {
+                i += 1
+                if i == args.len() { return cli_error("missing argument after $option") }
+                value = args[i].clone()
+            }
+            if option == "-I" { append_paths(mut paths.dirs, value) }
+            else { paths.preload.push(value) }
+        }
         else if arg.starts_with("-e") {
             inline_code = true
             file = "-e"
@@ -93,14 +108,16 @@ priv fn drive(args: Vec<str>) -> Output needs { std.sys.Stdio, std.sys.Fs } {
         }
     }
     let argv = args.slice(i, args.len())
-    run_source(source, file, argv, check, dump)
+    for dir in defaults.dirs { paths.dirs.push(dir.clone()) }
+    paths.gems = defaults.gems.clone()
+    run_source(source, file, argv, check, dump, paths)
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.os.target() is .Wasm {
         return playground()
     } else {
-        let result = drive(std.os.args())
+        let result = drive(std.os.args(), environment_paths())
         return write_result(result)
     }
 }
@@ -117,8 +134,10 @@ priv fn playground() -> u8 needs { std.sys.Stdio } {
     let marker = "#!blood-ruby --dump\n"
     let dump = source.starts_with(marker)
     let code = if dump { source[marker.len()..].clone() } else { source }
-    let result = run_source(code, "(playground)", args, false, dump)
-    write_result(result)
+    provide { std.sys.MemFs } {
+        let result = run_source(code, "(playground)", args, false, dump, SearchPaths {})
+        write_result(result)
+    }
 }
 
 priv fn write_result(result: Output) -> u8 needs { std.sys.Stdio } {
@@ -133,11 +152,11 @@ priv fn write_result(result: Output) -> u8 needs { std.sys.Stdio } {
 
 test "CLI handles repeated eval, ARGV and syntax-only mode" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
-        let run = drive(["-e", "x = 2", "-e", "puts x, ARGV[0]", "--", "hi"])
+        let run = drive(["-e", "x = 2", "-e", "puts x, ARGV[0]", "--", "hi"], SearchPaths {})
         assert run.err == ""
         assert run.out == "2\nhi\n"
-        assert drive(["-c", "-e", "exit 3"]).status == 0
-        assert drive(["-e", "exit 3"]).status == 3
-        assert drive(["-e", "puts ("]).err.contains("SyntaxError")
+        assert drive(["-c", "-e", "exit 3"], SearchPaths {}).status == 0
+        assert drive(["-e", "exit 3"], SearchPaths {}).status == 3
+        assert drive(["-e", "puts ("], SearchPaths {}).err.contains("SyntaxError")
     }
 }

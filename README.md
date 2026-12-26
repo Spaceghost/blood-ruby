@@ -26,6 +26,23 @@ source on stdin. The browser runs it in a disposable Web Worker with a
 three-second timeout. The only host calls are read, write and exit.
 The Linux preview binary targets x86-64-v3 with glibc 2.34 or newer.
 
+## Libraries
+
+```sh
+bin/blood-ruby -I lib -r json -e 'p JSON.parse(File.read("results/single.json"))["runs"]'
+```
+
+The native CLI searches directories from `-I` and `RUBYLIB`. Use
+`require_relative` for a sibling file, `require` to load a feature once
+and `load` to run a file again. Set `GEM_HOME` or `GEM_PATH` to search
+installed pure Ruby gems whose names match their entry files, using the
+usual `gems/NAME-VERSION/lib` layout. This simple loader skips gemspecs
+and dependency resolution.
+
+`File.read` and `File.write` operate on UTF-8 text. `require "json"` provides
+single-argument `JSON.parse` and `JSON.generate` backed by Blood's JSON
+library. The browser uses a fresh in-memory filesystem on every run.
+
 ## Inside the VM
 
 The lexer and recursive-descent parser produce an indexed syntax tree.

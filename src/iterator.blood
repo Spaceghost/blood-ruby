@@ -9,7 +9,7 @@ priv fn enumerator(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
 
 // Drive the original method only when the enumerator is consumed. An each
 // forwarding its block directly must preserve the number of yielded values.
-priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value {
+priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     let id = cell_id(recv)
     if vm.heap.cells[id].klass == vm.enum_class {
         let sym = vm.heap.cells[id].meta
@@ -24,7 +24,7 @@ priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Val
     send(mut vm, recv, key, args, block)
 }
 
-priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value {
+priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     if name == "each" {
         if block == .Nil { return recv }
         return each_source(mut vm, recv, args, block)
@@ -52,7 +52,7 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     enumerate(mut vm, out, name, args, block)
 }
 
-priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value {
+priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value needs { std.sys.Fs } {
     let target = vm.heap.cells[id].extra
     let mode = vm.heap.cells[id].callback
     if mode == .Bound {

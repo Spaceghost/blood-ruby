@@ -200,7 +200,7 @@ priv fn expand_replacement(mut out: str, replacement: str, text: str, groups: re
 
 // Track the consumed prefix separately from the search position. After a
 // zero-width match, advance by one scalar without dropping it from the result.
-priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value {
+priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { std.sys.Fs } {
     let text = vm.heap.cells[id].text.clone()
     let pattern = cell_id(args[0])
     let split = name == "split"
