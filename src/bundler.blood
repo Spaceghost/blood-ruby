@@ -1,0 +1,222 @@
+namespace blood_ruby
+
+// Loading the API or setting up the installed catalog never runs a Gemfile.
+// Bundler.require is an explicit opt-in to running trusted project code.
+priv fn require_bundler(mut vm: Vm) -> Value needs { RubyRuntime } {
+    let _ = require_gem_api(mut vm)
+    if vm.signal.kind != .Normal { return .Nil }
+    require_embedded(mut vm, "bundler.rb", r##"
+module Bundler
+  class BundlerError < StandardError; end
+  class GemRequireError < BundlerError; end
+  class GemfileError < BundlerError; end
+  class RubyVersionMismatch < BundlerError; end
+
+  # An installed, locked dependency. The Gemfile provides the entry points
+  # and groups, the VM's lockfile catalog selects the installed version.
+  class Dependency
+    attr_reader :name, :groups, :autorequire, :requirement
+
+    def initialize(name, rules, groups, options)
+      @name = name
+      @rules = rules
+      @groups = groups
+      @requirement = Gem::Requirement.new(*rules)
+      if options.key?(:require)
+        entry = options[:require]
+        @autorequire = entry ? Array(entry) : []
+      end
+    end
+
+    def activate
+      Kernel.gem(@name, *@rules)
+    end
+
+    def load_entries
+      features = @autorequire || [@name]
+      features.each do |entry|
+        file = entry == true ? @name : entry
+        begin
+          Kernel.require(file)
+        rescue LoadError => error
+          # A missing import inside the gem must surface even when the
+          # gem has no conventional top-level entry point.
+          raise GemRequireError, "Cannot load #{@name}: #{error.message}" if @autorequire || error.path != file
+          alternate = file.tr("-", "/")
+          if alternate != file
+            begin
+              Kernel.require(alternate)
+            rescue LoadError => nested
+              raise GemRequireError, "Cannot load #{@name}: #{nested.message}" if nested.path != alternate
+            end
+          end
+        rescue StandardError => error
+          raise GemRequireError, "Cannot load #{@name}: #{error.message}"
+        end
+      end
+    end
+  end
+
+  class Manifest
+    attr_reader :dependencies
+
+    def initialize(file)
+      @dependencies = []
+      @files = []
+      @groups = []
+      @enabled = true
+      eval_gemfile(file)
+    end
+
+    def eval_gemfile(file)
+      base = @files.empty? ? Dir.pwd : File.dirname(@files.last)
+      path = File.expand_path(file, base)
+      raise GemfileError, "recursive eval_gemfile: #{path}" if @files.include?(path)
+      @files << path
+      begin
+        instance_eval(File.read(path), path, 1)
+      ensure
+        @files.pop
+      end
+    end
+
+    def source(url)
+      yield if block_given?
+    end
+
+    def ruby(*versions)
+      requirement = Gem::Requirement.new(*versions)
+      unless requirement.satisfied_by?(Gem.ruby_version)
+        raise RubyVersionMismatch, "Ruby #{Gem.ruby_version} does not satisfy #{requirement}"
+      end
+    end
+
+    def group(*names, **options)
+      check_options(options, [:optional])
+      return if options[:optional] && (names.map(&:to_s) & ENV["BUNDLE_WITH"].to_s.split(/[ :]+/)).empty?
+      previous = @groups
+      @groups = @groups + names
+      begin
+        yield
+      ensure
+        @groups = previous
+      end
+    end
+
+    def install_if(*checks)
+      previous = @enabled
+      @enabled = previous && checks.all? { |check| check.respond_to?(:call) ? check.call : check }
+      begin
+        yield
+      ensure
+        @enabled = previous
+      end
+    end
+
+    def platforms(*names)
+      install_if(matches_platform?(names)) { yield }
+    end
+    alias platform platforms
+
+    def gem(name, *rules, **options)
+      return unless @enabled
+      check_options(options, [:platform, :platforms, :group, :groups, :require, :source, :install_if])
+      if options.key?(:install_if)
+        condition = options[:install_if]
+        return unless condition.respond_to?(:call) ? condition.call : condition
+      end
+      return unless matches_platform?(Array(options[:platforms] || options[:platform]))
+      groups = @groups + Array(options[:group] || options[:groups])
+      groups = [:default] if groups.empty?
+      @dependencies << Dependency.new(name, rules.flatten, groups.map(&:to_sym).uniq, options)
+    end
+
+    private
+
+    def check_options(options, supported)
+      unsupported = options.keys - supported
+      raise GemfileError, "unsupported Gemfile options: #{unsupported.join(", ")}" unless unsupported.empty?
+    end
+
+    def matches_platform?(names)
+      names.empty? || names.any? { |n| n.to_s == "ruby" || n.to_s == RUBY_ENGINE }
+    end
+  end
+
+  def self.setup(*groups)
+    Kernel.require("bundler/setup")
+    self
+  end
+
+  def self.require(*groups)
+    setup
+    @manifest ||= Manifest.new(@gemfile)
+    requested = groups.empty? ? [:default] : groups.map(&:to_sym)
+    requested -= ENV["BUNDLE_WITHOUT"].to_s.split(/[ :]+/).map(&:to_sym)
+    selected = @manifest.dependencies.select { |dep| !(dep.groups & requested).empty? }
+    selected.each { |dep| dep.activate }
+    selected.each { |dep| dep.load_entries }
+    selected
+  end
+end
+
+"##)
+}
+
+test "Bundler.require activates locked groups and imports from a trusted Gemfile once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/app/conf")?
+        std.sys.Fs.make_dir_all("home/gems/day-time-1.1/lib/day")?
+        std.sys.Fs.make_dir_all("home/gems/local-2.0/lib")?
+        std.sys.Fs.make_dir_all("home/gems/defer-1.0/lib")?
+        std.sys.write_text("home/gems/day-time-1.1/lib/day/time.rb", "puts 'noon'")?
+        std.sys.write_text("home/gems/local-2.0/lib/clock.rb", "puts 'clock'")?
+        std.sys.write_text("home/gems/local-2.0/lib/tick.rb", "puts 'tick'")?
+        std.sys.write_text("home/gems/defer-1.0/lib/defer.rb", "raise 'must not require'")?
+        std.sys.write_text("/app/deps.lock", "GEM\n  specs:\n    day-time (1.1)\n    local (2.0)\n    defer (1.0)\n")?
+        std.sys.write_text("/app/deps", r##"
+          puts 'manifest'
+          source "https://example.invalid"
+          ruby ">= 3.4", "< 4"
+          gem "day-time", "~> 1.0"
+          gem "defer", require: false
+          gem "nope", platforms: [:jruby]
+          gem "excluded", group: :development
+          install_if(-> { false }) { gem "ignored" }
+          gem "skipped", install_if: false
+          group :test do
+            eval_gemfile "conf/test.rb"
+          end
+        "##)?
+        std.sys.write_text("/app/conf/test.rb", "gem 'local', '2.0', require: ['clock', 'tick']")?
+        let paths = SearchPaths { gems: ["home"], env: [("BUNDLE_GEMFILE", "/app/deps"), ("BUNDLE_WITHOUT", "development:other")] }
+        let run = drive(["-rbundler/setup", "-e", r##"
+          p require('bundler')
+          p Gem.loaded_specs.keys
+          ENV['BUNDLE_GEMFILE'] = 'unrelated'
+          p Bundler.require.map(&:name)
+          p Gem.loaded_specs.keys.sort
+          p Bundler.require(:test, :development).map(&:name)
+          p Bundler.require(:default).size
+        "##], paths)
+        assert run.err == ""
+        assert run.out == "false\n[]\nmanifest\nnoon\n[\"day-time\", \"defer\"]\n[\"day-time\", \"defer\"]\nclock\ntick\n[\"local\"]\n2\n"
+    }
+}
+
+test "Bundler reports recursive manifests, unsupported sources and exceptions inside gems" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.make_dir_all("home/gems/local-2.0/lib")?
+        std.sys.write_text("home/gems/local-2.0/lib/local.rb", "require 'missing-internal'")?
+        std.sys.write_text("/app/gems.locked", "GEM\n  specs:\n    local (2.0)\n")?
+        let paths = SearchPaths { gems: ["home"], env: [("BUNDLE_GEMFILE", "/app/gems.rb")] }
+        for (code, reason) in [("eval_gemfile './gems.rb'", "recursive eval_gemfile"), ("gem 'local'", "missing-internal"),
+                              ("gem 'local', path: '.'", "unsupported Gemfile options"), ("ruby '>= 5'", "RubyVersionMismatch"),
+                              ("gem 'local', require: 'no-such-entry'", "no-such-entry"), ("gem 'local', '3.0'", "LoadError")] {
+            std.sys.write_text("/app/gems.rb", code)?
+            let run = drive(["-rbundler", "-e", "Bundler.require"], paths)
+            assert run.err.contains(reason)
+        }
+    }
+}

@@ -72,9 +72,10 @@ priv fn gem_cli(args: Vec<str>, paths: SearchPaths) -> Output needs { RubyRuntim
         for root in paths.gems {
             let dirs = gem_directories(root)
             for dir in dirs {
-                let (name, v) = split_gem_dir(dir)
-                if v.is_empty() || (!arg.is_empty() && !name.contains(arg)) { continue }
-                text.push("$name ($v)\n")
+                let .Some(spec) = installed_root(root, dir, 0) else { continue }
+                if !arg.is_empty() && !spec.name.contains(arg) { continue }
+                let platform = if spec.platform == "ruby" { "" } else { " ${spec.platform}" }
+                text.push("${spec.name} (${spec.version}$platform)\n")
             }
         }
         return gem_output(text)

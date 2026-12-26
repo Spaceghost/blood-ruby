@@ -3,6 +3,8 @@ namespace blood_ruby
 priv struct GemRoot {
     name: str
     version: str
+    platform: str
+    variant: str
     home: u64
     paths: Vec<str>
 }
@@ -15,27 +17,54 @@ priv struct GemCatalog {
     bundled: bool = false
 }
 
-// RubyGems has a machine-readable stub header on line two, including
-// NUL-separated require_paths. Read only literal paths. Never eval a gemspec.
-priv fn stub_paths(home: str, dir: str) -> Vec<str> needs { std.sys.Fs } {
+// RubyGems stores the package identity on the second line of its stub.
+// Cross-check it against the directory, including the platform suffix.
+// This avoids treating a platform as prerelease text or splitting a valid
+// gem name at a hyphen followed by a digit. Never execute a gemspec.
+priv fn installed_root(home: str, dir: str, index: u64) -> Option<GemRoot> needs { std.sys.Fs } {
+    let base = std.path.join(std.path.join(home, "gems"), dir)
+    let (name, version) = split_gem_dir(dir)
+    let platform = "ruby"
+    let paths: Vec<str> = ["lib"]
+    if installed_gem(base) is .Some(info) {
+        if dir != "${info.name}-${info.version}" { return .None }
+        name = info.name.clone()
+        version = info.version.clone()
+        paths = info.paths.clone()
+    } else if stub_header(home, dir) is .Some(parts) {
+        if !gem_token(parts[2]) || !gem_token(parts[3]) || !gem_token(parts[4]) { return .None }
+        name = parts[2].clone()
+        version = parts[3].clone()
+        platform = parts[4].clone()
+        let tag = if platform == "ruby" { "" } else { "-$platform" }
+        if dir != "$name-$version$tag" { return .None }
+        let target = platform_name()
+        if platform != "ruby" && platform != target &&
+           !(std.os.target() is .Linux && platform == "$target-gnu") { return .None }
+        paths = parts[5].trim().clone().split("\0")
+        for path in paths { if !metadata_path(path) { return .None } }
+    }
+    if version.is_empty() { return .None }
+    let full: Vec<str> = []
+    for path in paths { full.push(std.path.join(base, path)) }
+    let variant = if platform == "ruby" { version.clone() } else { "$version-$platform" }
+    .Some(GemRoot { name, version, variant, platform, home: index, paths: full })
+}
+
+priv fn stub_header(home: str, dir: str) -> Option<Vec<str>> needs { std.sys.Fs } {
     let spec = std.path.join(std.path.join(home, "specifications"), "$dir.gemspec")
     let data = std.sys.Fs.read_regular_bounded_nofollow(spec, 8388608) catch {
-        std.sys.IoError { .. } => { return ["lib"] }
+        std.sys.IoError { .. } => { return .None }
     }
-    let text = data.into_str() catch { std.Malformed { .. } => { return ["lib"] } }
-    let first = text.find("\n") ?? text.len()
-    if first == text.len() { return ["lib"] }
+    let text = data.into_str() catch { std.Malformed { .. } => { return .None } }
+    let .Ok(first) = try text.find("\n") else { return .None }
     let rest = text[first+1..]
     let eol = rest.find("\n") ?? rest.len()
     let header = rest[..eol].clone()
-    if !header.starts_with("# stub: ") { return ["lib"] }
+    if !header.starts_with("# stub: ") { return .None }
     let parts = header.split(" ")
-    if parts.len() != 6 { return ["lib"] }
-    let paths = parts[5].trim().clone().split("\0")
-    for path in paths {
-        if !metadata_path(path) { return ["lib"] }
-    }
-    paths
+    if parts.len() != 6 { return .None }
+    .Some(parts)
 }
 
 priv fn gem_catalog(homes: Vec<str>) -> GemCatalog needs { std.sys.Fs } {
@@ -43,21 +72,15 @@ priv fn gem_catalog(homes: Vec<str>) -> GemCatalog needs { std.sys.Fs } {
     for i in 0..homes.len() {
         let dirs = gem_directories(homes[i])
         for dir in dirs {
-            let (name, v) = split_gem_dir(dir)
-            if v.is_empty() { continue }
-            let base = std.path.join(std.path.join(homes[i], "gems"), dir)
-            let paths = if installed_gem(base) is .Some(info) { info.paths.clone() } else { stub_paths(homes[i], dir) }
-            let full: Vec<str> = []
-            for path in paths { full.push(std.path.join(base, path)) }
-            catalog.roots.push(GemRoot { name, version: v, home: i, paths: full })
+            if installed_root(homes[i], dir, i) is .Some(root) { catalog.roots.push(root) }
         }
     }
     catalog
 }
 
 priv fn allowed_gem(catalog: GemCatalog, root: GemRoot) -> bool {
-    if catalog.bundled && !catalog.locked.contains("${root.name} (${root.version})") { return false }
-    if catalog.active.lookup(root.name) is .Some(version) { return version == root.version }
+    if catalog.bundled && !catalog.locked.contains("${root.name} (${root.variant})") { return false }
+    if catalog.active.lookup(root.name) is .Some(version) { return version == root.variant }
     true
 }
 
@@ -108,7 +131,7 @@ priv fn prepare_catalog(mut vm: Vm) needs { std.sys.Fs } {
 priv fn use_gem(mut vm: Vm, index: u64) -> Value {
     let root = vm.features.catalog.roots[index]
     if vm.features.catalog.active.lookup(root.name).is_some() { return .False }
-    vm.features.catalog.active.insert(root.name.clone(), root.version.clone())
+    vm.features.catalog.active.insert(root.name.clone(), root.variant.clone())
     if vm.globals.lookup(vm.features.load_path) is .Some(.Array(id)) {
         for dir in root.paths {
             let path = string_value(mut vm.heap, dir.clone())
@@ -204,6 +227,11 @@ priv fn bundle_setup(mut vm: Vm) -> Value needs { std.sys.Fs } {
             return problem(mut vm, "LoadError", "already activated ${root.name} $active conflicts with $lock")
         }
     }
+    if vm.constants.lookup("Bundler") is .Some(bundler) {
+        let key = symbol_id(mut vm, "@gemfile")
+        let file = string_value(mut vm.heap, expanded_feature(manifest))
+        let _ = set_field(mut vm, bundler, key, file)
+    }
     vm.features.catalog.locked = entries
     vm.features.catalog.bundled = true
     if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
@@ -240,5 +268,35 @@ test "Gemfile.lock filters versions, spec stubs expose alternate paths and gem p
         assert drive(["-rorbit", "-e", ""], paths).out == "1.10.0\n"
         assert drive(["-rbundler/setup", "-e", "gem 'planet', '1.10'"], paths).err.contains("LoadError")
         assert (try lockfile_entries("PATH\n  remote: ../lib")).is_err()
+    }
+}
+
+test "activate the Ruby layer of matching platform gems from installed stubs" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("home/specifications")?
+        let target = platform_name()
+        for platform in [target.clone(), "other-os"] {
+            let dir = "marker-2d-1.4.0-$platform"
+            std.sys.Fs.make_dir_all("home/gems/$dir/lib")?
+            std.sys.write_text("home/gems/$dir/lib/marker.rb", "puts '$platform'")?
+            std.sys.write_text("home/specifications/$dir.gemspec",
+                "# encoding: UTF-8\n# stub: marker-2d 1.4.0 $platform lib\nraise 'must not run'\n")?
+        }
+        std.sys.write_text("Gemfile.lock", "GEM\n  specs:\n    marker-2d (1.4.0-$target)\n")?
+        let paths = SearchPaths { gems: ["home"] }
+        let run = drive(["-rbundler/setup", "-e", r##"
+          p gem('marker-2d', '~> 1.4')
+          require 'marker'
+          spec = Gem.loaded_specs['marker-2d']
+          puts spec.version, spec.platform, spec.full_name, spec.gem_dir
+        "##], paths)
+        assert run.err == ""
+        assert run.out == "true\n$target\n1.4.0\n$target\nmarker-2d-1.4.0-$target\nhome/gems/marker-2d-1.4.0-$target\n"
+        assert installed_root("home", "marker-2d-1.4.0-other-os", 0) is .None
+        std.sys.write_text("Gemfile.lock", "GEM\n  specs:\n    marker-2d (1.4.0)\n")?
+        assert drive(["-rbundler/setup", "-rmarker", "-e", ""], paths).err.contains("LoadError")
+        std.sys.write_text("home/specifications/marker-2d-1.4.0-$target.gemspec",
+            "# encoding: UTF-8\n# stub: other 1.4.0 $target lib\n")?
+        assert installed_root("home", "marker-2d-1.4.0-$target", 0) is .None
     }
 }

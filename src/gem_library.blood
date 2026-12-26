@@ -51,8 +51,9 @@ priv fn gem_command_in(home: str, executable: str) -> Option<str> needs { std.sy
     let best = ""
     for dir in dirs {
         let root = std.path.join(std.path.join(home, "gems"), dir)
-        let (_, v) = split_gem_dir(dir)
-        if v.is_empty() || (!found.is_empty() && !newer_version(v, best)) { continue }
+        let .Some(spec) = installed_root(home, dir, 0) else { continue }
+        let v = spec.version
+        if !found.is_empty() && !newer_version(v, best) { continue }
         // Also support the two usual layouts in homes installed by CRuby.
         let bindirs: Vec<str> = if installed_gem(root) is .Some(info) {
             if !info.commands.contains(executable) { continue }

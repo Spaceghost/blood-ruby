@@ -218,13 +218,11 @@ priv fn load_feature(mut vm: Vm, feature: str, options: LoadOptions) -> Value ne
     if !reload && !relative && (feature == "json" || feature == "json.rb") {
         return require_json(mut vm)
     }
-    if !reload && !relative && (feature == "bundler/setup" || feature == "bundler/setup.rb") {
-        let active = bundle_setup(mut vm)
-        if active == .True {
-            let _ = require_gem_api(mut vm)
-            if vm.signal.kind != .Normal { return .Nil }
-        }
-        return active
+    if !reload && !relative && (feature is "bundler" | "bundler.rb") { return require_bundler(mut vm) }
+    if !reload && !relative && (feature is "bundler/setup" | "bundler/setup.rb") {
+        let _ = require_bundler(mut vm)
+        if vm.signal.kind != .Normal { return .Nil }
+        return bundle_setup(mut vm)
     }
     if !reload && !relative && (feature is "rubygems" | "rubygems.rb" | "rubygems/version" | "rubygems/version.rb" |
         "rubygems/requirement" | "rubygems/requirement.rb") {

@@ -7,15 +7,16 @@ priv fn gem_runtime(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyR
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         let rows: Vec<Value> = []
         for root in vm.features.catalog.roots {
-            if vm.features.catalog.active.lookup(root.name) != .Some(root.version.clone()) { continue }
-            let dir = std.path.join(vm.features.gems[root.home], "gems/${root.name}-${root.version}")
+            if vm.features.catalog.active.lookup(root.name) != .Some(root.variant.clone()) { continue }
+            let dir = std.path.join(vm.features.gems[root.home], "gems/${root.name}-${root.variant}")
             let gem = string_value(mut vm.heap, root.name.clone())
             let version = string_value(mut vm.heap, root.version.clone())
             let base = string_value(mut vm.heap, dir)
             let paths: Vec<Value> = []
             for path in root.paths { paths.push(string_value(mut vm.heap, path.clone())) }
             let all = array_value(mut vm.heap, paths)
-            rows.push(array_value(mut vm.heap, [gem, version, base, all]))
+            let platform = string_value(mut vm.heap, root.platform.clone())
+            rows.push(array_value(mut vm.heap, [gem, version, base, all, platform]))
         }
         return array_value(mut vm.heap, rows)
     }
@@ -101,12 +102,16 @@ module Gem
   end
 
   class Specification
-    attr_reader :name, :version, :full_gem_path, :full_require_paths
+    attr_reader :name, :version, :full_gem_path, :full_require_paths, :platform
     alias gem_dir full_gem_path
-    def initialize(name, version, path, paths)
+    def initialize(name, version, path, paths, platform = "ruby")
+      @platform = platform
       @name, @version, @full_gem_path, @full_require_paths = name, Version.new(version), path, paths
     end
-    def full_name; "#{@name}-#{@version}"; end
+    def full_name
+      suffix = @platform == "ruby" ? "" : "-#{@platform}"
+      "#{@name}-#{@version}#{suffix}"
+    end
     def activated?; true; end
   end
 
