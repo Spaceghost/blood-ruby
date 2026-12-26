@@ -78,7 +78,9 @@ passed with no skips.
   activation disabled on CRuby. [The inflection comparison](inflections.rb)
   exercises 13 Rails operations on 256 names drawn from Redmine, first on
   stock Blood Ruby and then with the installed component gems. Each run
-  must return all 3,328 results in reference order. The [installed adapter
+  must return all 3,328 results in reference order. The [YAML probe](locales.rb)
+  also checks every Redmine locale file. It compares collection structure,
+  key order, scalar types and bytes against CRuby. The [installed adapter
   test](vm-adapter.rb) runs with just the two local source gems and six
   archives from the locked bundle. It checks 65 observations before, during
   and after enabling all 20 methods. The script compares stock CRuby with

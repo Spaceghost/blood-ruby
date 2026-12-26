@@ -111,6 +111,28 @@ def inflections
     output_sha256: Digest::SHA256.hexdigest(outputs.first) }
 end
 
+def locales
+  files = Dir["config/locales/*.yml"].sort
+  raise "no locale files" if files.empty?
+  outputs = [RUBY, BLOOD].map do |runner|
+    out, err, status = Open3.capture3(GEMS, "timeout", "90", *runner, File.join(__dir__, "locales.rb"))
+    raise "#{runner.first} locales failed: #{err}" unless status.success? && !out.empty?
+    out
+  end
+  records = outputs.first.lines
+  unless outputs.first == outputs.last
+    actual = outputs.last.lines
+    i = records.each_index.find { |index| records[index] != actual[index] } || records.size
+    path = records[0..i].reverse.find { |r| r.start_with?("file ") }
+    raise "locale output differs at record #{i + 1} in #{path.to_s.strip}"
+  end
+  raise "incomplete locale output" unless records.grep(/^file /).map(&:split).map(&:last) == files
+  keys = records.grep(/^map /).sum { |record| record.split.last.to_i }
+  scalars = records.size - records.grep(/^(map|array|file) /).size
+  { files: files.size, keys: keys, values: scalars - keys, records: records.size,
+    output_sha256: Digest::SHA256.hexdigest(outputs.first) }
+end
+
 def installed_adapter
   env = VM_GEMS.merge("GEM_PATH" => ENV.fetch("VM_GEMS"))
   archives = %w[cgi-0.5.2 erb-6.1.0 concurrent-ruby-1.3.8 tzinfo-2.0.6 i18n-1.14.8 activesupport-7.2.4]
@@ -153,6 +175,8 @@ unless ARGV.include?("--quick")
   result[:load][:inflector] = boot("inflector", "active_support/inflector", 'puts ActiveSupport::Inflector.underscore("HTTPServer")')
   result[:load].each { |key, item| puts "#{key} load: #{item[:match] ? 'pass' : item[:error]}" }
 end
+result[:locales] = locales
+puts "#{result[:locales][:files]} Redmine locale files match on #{result[:locales][:values]} scalar values"
 result[:installed] = installed_adapter
 puts "#{result[:installed][:observations]} stock and installed adapter observations match"
 result[:inflections] = inflections

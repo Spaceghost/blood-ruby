@@ -143,10 +143,18 @@ def collect(directory, cpu):
         "gems": gems, "lock_sha256": digest(ROOT / "tools/rails/Redmine.lock"),
         "versions": {k: runs["stock"][0][k] for k in ("ruby", "redmine", "rails", "sqlite", "fixtures")},
         "parser": probe["parser"], "load": probe["load"], "installed": probe["installed"], "inflections": probe["inflections"],
-        "tests": suite, "comparisons": comparison,
+        "locales": probe["locales"], "tests": suite, "comparisons": comparison,
         "summary": {"direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
         "samples": {"direct": probe["direct"], "replay": replay, "requests": runs},
     }
+
+
+def locale_report(data):
+    if not (locales := data.get("locales")):
+        return ""
+    return (f"The [YAML comparison](../tools/rails/locales.rb) loads all **{locales['files']:,} Redmine locale files** "
+            f"on each engine. It checks the order and nesting of {locales['keys']:,} keys and the types and "
+            f"bytes of {locales['values']:,} scalar values. The two outputs match byte for byte.\n\n")
 
 
 def markdown(data):
@@ -201,7 +209,7 @@ on stock CRuby. It checks exact output bytes and result classes before enabling 
 {data['installed']['methods']} methods, with the adapter enabled, and again after disabling it.
 The test also checks custom inflections, CGI form encoding and an ERB template.
 
-A syntax check compiles the file without loading its dependencies. Each denominator counts
+{locale_report(data)}A syntax check compiles the file without loading its dependencies. Each denominator counts
 files accepted by CRuby `-c`. The Redmine generator template containing ERB tags fails
 that check and is excluded.
 
