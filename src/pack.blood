@@ -1,7 +1,10 @@
 namespace blood_ruby
 
 // Array#pack and String#unpack operate on octets, including malformed
-// sequences. Share one format cursor and never interpret pointer formats.
+// sequences. Share one format cursor and keep all references inside the VM.
+@derive(Copy, Eq)
+priv enum FormatIssue { None, Count, Endian, Modifier(u8) }
+
 @derive(Copy)
 priv struct Directive {
     code: u8
@@ -10,46 +13,50 @@ priv struct Directive {
     width: u64 = 0
     big: bool = false
     signed: bool = false
+    issue: FormatIssue = .None
 }
 
-priv fn next_directive(fmt: str, mut i: u64) -> Option<Directive> {
+priv fn next_directive(fmt: [u8], mut i: u64, reading: bool) -> Option<Directive> {
     while i < fmt.len() {
-        let c = fmt.byte(i)
+        let c = fmt[i]
         i += 1
         if ascii_space(c) { continue }
         if c == '#' {
-            while i < fmt.len() && fmt.byte(i) != '\n' { i += 1 }
+            while i < fmt.len() && fmt[i] != '\n' { i += 1 }
             continue
         }
-        let d = Directive { code: c }
+        let d = Directive { code: c, count: if reading && c == '@' { 0 } else { 1 } }
         d.width = match c {
             'C' | 'c' => 1,
             'S' | 's' | 'n' | 'v' => 2,
-            'I' | 'i' | 'L' | 'l' | 'N' | 'V' => 4,
+            'I' | 'i' | 'L' | 'l' | 'N' | 'V' | 'e' | 'f' | 'F' | 'g' => 4,
+            'p' | 'P' => if std.os.target() is .Wasm { 4 } else { 8 },
             'J' | 'j' | 'Q' | 'q' | 'd' | 'D' | 'E' | 'G' => 8,
             _ => 0,
         }
         d.signed = c is 'c' | 's' | 'i' | 'l' | 'q' | 'j'
-        d.big = c is 'n' | 'N' | 'G'
+        d.big = c is 'n' | 'N' | 'G' | 'g'
         if c is 'J' | 'j' | 'I' | 'i' | 'L' | 'l' | 'Q' | 'q' | 'S' | 's' {
             if (c is 'J' | 'j') && std.os.target() is .Wasm { d.width = 4 }
             let endian = false
-            while i < fmt.len() && (fmt.byte(i) is '<' | '>' | '!' | '_') {
-                let e = fmt.byte(i)
+            while i < fmt.len() && (fmt[i] is '<' | '>' | '!' | '_') {
+                let e = fmt[i]
                 if e == '<' || e == '>' {
-                    if endian { return .Some(Directive { code: 0 }) }
+                    if endian { return .Some(Directive { code: c, issue: .Endian }) }
                     endian = true
                     d.big = e == '>'
                 } else if (c is 'l' | 'L') && !(std.os.target() is .Wasm | .Windows) { d.width = 8 }
                 i += 1
             }
+        } else if i < fmt.len() && (fmt[i] is '<' | '>' | '!' | '_') {
+            return .Some(Directive { code: c, issue: .Modifier(fmt[i]) })
         }
-        if byte_at(fmt, i) == '*' { d.star = true; i += 1 }
-        else if digit(byte_at(fmt, i)) {
+        if i < fmt.len() && fmt[i] == '*' { d.star = true; i += 1 }
+        else if i < fmt.len() && digit(fmt[i]) {
             d.count = 0
-            while digit(byte_at(fmt, i)) {
-                d.count = d.count*10+(fmt.byte(i)-'0').to_u64()
-                if d.count > 67108864 { return .Some(Directive { code: 0 }) }
+            while i < fmt.len() && digit(fmt[i]) {
+                d.count = d.count*10+(fmt[i]-'0').to_u64()
+                if d.count > 67108864 { return .Some(Directive { code: c, issue: .Count }) }
                 i += 1
             }
         }
@@ -58,12 +65,70 @@ priv fn next_directive(fmt: str, mut i: u64) -> Option<Directive> {
     .None
 }
 
+// Parse the original bytes, including a malformed or binary directive.
+// Preserve the display encoding only for diagnostics on rejected formats.
+priv fn reject_directive(mut vm: Vm, op: str, c: u8, bytes: [u8], enc: Charset) -> Value {
+    if c == '%' { return problem(mut vm, "ArgumentError", "% is not supported") }
+    let code = ""
+    if c >= 32 && c < 127 { code.push_scalar(c.to_u32()) }
+    else {
+        code.push("\\x")
+        let hex = "0123456789abcdef"
+        code.push_scalar(hex.byte(c.to_u64()/16).to_u32())
+        code.push_scalar(hex.byte(c.to_u64()%16).to_u32())
+    }
+    let cell = Cell {}
+    replace_bytes(mut cell, bytes, enc)
+    let quoted = inspect_string(cell)
+    let fmt = quoted[1..quoted.len()-1].clone().replace("\\u0000", "\\0").replace("\\u007F", "\\c?")
+    problem(mut vm, "ArgumentError", "unknown $op directive '$code' in '$fmt'")
+}
+
+priv fn directive_problem(mut vm: Vm, d: Directive) -> Value {
+    if d.issue == .Endian { return problem(mut vm, "RangeError", "Can't use both '<' and '>'") }
+    if d.issue == .Count { return problem(mut vm, "ArgumentError", "pack count too large") }
+    let flag = ""
+    if d.issue is .Modifier(byte) { flag.push_scalar(byte.to_u32()) }
+    problem(mut vm, "ArgumentError", "'$flag' allowed only after types sSiIlLqQjJ")
+}
+
 priv fn pack_option(vm: Vm, hash: Value, key: str) -> Value {
     if hash is .Hash(i) && vm.code.symbols.lookup(key) is .Some(k) {
         let pos = dict_find(vm.heap, i, .Symbol(k))
         if pos != NO_SLOT { return vm.heap.cells[i].items[pos+1] }
     }
     .Nil
+}
+
+priv fn format_keyword(mut vm: Vm, args: [Value], key: str, initial: Value) -> Value {
+    let count = args.len()
+    let value = initial
+    if count != 0 && args[count-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        count -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let opt = vm.heap.cells[h].items[2*i]
+            if !(opt is .Symbol(k) && vm.code.names[k] == key) {
+                let label = show_value(vm, opt, true)
+                return problem(mut vm, "ArgumentError", "unknown keyword: $label")
+            }
+            value = vm.heap.cells[h].items[2*i+1]
+        }
+    }
+    if count != 1 { return wrong_count(mut vm, count, 1) }
+    value
+}
+
+priv fn pack_text(mut vm: Vm, v: Value, c: u8) -> Vec<u8> needs { RubyRuntime } {
+    if v is .String(id) { return string_bytes(vm.heap.cells[id]) }
+    if c == 'M' {
+        if conversion(mut vm, v, "to_s") is .Some(.String(id)) { return string_bytes(vm.heap.cells[id]) }
+        let bytes: Vec<u8> = []
+        append_bytes(mut bytes, show_value(vm, v, false), false)
+        return bytes
+    }
+    if v == .Nil && c != 'm' && c != 'u' { return [] }
+    let .String(id) = implicit_string(mut vm, v) else { return [] }
+    string_bytes(vm.heap.cells[id])
 }
 
 // High/low nibble and bit strings use the same byte layout in both directions.
@@ -89,6 +154,8 @@ priv fn pack_units(mut out: Vec<u8>, bytes: [u8], d: Directive) {
 
 priv fn pack_literal(mut out: Vec<u8>, bytes: [u8], d: Directive) {
     if d.code is 'H' | 'h' | 'B' | 'b' { pack_units(mut out, bytes, d); return }
+    if d.code == 'M' { pack_quoted(mut out, bytes, d); return }
+    if d.code == 'u' { pack_uu(mut out, bytes, d); return }
     if d.code == 'm' {
         if d.count == 0 && !d.star {
             append_bytes(mut out, std.enc.base64_str(bytes, .Standard), false)
@@ -111,25 +178,115 @@ priv fn pack_literal(mut out: Vec<u8>, bytes: [u8], d: Directive) {
     }
 }
 
-priv fn pack_array(mut vm: Vm, id: u64, args: [Value]) -> Value {
-    let .String(format) = arg_at(args, 0) else { return problem(mut vm, "TypeError", "expected a format string") }
-    let fmt = vm.heap.cells[format].text.clone()
-    let target = pack_option(vm, arg_at(args, 1), "buffer")
+// U uses Ruby's extended UTF-8 format up to 31 bits. These octets
+// can be invalid in Ruby's UTF-8 encoding and must not enter a Blood str.
+priv fn pack_codepoint(mut out: Vec<u8>, value: u64) {
+    if value < 128 { out.push(value.to_u8()); return }
+    let width: u64 = if value < 2048 { 2 } else if value < 65536 { 3 } else if value < 0x200000 { 4 }
+        else if value < 0x4000000 { 5 } else { 6 }
+    let prefix: u64 = (255 << (8-width)) & 255
+    out.push((prefix | (value >> (6*(width-1)))).to_u8())
+    for i in 1..width { out.push((128 | ((value >> (6*(width-i-1))) & 63)).to_u8()) }
+}
+
+priv fn unpack_codepoint(mut vm: Vm, bytes: [u8], mut pos: u64) -> Value {
+    let c = bytes[pos]
+    if c < 128 { pos += 1; return .Int(c.to_i64()) }
+    let width: u64 = if c < 192 || c >= 254 { 0 } else if c < 224 { 2 } else if c < 240 { 3 }
+        else if c < 248 { 4 } else if c < 252 { 5 } else { 6 }
+    if width == 0 { return problem(mut vm, "ArgumentError", "malformed UTF-8 character") }
+    if width > bytes.len()-pos {
+        return problem(mut vm, "ArgumentError", "malformed UTF-8 character (expected $width bytes, given ${bytes.len()-pos} bytes)")
+    }
+    let value = c.to_u64() & (127 >> width)
+    for i in 1..width {
+        let b = bytes[pos+i]
+        if (b & 192) != 128 { return problem(mut vm, "ArgumentError", "malformed UTF-8 character") }
+        value = (value << 6) | (b.to_u64() & 63)
+    }
+    let minimum: u64 = if width == 2 { 128 } else { 1 << (5*width-4) }
+    if value < minimum { return problem(mut vm, "ArgumentError", "redundant UTF-8 sequence") }
+    pos += width
+    .Int(value.to_i64())
+}
+
+// A packed string keeps its associated objects in GC-traced slots. The
+// bytes contain only one-based slot numbers, never native addresses. A
+// String#dup carries its associations, an unrelated copy of the bytes does not.
+priv fn unpack_reference(mut vm: Vm, id: u64, d: Directive, token: Value) -> Value {
+    if token == .Int(0) { return .Nil }
+    let refs = vm.heap.cells[id].items.len()
+    if refs == 0 { return problem(mut vm, "ArgumentError", "no associated pointer") }
+    let slot = int_or(token, -1)
+    if slot <= 0 || slot.to_u64() > refs { return problem(mut vm, "ArgumentError", "non associated pointer") }
+    let item = vm.heap.cells[id].items[slot.to_u64()-1]
+    let .String(text) = item else { return problem(mut vm, "ArgumentError", "non associated pointer") }
+    if d.code == 'p' || d.star || d.count >= bytesize(vm.heap.cells[text]) { return item }
+    let bytes = string_bytes(vm.heap.cells[text])
+    encoded_value(mut vm.heap, bytes[..d.count], .Binary)
+}
+
+// A Ruby conversion or unpack block can resize either input, mutate it in
+// place or trigger collection. Snapshot bytes once and only refresh them
+// after a write. Scanning the entire string per yield would be quadratic.
+priv struct PackedBytes {
+    id: u64
+    revision: u64
+    length: u64
+    bytes: Vec<u8>
+}
+
+priv fn packed_view(h: Heap, id: u64) -> PackedBytes {
+    PackedBytes { id, revision: h.cells[id].meta, length: h.cells[id].text.len(), bytes: string_bytes(h.cells[id]) }
+}
+
+priv fn refresh_packed(mut vm: Vm, mut view: PackedBytes, message: str) -> bool {
+    if vm.heap.cells[view.id].meta == view.revision && vm.heap.cells[view.id].text.len() == view.length { return true }
+    let updated = packed_view(vm.heap, view.id)
+    if updated.bytes.len() != view.bytes.len() {
+        let _ = problem(mut vm, "RuntimeError", message.clone())
+        return false
+    }
+    view = updated
+    true
+}
+
+priv fn pack_array(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let top = vm.roots.len()
+    let result = pack_fields(mut vm, id, args)
+    vm.roots.truncate(top)
+    result
+}
+
+priv fn pack_fields(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let target = format_keyword(mut vm, args, "buffer", .Nil)
+    if vm.signal.kind != .Normal { return .Nil }
+    let .String(format) = implicit_string(mut vm, args[0]) else { return .Nil }
+    vm.roots.push(.String(format))
+    let fmt = packed_view(vm.heap, format)
+    let format_enc = vm.heap.cells[format].encoding
+    let references: Vec<Value> = []
     let enc = Charset.Ascii
     let out: Vec<u8> = []
     if target is .String(b) {
         if vm.heap.cells[b].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
         out = string_bytes(vm.heap.cells[b])
-    } else if target != .Nil { return problem(mut vm, "TypeError", "expected a buffer String") }
-    let n = vm.heap.cells[id].items.len()
+        references = vm.heap.cells[b].items.clone()
+    } else if target != .Nil { return problem(mut vm, "TypeError", "buffer must be String, not ${class_name(vm, target)}") }
     let i: u64 = 0
     let at: u64 = 0
-    while next_directive(fmt, mut i) is .Some(d) {
+    while i < fmt.bytes.len() {
+        if !refresh_packed(mut vm, mut fmt, "format string modified") { return .Nil }
+        if target == .String(format) && out.len() != fmt.bytes.len() {
+            return problem(mut vm, "RuntimeError", "format string modified")
+        }
+        let .Some(d) = next_directive(fmt.bytes, mut i, false) else { break }
+        if d.issue != .None { return directive_problem(mut vm, d) }
         let c = d.code
         if out.len() > 67108864 { return problem(mut vm, "ArgumentError", "packed result too large") }
         if c == 'U' {
             if enc != .Binary { enc = .Utf8 }
-        } else if c != 'm' { enc = .Binary }
+        } else if !(c is 'm' | 'M' | 'u') { enc = .Binary }
         if c is 'x' | 'X' | '@' {
             let count = if d.star { 0 } else { d.count }
             if c == 'X' && count > out.len() { return problem(mut vm, "ArgumentError", "X outside of string") }
@@ -137,35 +294,61 @@ priv fn pack_array(mut vm: Vm, id: u64, args: [Value]) -> Value {
             out.resize_u8(size, 0)
             continue
         }
-        if c is 'H' | 'h' | 'A' | 'a' | 'Z' | 'B' | 'b' | 'm' {
-            if at >= n { return problem(mut vm, "ArgumentError", "too few arguments") }
+        if c is 'H' | 'h' | 'A' | 'a' | 'Z' | 'B' | 'b' | 'm' | 'M' | 'u' {
+            if at >= vm.heap.cells[id].items.len() { return problem(mut vm, "ArgumentError", "too few arguments") }
             let item = vm.heap.cells[id].items[at]
             at += 1
-            if item is .String(s) { pack_literal(mut out, string_bytes(vm.heap.cells[s]), d) }
-            else if item == .Nil && c != 'm' { pack_literal(mut out, [], d) }
-            else { return problem(mut vm, "TypeError", "expected a String") }
+            let bytes = pack_text(mut vm, item, c)
+            if vm.signal.kind != .Normal { return .Nil }
+            pack_literal(mut out, bytes, d)
             continue
         }
-        if d.width == 0 && c != 'U' { return problem(mut vm, "ArgumentError", "unsupported pack directive") }
-        let count = if d.star { n-at } else { d.count }
-        if count > n-at { return problem(mut vm, "ArgumentError", "too few arguments") }
+        if d.width == 0 && c != 'U' && c != 'w' { return reject_directive(mut vm, "pack", c, fmt.bytes, format_enc) }
+        let count = if c == 'P' { 1 } else if d.star { vm.heap.cells[id].items.len().saturating_sub(at) } else { d.count }
         for _ in 0..count {
+            // A user conversion may resize the array between elements.
+            if at >= vm.heap.cells[id].items.len() { return problem(mut vm, "ArgumentError", "too few arguments") }
             let v = vm.heap.cells[id].items[at]
             at += 1
             let value: u64 = 0
-            if c is 'd' | 'D' | 'E' | 'G' {
-                if !numeric(v) { return problem(mut vm, "TypeError", "expected a number") }
-                value = floating(vm.heap, v).to_bits()
-            } else if v is .Int(x) { value = x.to_u64() }
-            else if v is .Big(k) { value = vm.heap.cells[k].large.to_u64_wrapping() }
-            else { return problem(mut vm, "TypeError", "expected an Integer") }
+            if c is 'p' | 'P' {
+                if v != .Nil {
+                    let .String(t) = implicit_string(mut vm, v) else { return .Nil }
+                    let len = bytesize(vm.heap.cells[t])
+                    if c == 'P' && len < d.count {
+                        return problem(mut vm, "ArgumentError", "too short buffer for P($len for ${d.count})")
+                    }
+                    vm.roots.push(.String(t))
+                    references.push(.String(t))
+                    value = references.len()
+                }
+            } else if c is 'd' | 'D' | 'E' | 'G' | 'f' | 'F' | 'e' | 'g' {
+                let number = if numeric(v) { floating(vm.heap, v) }
+                    else if inherits(vm, class_of(vm, v), NUMERIC_CLASS) && conversion(mut vm, v, "to_f") is .Some(.Float(f)) { f }
+                    else {
+                        if vm.signal.kind != .Normal { return .Nil }
+                        return problem(mut vm, "TypeError", "can't convert ${type_label(vm, v)} into Float")
+                    }
+                value = if d.width == 4 { number.to_f32().to_bits().to_u64() } else { number.to_bits() }
+            } else {
+                let integer = implicit_int(mut vm, v)
+                if vm.signal.kind != .Normal { return .Nil }
+                if c == 'w' {
+                    if !pack_ber(mut out, vm.heap, integer) {
+                        return problem(mut vm, "ArgumentError", "can't compress negative numbers")
+                    }
+                    continue
+                }
+                if c == 'U' && integer is .Big(_) {
+                    return problem(mut vm, "RangeError", "bignum too big to convert into 'long'")
+                }
+                if integer is .Int(x) { value = x.to_u64() }
+                else if integer is .Big(k) { value = vm.heap.cells[k].large.to_u64_wrapping() }
+                else { return .Nil }
+            }
             if c == 'U' {
-                if value > 0x10ffff { return problem(mut vm, "RangeError", "invalid codepoint") }
-                if value >= 0xd800 && value <= 0xdfff {
-                    out.push(0xed)
-                    out.push((128 | ((value >> 6) & 63)).to_u8())
-                    out.push((128 | (value & 63)).to_u8())
-                } else { let _ = out.push_scalar(value.to_u32()) }
+                if value > 0x7fffffff { return problem(mut vm, "RangeError", "pack(U): value out of range") }
+                pack_codepoint(mut out, value)
             } else {
                 for j in 0..d.width {
                     let pos = if d.big { d.width-1-j } else { j }
@@ -175,11 +358,19 @@ priv fn pack_array(mut vm: Vm, id: u64, args: [Value]) -> Value {
         }
     }
     if target is .String(b) {
+        if vm.heap.cells[b].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+        // Text-only formats relabel the whole result, even an existing buffer.
+        // A binary format keeps the caller's encoding unchanged.
+        if enc == .Binary { enc = vm.heap.cells[b].encoding }
         replace_bytes(mut vm.heap.cells[b], out, enc)
+        vm.heap.cells[b].items = references
         return target
     }
-    encoded_value(mut vm.heap, out, enc)
+    let result = encoded_value(mut vm.heap, out, enc)
+    if result is .String(s) { vm.heap.cells[s].items = references }
+    result
 }
+
 priv fn unpack_literal(mut vm: Vm, bytes: [u8], mut pos: u64, d: Directive) -> Value {
     let c = d.code
     let left = bytes.len()-pos
@@ -197,23 +388,9 @@ priv fn unpack_literal(mut vm: Vm, bytes: [u8], mut pos: u64, d: Directive) -> V
         pos += (n*bits+7)/8
         return .String(alloc(mut vm.heap, Cell { text, encoding: .Ascii }))
     }
-    if c == 'm' {
-        let s = ""
-        while pos < bytes.len() {
-            let ch = bytes[pos]
-            pos += 1
-            if d.count != 0 && !(inf_lower(ch) || inf_upper(ch) || digit(ch) || (ch is '+' | '/' | '=')) { continue }
-            s.push_scalar(ch.to_u32())
-        }
-        if d.count != 0 {
-            if s.len()%4 == 1 { s = s[..s.len()-1].clone() }
-            while s.len()%4 != 0 { s.push("=") }
-        }
-        let raw = std.enc.base64_decode_vec(s, .Standard) catch {
-            std.Malformed { .. } => { return problem(mut vm, "ArgumentError", "invalid base64") }
-        }
-        return encoded_value(mut vm.heap, raw, .Binary)
-    }
+    if c == 'm' { return unpack_base64(mut vm, bytes, mut pos, d.count == 0 && !d.star) }
+    if c == 'M' { return encoded_value(mut vm.heap, unpack_quoted(bytes, mut pos), .Binary) }
+    if c == 'u' { return encoded_value(mut vm.heap, unpack_uu(bytes, mut pos), .Binary) }
     let start = pos
     let n = if d.star { left } else { std.num.min(left, d.count) }
     pos += n
@@ -236,6 +413,7 @@ priv fn unpack_number(mut vm: Vm, bytes: [u8], mut pos: u64, d: Directive) -> Va
     }
     pos += d.width
     if d.code is 'd' | 'D' | 'E' | 'G' { return .Float(std.f64.from_bits(value)) }
+    if d.code is 'f' | 'F' | 'e' | 'g' { return .Float(std.f32.from_bits(value.to_u32()).to_f64()) }
     if d.signed {
         let shift: i64 = 64-d.width.to_i64()*8
         return .Int((value.to_i64() << shift) >> shift)
@@ -244,55 +422,89 @@ priv fn unpack_number(mut vm: Vm, bytes: [u8], mut pos: u64, d: Directive) -> Va
     .Int(value.to_i64())
 }
 
-priv fn unpack_string(mut vm: Vm, id: u64, args: [Value], one: bool) -> Value {
-    let .String(format) = arg_at(args, 0) else { return problem(mut vm, "TypeError", "expected a format string") }
-    let fmt = vm.heap.cells[format].text.clone()
-    let bytes = string_bytes(vm.heap.cells[id])
-    let off = pack_option(vm, arg_at(args, 1), "offset")
-    if off != .Nil && !(off is .Int(_)) { return problem(mut vm, "TypeError", "expected an Integer offset") }
-    let pos = int_or(off, 0).to_u64()
-    if pos > bytes.len() { return problem(mut vm, "ArgumentError", "offset outside of string") }
-    let origin = pos
+priv fn unpack_string(mut vm: Vm, id: u64, args: [Value], one: bool, block: Value) -> Value needs { RubyRuntime } {
+    let top = vm.roots.len()
+    let result = unpack_fields(mut vm, id, args, one, if one { .Nil } else { block })
+    vm.roots.truncate(top)
+    result
+}
+
+priv fn unpack_item(mut vm: Vm, block: Value, value: Value, mut result: Vec<Value>,
+                    mut input: PackedBytes, mut fmt: PackedBytes) -> bool needs { RubyRuntime } {
+    if block == .Nil { result.push(value); return true }
+    let _ = call_block(mut vm, block, [value])
+    if vm.signal.kind != .Normal { return false }
+    refresh_packed(mut vm, mut input, "string modified") && refresh_packed(mut vm, mut fmt, "format string modified")
+}
+
+priv fn unpack_fields(mut vm: Vm, id: u64, args: [Value], one: bool, block: Value) -> Value needs { RubyRuntime } {
+    let off = format_keyword(mut vm, args, "offset", .Int(0))
+    if vm.signal.kind != .Normal { return .Nil }
+    let offset = implicit_int(mut vm, off)
+    if vm.signal.kind != .Normal { return .Nil }
+    let .Int(start) = offset else { return too_large(mut vm) }
+    if start < 0 { return problem(mut vm, "ArgumentError", "offset can't be negative") }
+    let .String(format) = implicit_string(mut vm, args[0]) else { return .Nil }
+    vm.roots.push(.String(format))
+    let fmt = packed_view(vm.heap, format)
+    let format_enc = vm.heap.cells[format].encoding
+    let input = packed_view(vm.heap, id)
+    let pos = start.to_u64()
+    if pos > input.bytes.len() { return problem(mut vm, "ArgumentError", "offset outside of string") }
     let i: u64 = 0
     let result: Vec<Value> = []
-    while next_directive(fmt, mut i) is .Some(d) {
+    while next_directive(fmt.bytes, mut i, true) is .Some(d) {
+        if d.issue != .None { return directive_problem(mut vm, d) }
         let c = d.code
-        let left = bytes.len()-pos
+        let left = input.bytes.len()-pos
         if c is 'x' | 'X' | '@' {
             let n = if d.star { left } else { d.count }
             if c == 'X' {
-                if n > pos-origin { return problem(mut vm, "ArgumentError", "X outside of string") }
+                if n > pos { return problem(mut vm, "ArgumentError", "X outside of string") }
                 pos -= n
             } else {
-                pos = if c == '@' { origin+n } else { pos+n }
-                if pos > bytes.len() { return problem(mut vm, "ArgumentError", "offset outside of string") }
+                // Offset sets the initial cursor. @ is absolute within the original bytes.
+                pos = if c == '@' { n } else { pos+n }
+                if pos > input.bytes.len() {
+                    let message = if c == '@' { "@ outside of string" } else { "x outside of string" }
+                    return problem(mut vm, "ArgumentError", message)
+                }
             }
             continue
         }
-        if c is 'H' | 'h' | 'A' | 'a' | 'Z' | 'B' | 'b' | 'm' {
-            let s = unpack_literal(mut vm, bytes, mut pos, d)
+        if c is 'H' | 'h' | 'A' | 'a' | 'Z' | 'B' | 'b' | 'm' | 'M' | 'u' {
+            let s = unpack_literal(mut vm, input.bytes, mut pos, d)
             if one || vm.signal.kind != .Normal { return s }
-            result.push(s)
+            if !unpack_item(mut vm, block, s, mut result, mut input, mut fmt) { return .Nil }
             continue
         }
-        if d.width == 0 && c != 'U' { return problem(mut vm, "ArgumentError", "unsupported unpack directive") }
-        let count = if d.star { left/std.num.max(1, d.width) } else { d.count }
-        if !one && count+result.len() > 4194304 { return problem(mut vm, "ArgumentError", "unpacked result too large") }
+        if d.width == 0 && c != 'U' && c != 'w' { return reject_directive(mut vm, "unpack", c, fmt.bytes, format_enc) }
+        let count = if c == 'P' { 1 } else if d.star { left/std.num.max(1, d.width) } else { d.count }
+        if !one && block == .Nil && count+result.len() > 4194304 { return problem(mut vm, "ArgumentError", "unpacked result too large") }
         for _ in 0..count {
             let v = Value.Nil
             if c == 'U' {
-                if pos == bytes.len() { break }
-                let n = utf8_span(bytes, pos)
-                if n == 0 { return problem(mut vm, "ArgumentError", "malformed UTF-8 character") }
-                let s = std.text.from_utf8_slice(bytes[pos..pos+n]) ?? ""
-                v = .Int(std.text.decode_char(s, 0).c.to_i64())
-                pos += n
-            } else if pos+d.width <= bytes.len() {
-                v = unpack_number(mut vm, bytes, mut pos, d)
+                if pos == input.bytes.len() { break }
+                v = unpack_codepoint(mut vm, input.bytes, mut pos)
+                if vm.signal.kind != .Normal { return .Nil }
+            } else if c == 'w' {
+                v = unpack_ber(mut vm, input.bytes, mut pos)
+                if vm.signal.kind != .Normal { return .Nil }
+                if v == .Nil { break }
+            } else if c is 'p' | 'P' {
+                if pos+d.width > input.bytes.len() { break }
+                let token = unpack_number(mut vm, input.bytes, mut pos, d)
+                v = unpack_reference(mut vm, id, d, token)
+                if vm.signal.kind != .Normal { return .Nil }
+            } else if pos+d.width <= input.bytes.len() {
+                v = unpack_number(mut vm, input.bytes, mut pos, d)
+            } else if block != .Nil {
+                // In block form Ruby does not yield padding for missing numbers.
+                break
             }
             if one { return v }
-            result.push(v)
+            if !unpack_item(mut vm, block, v, mut result, mut input, mut fmt) { return .Nil }
         }
     }
-    if one { .Nil } else { array_value(mut vm.heap, result) }
+    if one || block != .Nil { .Nil } else { array_value(mut vm.heap, result) }
 }

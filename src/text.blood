@@ -172,6 +172,7 @@ priv fn changed_text(mut vm: Vm, id: u64, name: str, move value: str) -> Value {
     if name.ends_with("!") || name == "clear" || name == "replace" || name == "prepend" {
         if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
         if name.ends_with("!") && name != "reverse!" && vm.heap.cells[id].text == value { return .Nil }
+        vm.heap.cells[id].meta += 1
         vm.heap.cells[id].text = value
         return .String(id)
     }
@@ -269,7 +270,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     }
     if name is "ljust" | "rjust" | "center" { return justify(mut vm, id, name, args) }
     if name == "insert" || name == "slice!" { return splice_string(mut vm, id, name, args) }
-    if name == "unpack" || name == "unpack1" { return unpack_string(mut vm, id, args, name == "unpack1") }
+    if name == "unpack" || name == "unpack1" { return unpack_string(mut vm, id, args, name == "unpack1", block) }
     if is_regexp(vm, first) && (name == "split" || name == "scan" || name == "sub" || name == "sub!" ||
                                  name == "gsub" || name == "gsub!") {
         return regexp_string(mut vm, id, name, args, block)

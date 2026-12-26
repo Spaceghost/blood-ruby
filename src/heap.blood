@@ -37,6 +37,8 @@ priv struct Cell {
     extra: Value = .Nil
     klass: u64 = 0
     singleton: u64 = NO_SLOT
+    // For strings this is a replacement counter. Packed byte views also
+    // check text length, so pure appends need no counter update.
     meta: u64 = 0
     home: u64 = 0
     flag: bool = false

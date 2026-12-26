@@ -147,6 +147,7 @@ priv fn bytesize(cell: Cell) -> u64 {
 }
 
 priv fn replace_bytes(mut cell: Cell, bytes: [u8], enc: Charset) {
+    cell.meta += 1
     cell.encoding = enc
     cell.octets = false
     if (try std.text.from_utf8_slice(bytes)) is .Ok(text) {
@@ -365,6 +366,7 @@ priv fn finish_substitution(mut vm: Vm, id: u64, name: str, dest: ReplacementEnc
     if name.ends_with("!") {
         if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
         if !replaced { return .Nil }
+        vm.heap.cells[id].meta += 1
         vm.heap.cells[id].text = text
         vm.heap.cells[id].encoding = dest.enc
         vm.heap.cells[id].octets = dest.octets

@@ -1,0 +1,173 @@
+namespace blood_ruby
+
+test "pack converts strings, numbers and multiword BER integers" {
+    check_ruby(r##"
+        class Packet < Numeric
+          def to_s
+            "hi=\n\xff".b
+          end
+          def to_str
+            "\xff".b
+          end
+          def to_int
+            2**64 + 1
+          end
+          def to_f
+            1.25
+          end
+        end
+        obj = Packet.new
+        frame = [obj,obj,obj,obj,-0.5].pack("Cawge")
+        p frame.unpack("Cawge")
+        p [obj].pack("M")
+        p [1.5, -3.25, 0.0, -1.75].pack("fFeg").unpack("fFeg")
+        p [0,127,128,9999,2**63,2**126+7].pack("w*").unpack("w*")
+        p "\x01\x80\xff".b.unpack("w*")
+        "##, "[1, \"\\xFF\", 18446744073709551617, 1.25, -0.5]\n\"hi=3D\\n=FF=\\n\"\n[1.5, -3.25, 0.0, -1.75]\n[0, 127, 128, 9999, 9223372036854775808, 85070591730234615865843651857942052871]\n[1]\n")?
+}
+
+test "pointer directives keep VM associations alive and reject unrelated bytes" {
+    check_ruby(r##"
+        class Ref
+          def to_str
+            GC.start
+            "12345".dup
+          end
+        end
+        v = "a\0bc".dup
+        packed = [v, nil, Ref.new, Ref.new].pack("p*").dup
+        GC.start
+        p packed.unpack("p*"), packed.unpack1("p").equal?(v)
+        p packed.unpack1("P2").bytes, packed.unpack1("P2").encoding.name
+        p packed.unpack1("P*").equal?(v)
+        p "".b.unpack("p3")
+        begin
+          ["ab"].pack("P3")
+        rescue ArgumentError => e
+          p e.message
+        end
+        begin
+          packed.bytes.pack("C*").unpack1("p")
+        rescue ArgumentError => e
+          p e.message
+        end
+        "##, "[\"a\\u0000bc\", nil, \"12345\", \"12345\"]\ntrue\n[97, 0]\n\"ASCII-8BIT\"\ntrue\n[]\n\"too short buffer for P(2 for 3)\"\n\"no associated pointer\"\n")?
+}
+
+test "pack rechecks bounds after conversion and rejects invalid arguments" {
+    check_ruby(r##"
+        class MutatingNumber
+          def initialize(array)
+            @array = array
+          end
+          def to_int
+            @array.clear
+            4
+          end
+        end
+        class Pretender
+          def to_f
+            1.2
+          end
+        end
+        a = []
+        a << MutatingNumber.new(a) << 7
+        begin
+          a.pack("CC")
+        rescue ArgumentError => e
+          p e.message
+        end
+        [-> { [Pretender.new].pack("G") }, -> { [2**64+1].pack("U") }, -> { [-2].pack("w") }, -> { [1].pack("q<>") }, -> { "".unpack("C", offset: nil) },
+         -> { "".unpack("C", offset: -1) }, -> { [2].pack("C", something: true) },
+         -> { "YQ=A".unpack("m0") }, -> { "AB==".unpack("m0") }, -> { "\x80".b.unpack("U") },
+         -> { "\xf0\x80".b.unpack("U*") }].each do |task|
+          begin
+            task.call
+          rescue => e
+            p e.class
+          end
+        end
+        "##, "\"too few arguments\"\nTypeError\nRangeError\nArgumentError\nRangeError\nTypeError\nArgumentError\nArgumentError\nArgumentError\nArgumentError\nArgumentError\nArgumentError\n")?
+}
+
+test "U preserves extended bytes and absolute cursor offsets ignore the starting position" {
+    check_ruby(r##"
+        points = [0x7f,0xd800,0x10ffff,0x110000,0x200000,0x4000000,0x7fffffff]
+        str = points.pack("U*")
+        p str.encoding.name, str.valid_encoding?, str.unpack("U*") == points
+        p [0xd800].pack("U").bytes, [0x7fffffff].pack("U").bytes
+        p "abcde".unpack("C@C@*C",offset:1)
+        p "abcde".unpack("C@2C",offset:1)
+        s = "prefix".dup
+        p ["ab"].pack("m0", buffer:s).equal?(s), s.encoding.name, s
+        p [65].pack("U",buffer:s).encoding.name
+        p [65].pack("C",buffer:s).encoding.name
+        "##, "\"UTF-8\"\nfalse\ntrue\n[237, 160, 128]\n[253, 191, 191, 191, 191, 191]\n[98, 97, 101]\n[98, 99]\ntrue\n\"US-ASCII\"\n\"prefixYWI=\"\n\"UTF-8\"\n\"UTF-8\"\n")?
+}
+
+test "text codecs round-trip bytes and stop at Ruby's wire boundaries" {
+    check_ruby(r##"
+        ["", "\n", "x \t\n", "a\x00\xff=\r\n".b, "y" * 80].each do |s|
+          p %w[m m0 u u5 M M2].map { |f| [s].pack(f).unpack1(f) == s }
+        end
+        p "y=\r\n=ff=4z=34".unpack("Ma*").map { |s| s.bytes }
+        p ["abcdefg"].pack("u3")
+        p ["hi \n"].pack("M2")
+        p "dGV%zdA==tail".unpack("ma*"), "YQ==".unpack("m0a*")
+        p "!80\xff".b.unpack("ua*")
+        "##, "[true, true, true, true, true, true]\n[true, true, true, true, true, true]\n[true, true, true, true, true, true]\n[true, true, true, true, true, true]\n[true, true, true, true, true, true]\n[[121, 255, 61, 52, 122, 61, 51, 52], [122, 61, 51, 52]]\n\"#86)C\\n#9&5F\\n!9P``\\n\"\n\"hi =\\n\\n\"\n[\"test\", \"==tail\"]\n[\"a\", \"==\"]\n[\"a\", \"\"]\n")?
+}
+
+test "unpack yields in order, omits padding and honours break" {
+    check_ruby(r##"
+        items = []
+        data = ["a",2**65,4.0, "abc"].pack("Z*wgA3")
+        result = data.unpack("Z*wgA3C3") do |item|
+          GC.start
+          items << item
+        end
+        p result,items
+        p "abc".unpack("C*"){|n| break :stop if n == 98}
+        p "ab".unpack1("C*"){ raise "should not yield" }
+        a = []
+        [nil, "a"].pack("p*").unpack("p*") { |item| a << item }
+        p a
+        begin
+          "a".unpack("C?") { |n| p n }
+        rescue ArgumentError => e
+          p e.class
+        end
+        "##, "nil\n[\"a\", 36893488147419103232, 4.0, \"abc\"]\n:stop\n97\n[nil, \"a\"]\n97\nArgumentError\n")?
+}
+
+test "unpack detects size changes and observes replacements while yielding" {
+    check_ruby(r##"
+        [:size,:same,:format,:format_same,:edit,:resize_last].each do |what|
+         s=+"abc";fmt=+"C*C";seen=[]
+         begin
+          result=s.unpack(fmt) do |x|
+           seen<<x
+           s.replace("new!") if what==:size
+           s.replace("uvw") if what==:same
+           fmt.replace("C5") if what==:format
+           fmt.replace("C*C") if what==:format_same
+           fmt.replace("C*N") if what==:edit
+           s.clear if what==:resize_last && x==99
+          end
+          p [what,result,seen]
+         rescue=>e;p [what,e.class,e.message,seen]
+         end
+        end
+        "##, "[:size, RuntimeError, \"string modified\", [97]]\n[:same, nil, [97, 118, 119]]\n[:format, RuntimeError, \"format string modified\", [97]]\n[:format_same, nil, [97, 98, 99]]\n[:edit, nil, [97, 98, 99]]\n[:resize_last, RuntimeError, \"string modified\", [97, 98, 99]]\n")?
+}
+
+test "pack and unpack refresh the format around Ruby conversions" {
+    check_ruby(r##"
+        class Changer
+         def initialize(s,t); @s=s; @t=t; end
+         def to_int; @s.replace(@t); 1;end
+        end
+        %w[CL CCC C C2].each{|t| f=+"CC";begin;p [t,[Changer.new(f,t),2].pack(f).bytes];rescue=>e;p [t,e.class,e.message];end}
+        %w[CL CCCC C C2].each{|t| f=+"CC";begin;p [t,"abc".unpack(f,offset:Changer.new(f,t))];rescue=>e;p [t,e.class,e.message];end}
+        "##, "[\"CL\", [1, 2, 0, 0, 0]]\n[\"CCC\", RuntimeError, \"format string modified\"]\n[\"C\", RuntimeError, \"format string modified\"]\n[\"C2\", ArgumentError, \"unknown pack directive '2' in 'C2'\"]\n[\"CL\", [98, nil]]\n[\"CCCC\", [98, 99, nil, nil]]\n[\"C\", [98]]\n[\"C2\", [98, 99]]\n")?
+}

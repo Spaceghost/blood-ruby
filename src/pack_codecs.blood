@@ -1,0 +1,198 @@
+namespace blood_ruby
+
+// BER integers are unsigned, most significant group first. Use 63-bit
+// windows (nine septets) so small values never need a heap integer.
+priv fn pack_ber(mut out: Vec<u8>, heap: Heap, n: Value) -> bool {
+    let small = int_or(n, 0)
+    if small < 0 { return false }
+    let groups: u64 = 1
+    if n is .Big(k) {
+        if heap.cells[k].large.is_neg() { return false }
+        groups = (heap.cells[k].large.bit_len()+6)/7
+    } else {
+        let size = small.to_u64()
+        while size >= 128 { groups += 1; size >>= 7 }
+    }
+    let highest = groups-1
+    let window = small.to_u64()
+    while groups != 0 {
+        groups -= 1
+        if n is .Big(k) && (groups == highest || groups%9 == 8) {
+            window = heap.cells[k].large.shr(groups/9*63).to_u64_wrapping()
+        }
+        let byte = ((window >> (7*(groups%9))) & 127).to_u8()
+        out.push(if groups == 0 { byte } else { 128 | byte })
+    }
+    true
+}
+
+priv fn unpack_ber(mut vm: Vm, bytes: [u8], mut pos: u64) -> Value {
+    let value: u64 = 0
+    let bits: u64 = 0
+    let prefix = std.bigint.BigInt.zero()
+    while pos < bytes.len() {
+        let c = bytes[pos]
+        pos += 1
+        if bits == 63 {
+            if prefix.bit_len() > std.bigint.MAX_LIMBS*64-bits { return too_large(mut vm) }
+            prefix = prefix.shl(bits).add(std.bigint.BigInt.from_u64(value))
+            value = 0
+            bits = 0
+        }
+        value = (value << 7) | (c & 127).to_u64()
+        bits += 7
+        if c < 128 {
+            if prefix.is_zero() { return .Int(value.to_i64()) }
+            if prefix.bit_len() > std.bigint.MAX_LIMBS*64-bits { return too_large(mut vm) }
+            return large_value(mut vm.heap, prefix.shl(bits).add(std.bigint.BigInt.from_u64(value)))
+        }
+    }
+    // Discard an unfinished group at the end of the input.
+    .Nil
+}
+
+priv fn pack_quoted(mut out: Vec<u8>, bytes: [u8], d: Directive) {
+    let hex = "0123456789ABCDEF"
+    let limit = if d.star || d.count < 2 { 72 } else { d.count }
+    let column: u64 = 0
+    for c in bytes {
+        if c == '\n' {
+            if column != 0 && (out[out.len()-1] is ' ' | '\t') {
+                out.push('=')
+                out.push('\n')
+            }
+            out.push(c)
+            column = 0
+        } else if c != '\t' && (c < 32 || c > 126 || c == '=') {
+            out.push('=')
+            out.push(hex.byte(c.to_u64() >> 4))
+            out.push(hex.byte(c.to_u64() & 15))
+            column += 3
+        } else {
+            out.push(c)
+            column += 1
+        }
+        if column > limit {
+            out.push('=')
+            out.push('\n')
+            column = 0
+        }
+    }
+    if column != 0 { out.push('='); out.push('\n') }
+}
+
+priv fn unpack_quoted(bytes: [u8], mut pos: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while pos < bytes.len() {
+        let start = pos
+        let c = bytes[pos]
+        pos += 1
+        if c != '=' { out.push(c); continue }
+        if pos < bytes.len() && bytes[pos] == '\n' { pos += 1; continue }
+        if pos+1 < bytes.len() && bytes[pos] == '\r' && bytes[pos+1] == '\n' { pos += 2; continue }
+        if pos < bytes.len() && digit_value(bytes[pos]) < 16 {
+            let high = digit_value(bytes[pos])
+            pos += 1
+            if pos < bytes.len() && digit_value(bytes[pos]) < 16 {
+                out.push((high << 4) | digit_value(bytes[pos]))
+                pos += 1
+                continue
+            }
+        }
+        // Ruby leaves the first invalid digit for the next directive, but
+        // also copies the entire undecodable suffix literally into this one.
+        for i in start..bytes.len() { out.push(bytes[i]) }
+        break
+    }
+    out
+}
+
+priv fn pack_uu(mut out: Vec<u8>, bytes: [u8], d: Directive) {
+    let limit = if d.star || d.count < 3 { 45 } else { std.num.min(63, d.count-d.count%3) }
+    let i: u64 = 0
+    while i < bytes.len() {
+        let end = std.num.min(i+limit, bytes.len())
+        out.push(32+(end-i).to_u8())
+        while i < end {
+            let n = bytes[i].to_u64() << 16
+            if i+1 < end { n |= bytes[i+1].to_u64() << 8 }
+            if i+2 < end { n |= bytes[i+2].to_u64() }
+            for j in 0..4 {
+                let code = ((n >> (18-j*6)) & 63).to_u8()
+                out.push(if code == 0 { 96 } else { 32+code })
+            }
+            i += 3
+        }
+        out.push('\n')
+    }
+}
+
+priv fn unpack_uu(bytes: [u8], mut pos: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let limit = (bytes.len()-pos)*3/4
+    while pos < bytes.len() && bytes[pos] > 32 && bytes[pos] < 97 {
+        let count = std.num.min((bytes[pos].to_u64()-32) & 63, limit-out.len())
+        pos += 1
+        let i: u64 = 0
+        while i < count {
+            let n: u64 = 0
+            for _ in 0..4 {
+                n <<= 6
+                if pos < bytes.len() && bytes[pos] >= 32 && bytes[pos] <= 96 {
+                    n |= (bytes[pos].to_u64()-32) & 63
+                    pos += 1
+                }
+            }
+            for j in 0..std.num.min(3, count-i) {
+                out.push(((n >> (16-8*j)) & 255).to_u8())
+            }
+            i += 3
+        }
+        // Some uuencoders include a one-byte checksum before LF.
+        if pos < bytes.len() && bytes[pos] != '\n' { pos += 1 }
+        if pos < bytes.len() && bytes[pos] == '\n' { pos += 1 }
+    }
+    out
+}
+
+priv fn base64_sextet(c: u8) -> u8 {
+    if inf_upper(c) { return c-'A' }
+    if inf_lower(c) { return c-'a'+26 }
+    if digit(c) { return c-'0'+52 }
+    if c == '+' { return 62 }
+    if c == '/' { return 63 }
+    255
+}
+
+// m0 checks padding and unused bits. m tolerates noise, unpadded text
+// and partial groups. Both leave terminating '=' bytes unconsumed.
+priv fn unpack_base64(mut vm: Vm, bytes: [u8], mut pos: u64, strict: bool) -> Value {
+    let out: Vec<u8> = []
+    let acc: u64 = 0
+    let bits: u64 = 0
+    while pos < bytes.len() {
+        let c = bytes[pos]
+        let value = base64_sextet(c)
+        if value == 255 {
+            if c == '=' && (bits == 4 || bits == 2) { break }
+            if strict { return problem(mut vm, "ArgumentError", "invalid base64") }
+            pos += 1
+            continue
+        }
+        pos += 1
+        acc = (acc << 6) | value.to_u64()
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push((acc >> bits).to_u8())
+            acc &= (1 << bits)-1
+        }
+    }
+    if strict {
+        let padding = bytes.len()-pos
+        if acc != 0 || bits == 6 || padding != bits/2 || (padding == 2 && bytes[pos+1] != '=') {
+            return problem(mut vm, "ArgumentError", "invalid base64")
+        }
+    }
+    encoded_value(mut vm.heap, out, .Binary)
+}

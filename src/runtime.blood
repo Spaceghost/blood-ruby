@@ -196,6 +196,9 @@ priv fn platform_name() -> str {
     }
 }
 
+// Slot in new_vm's ordered core class table.
+priv const NUMERIC_CLASS: u64 = 13
+
 priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let vm = Vm { code: prog }
     // Keep the order synchronized with class_of below.
@@ -206,8 +209,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     for name in core { let _ = create_class(mut vm, name, 0, false) }
     vm.basic = create_class(mut vm, "BasicObject", 0, false)
     vm.classes[0].parent = vm.basic
-    vm.classes[5].parent = 13
-    vm.classes[6].parent = 13
+    vm.classes[5].parent = NUMERIC_CLASS
+    vm.classes[6].parent = NUMERIC_CLASS
     vm.classes[1].parent = 14
     init_comparable(mut vm)
     // Built-in Module methods take precedence over included mixins.
@@ -257,7 +260,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let _ = create_class(mut vm, "Warning", 0, true)
     let enumerable = create_class(mut vm, "Enumerable", 0, true)
     vm.enumerable = enumerable
-    vm.rational_class = create_class(mut vm, "Rational", 13, false)
+    vm.rational_class = create_class(mut vm, "Rational", NUMERIC_CLASS, false)
     vm.enum_class = create_class(mut vm, "Enumerator", 0, false)
     vm.classes[vm.enum_class].mixins.push(enumerable)
     vm.method_class = create_class(mut vm, "Method", 0, false)

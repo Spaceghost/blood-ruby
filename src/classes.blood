@@ -179,6 +179,7 @@ priv fn collection_init(mut vm: Vm, obj: Value, args: [Value], block: Value) -> 
         if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
         if args.is_empty() { vm.heap.cells[id].encoding = .Binary; return obj }
         let .String(i) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
+        vm.heap.cells[id].meta += 1
         vm.heap.cells[id].text = vm.heap.cells[i].text.clone()
         vm.heap.cells[id].encoding = vm.heap.cells[i].encoding
         vm.heap.cells[id].octets = vm.heap.cells[i].octets

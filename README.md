@@ -121,6 +121,14 @@ Preset dictionaries and intermediate compression flushes remain unsupported.
 Use `ruby tools/test-zlib.rb` for 96 cross-runtime streams in both directions
 and `ruby tools/test-marshal.rb` for byte-level wire checks.
 
+Use `ruby tools/test-pack.rb` to compare binary formats, encodings and
+cursor positions against your local Ruby. `Array#pack` and `String#unpack`
+support BER integers, single and double precision floats, extended `U`
+sequences, Base64, quoted-printable and uuencoding. Block-form `unpack`
+yields fields as it decodes them. The `p` and `P` formats store references
+in slots owned by the packed string. These slots keep Ruby objects alive
+across GC. Their bytes cannot be passed to native code as addresses.
+
 The CLI prefers installed `ipaddr` gems and includes the Ruby source for
 [IPAddr 1.2.7](notices/IPAddr-LICENSE.txt) as a fallback. `Socket` and
 `Addrinfo` handle numeric and local addresses, service lookup and Linux
