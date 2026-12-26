@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import tarfile
+from statistics import median
 
 root = Path(__file__).resolve().parents[1]
 dist = root / "site" / "dist"
@@ -40,12 +41,32 @@ check(sum(r["shared"] for r in spec["files"].values()) == spec["summary"]["share
 baseline = json.loads((dist / "spec-base.json").read_bytes())
 check(baseline["reference"] == spec["versions"]["ruby"] and baseline["sources"] == spec["sources"],
       "RubySpec baseline sources")
+check(baseline["harness"] == spec["harness"], "RubySpec baseline harness")
+previous = (root / "results" / f"rubyspec-v{baseline['version']}.json").read_bytes()
+check(digest(previous) == baseline["report_sha256"], "RubySpec baseline digest")
+old = json.loads(previous)
+append = results("append")
+check(append["workload"] == "benchmark-append.rb" and
+      append["sha256"] == digest((root / "tools" / append["workload"]).read_bytes()), "append workload")
+check([run["sha256"] for run in append["engines"].values()] ==
+      [old["binary_sha256"], spec["binary_sha256"]], "append interpreters")
+for run in append["engines"].values():
+    check(set(run["bytes"]) == {"5000", "10000", "20000"}, "append sizes")
+    for point in run["bytes"].values():
+        check(len(point["seconds"]) == append["runs"] == 5 and min(point["seconds"]) > 0 and
+              round(median(point["seconds"]) * 1000, 4) == point["median_ms"], "append samples")
+check(old["binary_sha256"] != spec["binary_sha256"] and old["harness"] == spec["harness"],
+      "RubySpec rerun identity")
+check([row["shared"] if row["blood-ruby"][0] == "complete" else None for row in old["files"].values()]
+      == baseline["matches"], "RubySpec baseline file results")
 check(len(baseline["matches"]) == len(spec["files"]) and baseline["files_sha256"] == spec["files_sha256"] ==
       digest("\n".join(spec["files"]).encode()), "RubySpec baseline file order")
 for name, sha in spec["harness"].items():
     check(digest((root / "tools/rubyspec" / name).read_bytes()) == sha, f"RubySpec harness {name}")
 rails = results("redmine")
 check(rails["sha256"] == digest(binary), "Redmine interpreter")
+check(rails["load"]["gzip"]["match"] and rails["load"]["concurrent_map"]["match"],
+      "Rails gzip or concurrent map probe")
 check((dist / "blood-ruby.wasm").read_bytes() == (root / "bin/blood-ruby.wasm").read_bytes(), "WASI")
 components = results("components")
 check(set(components) == {"ruby", "jruby", "truffleruby"}, "component engines")
@@ -76,6 +97,7 @@ check(listed == {path.name for path in files.iterdir() if path.name != "SHA256SU
 with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
     for path in ("tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py",
                  "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/decimal.rb", "tools/rails/locales.rb", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
+                 "results/append.json", "tools/benchmark-append.rb", "tools/compare-append.py",
                  "results/redmine.json", "results/rubyspec.json", "results/rubyspec.md", "results/components.json", "docs/components.md", "lib/blood-ruby-activesupport.rb",
                  "lib/blood_ruby/inflector_ffi.rb", "tools/compare-components.py", "motion/blood-motion.gemspec",
                  "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", "film/announce.rb",
@@ -86,4 +108,4 @@ with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
     for entry in source.getmembers():
         check((entry.isfile() or entry.isdir()) and not entry.name.startswith("/") and ".." not in Path(entry.name).parts, entry.name)
         check("/.env" not in entry.name and "/.git/" not in entry.name, entry.name)
-print("Verified native and browser files, six result sets, component gems, source archive and checksums")
+print("Verified native and browser files, seven result sets, component gems, source archive and checksums")

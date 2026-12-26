@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Project one published RubySpec report into file-order matching counts.
 
-    git show v0.5.0:results/rubyspec.json | python3 site/spec-baseline.py > site/public/spec-base.json
+    python3 site/spec-baseline.py < results/rubyspec-v0.6.0.json > site/public/spec-base.json
 
 Use null for unfinished files. A completed file with no matches has a real zero.
 The digest covers the exact order as well as the names.
@@ -25,7 +25,7 @@ def snapshot(raw):
         raise ValueError("Inconsistent file outcomes")
     return {
         "version": data["versions"]["blood-ruby"]["runtime"],
-        "reference": data["versions"]["ruby"], "sources": data["sources"],
+        "reference": data["versions"]["ruby"], "sources": data["sources"], "harness": data["harness"],
         "files_sha256": inventory, "report_sha256": hashlib.sha256(raw).hexdigest(),
         "matches": shared,
     }

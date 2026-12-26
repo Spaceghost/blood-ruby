@@ -30,13 +30,20 @@ try {
     return value
   }
   await result()
-  const cases = {facets:'◆ RUBY',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
+  const cases = {facets:'◆ RUBY',gzip:'CRC32 4b4c9b1b\nVerified 1800 entries',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
   for (const [id, part] of Object.entries(cases)) {
     await page.click('[data-example="'+id+'"]')
     assert((await result()).includes(part))
+    const preview = new URL(await page.getAttribute('#example-link','href'))
+    assert.equal(preview.pathname,new URL(url).pathname)
+    assert.equal(preview.search,'?example='+id)
+    assert.equal(preview.hash,'#play')
   }
   await page.click('#dump')
   assert((await result('Compiled')).includes('Op.Call'))
+  await page.fill('#code','p [Time.now.to_i, Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond), Process.respond_to?(:pid)]')
+  await page.click('#run')
+  assert.equal(await result(),'[0, 0, false]\n')
   await page.fill('#code','puts (1..100).sum')
   await page.press('#code','Control+Enter')
   assert.equal(await result(),'5050\n')
@@ -54,6 +61,16 @@ try {
   assert((await result('Exit 1')).includes('Stopped'))
   await page.click('#reset')
   await result()
+  await page.click('[data-example="gzip"]')
+  await page.fill('#code','puts "draft"')
+  const original = new URL(await page.getAttribute('#example-link','href'))
+  assert.equal(original.search,'?example=gzip')
+  await page.goto(original.href)
+  assert((await result()).includes(cases.gzip))
+  assert.equal(await page.getAttribute('[data-example="gzip"]','aria-pressed'),'true')
+  original.searchParams.set('example','constructor')
+  await page.goto(original.href)
+  assert((await result()).includes(cases.facets))
   await page.click('[data-metric="compat"]')
   assert.match(await page.textContent('#runtimes'),/680 \/ 680/)
   await page.selectOption('#sample','method')
@@ -78,6 +95,8 @@ try {
   await expectSpecs(specs.summary)
   const base = await page.evaluate(async () => (await fetch('/blood-ruby/spec-base.json')).json())
   assert.equal(base.files_sha256,specs.files_sha256)
+  assert.deepEqual(base.harness,specs.harness)
+  assert((await page.getAttribute('#spec-base','href')).endsWith('/v'+specs.versions['blood-ruby'].runtime+'/results/rubyspec-v'+base.version+'.md'))
   const delta = specs.summary.shared-base.matches.reduce((sum,x)=>sum+(x??0),0)
   assert((await page.textContent('#spec-delta')).includes(formatted(delta)+' matching passes'))
   const rows = Object.values(specs.files)
@@ -177,6 +196,9 @@ try {
   const detail = await page.textContent('#load-summary')
   assert(detail.includes(formatted(progress.locales.values)))
   assert(detail.includes('BigDecimal '+progress.decimal.version))
+  assert(detail.includes('opt-in concurrent map adapter'))
+  assert(progress.load.gzip.match && detail.includes('gzip round trip passed'))
+  assert(progress.load.concurrent_map.match)
   assert.equal(await page.textContent('#rail-figure'), progress.summary.replay.underscore.speedup.toFixed(2)+'×')
   for (const metric of ['pages','fresh','warm','replay']) {
     await page.click('[data-rails="'+metric+'"]')

@@ -2,6 +2,16 @@ const $ = id => document.getElementById(id)
 const code = $('code')
 const examples = {
   facets: code.value,
+  gzip: `require "zlib"
+
+stones = [:ruby, :garnet, :spinel].product([7, 19, 42])
+wire = Marshal.dump(stones * 200)
+packet = Zlib.gzip(wire, level: 9)
+payload = Zlib.gunzip(packet)
+
+puts "#{wire.bytesize} bytes → #{packet.bytesize} bytes"
+puts "CRC32 #{Zlib.crc32(payload).to_s(16)}"
+puts "Verified #{Marshal.load(payload).size} entries" if payload == wire`,
   scanner: `require "strscan"
 
 scan = StringScanner.new("◆ ruby 42, garnet 19, spinel 7")
@@ -150,6 +160,11 @@ function choose(next) {
   example = next
   document.querySelectorAll('[data-example]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.example===next))
   $('filename').textContent = next+'.rb'
+  // Share only the built-in program name. Drafts stay in this tab.
+  const link = new URL(location.pathname,location.origin)
+  link.searchParams.set('example',next)
+  link.hash = 'play'
+  $('example-link').href = link
   code.value = drafts[next]
   code.scrollTo(0,0)
   highlight()
@@ -189,4 +204,5 @@ for (const id of ['copy','copy-result']) {
     pending = setTimeout(()=>b.textContent=label,1400)
   }
 }
-choose('facets')
+const requested = new URLSearchParams(location.search).get('example')
+choose(Object.hasOwn(examples,requested) ? requested : 'facets')

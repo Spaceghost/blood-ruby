@@ -15,8 +15,8 @@ Keep the default source for Rails and the rest of your dependencies.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.5.0", require: false
-  gem "blood-ruby-activesupport", "0.5.0"
+  gem "blood-ruby-inflector", "0.6.0", require: false
+  gem "blood-ruby-activesupport", "0.6.0"
 end
 ```
 
@@ -34,10 +34,10 @@ BloodRuby::ActiveSupport.enabled?(:titleize)    # => true
 
 | Tested runtime on x86-64 Linux | How it loads | Recommended selection |
 | --- | --- | --- |
-| CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | 23 methods on 3.2+, 22 on 3.1 |
+| CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | 24 methods on 3.2+, 23 on 3.1 |
 | JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | 14 methods covering naming, whitespace, indentation and truncation |
-| TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `pluralize`, `singularize`, `underscore`, `camelize`, `humanize`, `titleize`, `squish`, `squish!`, `indent`, `indent!`, `strip_heredoc`, `truncate_words` and `truncate_bytes` |
-| Blood Ruby 0.6.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 19 methods, with the three ERB helpers available on request |
+| TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `pluralize`, `singularize`, `underscore`, `humanize`, `titleize`, `squish`, `squish!`, `indent`, `indent!`, `strip_heredoc`, `truncate_words` and `truncate_bytes` |
+| Blood Ruby 0.7.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 20 methods, with the three ERB helpers available on request |
 
 The prebuilt packages target x86-64 Linux with glibc 2.31 or newer.
 On that target CRuby and JRuby can use the prebuilt gems without installing
@@ -48,10 +48,10 @@ On a different platform, build from source with a supported Blood toolchain
 and test locally. The Java package requires a compatible `libbru` on other
 hosts. Platforms outside the table have not been verified.
 
-Use component gems 0.4.0 with Blood Ruby 0.4 and 0.5. Newer gems need the
-built-in indentation functions added in Blood Ruby 0.6.
+Use component gems 0.4.0 with Blood Ruby 0.4 and 0.5, and 0.5.0 with
+Blood Ruby 0.6. The 0.6.0 gems use the byte repair routines in Blood Ruby 0.7.
 
-On JRuby, the default selection adds `parameterize` to the TruffleRuby list. Use
+On JRuby, the default selection adds `camelize` and `parameterize` to the TruffleRuby list. Use
 `BloodRuby::ActiveSupport::DEFAULTS` to inspect the local selection.
 Runtime-specific defaults reflect the measured cost of crossing the FFI
 boundary. Test with your own data before changing them.
@@ -97,7 +97,8 @@ the Rails contract requires identity. String subclasses, including
 | `underscore`, `camelize` | ASCII identifiers, module names and slash paths | Custom acronyms, alternate locale rules, non-ASCII text |
 | `humanize`, `titleize` | Default English labels, capitalization and `keep_id_suffix` | Custom human rules, acronyms and non-ASCII text |
 | `parameterize` | ASCII text with `-`, `_` or no separator, with or without case folding | Transliteration, custom separators, binary strings |
-| `blank?` | ASCII and Unicode whitespace | Invalid encodings |
+| `blank?` | ASCII and Unicode whitespace | Invalid encodings and custom `empty?` implementations |
+| `ActiveSupport::Multibyte::Unicode.tidy_bytes` | Preserve valid UTF-8, repair stray Windows-1252 bytes and honor forced conversion | Unsupported encodings and String subclasses |
 | `squish`, `squish!` | Collapse whitespace, including Unicode spaces. The bang form returns the receiver. | NULs and mutation of frozen strings |
 | `indent`, `indent!` | UTF-8 lines with inferred indentation or a space or tab, including the empty-line option | Other prefix strings, unusual widths, frozen mutation |
 | `strip_heredoc` | Space and tab prefixes, with line endings and frozen state preserved | Unsupported encodings |
@@ -135,22 +136,22 @@ tools/build-components.sh
 export GEM_HOME="$(mktemp -d)"
 export GEM_PATH="$GEM_HOME"
 gem install activesupport -v 7.2.4 --no-document
-gem install --local --no-document pkg/components/blood-ruby-inflector-0.5.0.gem
-gem install --local --no-document pkg/components/blood-ruby-activesupport-0.5.0.gem
+gem install --local --no-document pkg/components/blood-ruby-inflector-0.6.0.gem
+gem install --local --no-document pkg/components/blood-ruby-activesupport-0.6.0.gem
 ruby tools/check-components.rb
 ruby tools/test-inflector.rb
 bin/blood-ruby tools/check-components.rb
 ```
 
 [The upstream Rails test runner](../tools/rails/README.md#test-the-adapter-against-upstream-rails)
-also runs four Rails test files on 7.2.4, 8.0.5.2 and 8.1.4.1. On CRuby
-4.1.0, all 1,909 tests and 7,522 assertions passed in each configuration
+also runs six Rails test files on 7.2.4, 8.0.5.2 and 8.1.4.1. On CRuby
+4.1.0, all 2,182 tests and 9,207 assertions passed in each configuration
 with zero skips.
 
 The direct API check runs on all four interpreters. The ActiveSupport
 comparison suite runs inside the host Rails runtime. Across 14 combinations
-of engine and ActiveSupport version, the 0.5.0 pre-release check compared
-356,555 results per combination, including opt-in and custom rule cases.
+of engine and ActiveSupport version, the 0.6.0 pre-release check compared
+361,807 results per combination, including opt-in and custom rule cases.
 Passing a Redmine source
 directory adds real identifiers to its randomized strings and edge cases.
 For a local Bundler installation, put the two gems in `vendor/cache` and

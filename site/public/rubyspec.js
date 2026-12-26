@@ -28,10 +28,11 @@ function explore(data,baseline) {
   const revision = data.sources.spec.commit
   const change = $('spec-change')
   // Each entry is a count or null (file did not finish). Only compare
-  // reports using the same upstream revisions and ordered file inventory.
+  // reports using the same harness, upstream revisions and ordered inventory.
   const compare = baseline && baseline.files_sha256 === data.files_sha256 &&
     baseline.matches?.length === Object.keys(data.files).length &&
     baseline.reference?.ruby === versions.ruby.ruby &&
+    Object.entries(data.harness).every(([path,sha])=>baseline.harness?.[path] === sha) &&
     ['spec','mspec'].every(k=>baseline.sources?.[k]?.commit === data.sources[k].commit)
   const files = Object.entries(data.files).map(([path,row],i)=>({
     path, shared:row.shared, previous:compare ? baseline.matches[i] : null,
@@ -45,8 +46,8 @@ function explore(data,baseline) {
     unfinished:f=>f.previous!==null && f.blood.incomplete
   }
   if (compare) {
-    $('spec-base').href = 'https://github.com/Spaceghost/blood-ruby/blob/v'+encodeURIComponent(baseline.version)+'/results/rubyspec.md'
-    $('spec-base').textContent = 'Since v'+baseline.version+' ↗'
+    $('spec-base').href = 'https://github.com/Spaceghost/blood-ruby/blob/v'+encodeURIComponent(versions['blood-ruby'].runtime)+'/results/rubyspec-v'+encodeURIComponent(baseline.version)+'.md'
+    $('spec-base').textContent = 'v'+baseline.version+' rerun ↗'
     document.querySelector('.spec-compare').hidden = false
   }
   let suite = '', outcome = 'all', visible = [], current = 0, cols = 1, rows = 1

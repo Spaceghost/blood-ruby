@@ -62,7 +62,7 @@
 <main id="top">
   <section class="hero" aria-labelledby="title">
     <div class="hero-text">
-      <div class="micro edition"><span class="ink">v0.6.0</span> Experimental interpreter</div>
+      <div class="micro edition"><span class="ink">v0.7.0</span> Experimental interpreter</div>
       <h1 id="title" aria-label="blood-ruby">blood<span>-ruby</span></h1>
       <p class="line">A Ruby interpreter written in <a href="https://blood-lang.org">Blood</a>.</p>
       <p class="intro">Run scripts and pure Ruby gems on Linux. Try the same bytecode VM in your browser.</p>
@@ -92,6 +92,7 @@
     </div>
     <div class="tabs" aria-label="Example programs">
       <button data-example="facets" aria-pressed="true">Facets</button>
+      <button data-example="gzip" aria-pressed="false">Gzip</button>
       <button data-example="closures" aria-pressed="false">Closures</button>
       <button data-example="inheritance" aria-pressed="false">Classes</button>
       <button data-example="primes" aria-pressed="false">Primes</button>
@@ -129,7 +130,7 @@ end</textarea>
       </div>
     </div>
     <noscript>Enable JavaScript to run examples, or download the command line build below.</noscript>
-    <p class="hint">Edit the source and run it again. Choose <b>Bytecode</b> to see the instructions the VM executes.</p>
+    <p class="hint">Edit the source and run it again. Choose <b>Bytecode</b> to see the instructions the VM executes. <a id="example-link" class="text-link" href="?example=facets#play" target="_blank" rel="noopener">Link to the original example ↗</a></p>
   </section>
 
   <section id="compare" class="section">
@@ -285,8 +286,8 @@ end</textarea>
         <button id="assay-copy" class="text-link" hidden>Copy Gemfile block</button>
       </div>
       <pre tabindex="0" aria-label="Bundler example"><code id="assay-source"><span class="kw">source</span> <span class="str">"https://spacegho.st/blood-ruby/"</span> <span class="kw">do</span>
-  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.5.0"</span>, require: <span class="kw">false</span>
-  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.5.0"</span>
+  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.6.0"</span>, require: <span class="kw">false</span>
+  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.6.0"</span>
 <span class="kw">end</span></code></pre>
     </div>
     <div class="links">
@@ -440,10 +441,10 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
       <summary>Install the ActiveSupport gems</summary>
       <p>Add the <a href="#activesupport">Gemfile block</a> for automatic platform selection. For an offline install, download the adapter and one inflector package. The Linux and Java builds target x86-64 Linux with glibc. TruffleRuby uses the source gem.</p>
       <div class="links">
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.5.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.5.0-java.gem">JRuby on Linux ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.5.0.gem">Source gem ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.5.0.gem">ActiveSupport adapter .gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.6.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.6.0-java.gem">JRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.6.0.gem">Source gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.6.0.gem">ActiveSupport adapter .gem ↓</a>
         <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/docs/components.md">Install and opt in ↗</a>
       </div>
     </details>

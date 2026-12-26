@@ -46,7 +46,12 @@ async function render() {
   $('rails-label').textContent = `${data.utc.slice(0,10)} UTC / Redmine ${versions.redmine.split('.stable')[0]} / Rails ${versions.rails} / CRuby ${cruby} / SQLite ${versions.sqlite}`
   $('parser-summary').textContent = 'Ruby files compiled by the VM — ' + Object.entries(parser)
     .map(([key, p])=>`${labels[key]||key} ${p.blood_ruby}/${p.ruby}`).join(', ')+'.'
-  $('load-summary').textContent = loadStatus(data.load.redmine,'App boot')+' '+loadStatus(data.load.inflector,'The Rails inflector')
+  const load = data.load
+  const notes = [loadStatus(load.redmine,'Stock app boot')]
+  if (load.redmine_map) notes.push(loadStatus(load.redmine_map,'Boot with the opt-in concurrent map adapter'))
+  notes.push(loadStatus(load.inflector,'The Rails inflector'))
+  if (load.gzip) notes.push(loadStatus(load.gzip,'The 11,000-byte ActiveSupport gzip round trip'))
+  $('load-summary').textContent = notes.join(' ')
   const comparison = data.inflections
   if (comparison && data.installed) {
     $('load-summary').textContent += ` Blood Ruby matched ${number(comparison.comparisons)} inflector results per mode and all ${number(data.installed.observations)} checks with the installed adapter.`
