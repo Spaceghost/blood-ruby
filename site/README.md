@@ -17,12 +17,17 @@ It restores the pinned packages in `site/gem-history.sha256` on a clean
 build. Keep this list up to date as releases ship so existing lockfiles
 continue to work.
 The site build assembles a static tree using the current source, the native CLI,
-the WASI playground and the checked-in results. Rerun `make compare` after VM changes
-and [the Redmine suite](../tools/rails/README.md) to refresh the charts. Keep
+the WASI playground and the checked-in results. After VM changes rerun
+`make compare`, [the Redmine suite](../tools/rails/README.md) and
+[`tools/rubyspec/run --report`](../tools/rubyspec/README.md). Keep
 the same native binary for the measurements and the download. Use
 `site/build.sh --skip-compile` to package an already measured build.
 `python3 site/check-build.py` verifies that the packaged Linux executable,
-component gems and published samples have matching hashes.
+component gems, RubySpec harness and published samples have matching hashes.
+
+The [RubySpec explorer](https://spacegho.st/blood-ruby#rubyspec) uses one
+mark per source file. Filters update both engines and the shared example
+count. Click a mark or use the arrow keys to inspect the pinned source.
 
 For a new component release, build the Linux and Java gems with
 `tools/build-components.sh --platforms`, install them in the target runtimes,

@@ -6,7 +6,7 @@ export LC_ALL=C
 if [[ ${1:-} != --skip-compile ]]; then make build wasm; fi
 dir=site/dist
 mkdir -p "$dir/files" "$dir/results"
-cp results/{single,batch,bootstrap,redmine,components}.json "$dir/results/"
+cp results/{single,batch,bootstrap,redmine,components,rubyspec}.json "$dir/results/"
 cp -a site/public/. "$dir/"
 # The film is a fixed release, even as newer measurements ship. Reuse the
 # locally rendered edition or the same verified file from the project release.
@@ -26,10 +26,10 @@ tools/build-components.sh
 mkdir -p "$dir/gems"
 # Use the exact platform binaries measured by the component benchmark.
 # Run tools/build-components.sh --platforms to prepare a new release.
-for name in blood-ruby-activesupport-0.3.0.gem blood-ruby-inflector-0.3.0{,-java,-x86_64-linux-gnu}.gem; do
+for name in blood-ruby-activesupport-0.4.0.gem blood-ruby-inflector-0.4.0{,-java,-x86_64-linux-gnu}.gem; do
     file="pkg/components/$name"
     if [[ ! -f "$file" ]]; then
-        curl -fLsS --retry 3 "https://github.com/Spaceghost/blood-ruby/releases/download/v0.3.0/$name" -o "$file.part"
+        curl -fLsS --retry 3 "https://github.com/Spaceghost/blood-ruby/releases/download/v0.4.0/$name" -o "$file.part"
         mv "$file.part" "$file"
     fi
     python3 - "$file" <<'PY'
@@ -53,6 +53,7 @@ trap 'rm -r "$src_metadata"' EXIT
 sed 's|(site/public/blood-ruby.png)|(https://spacegho.st/blood-ruby/blood-ruby.png)|' README.md > "$src_metadata/README.md"
 sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
          bench/*.rb bench/expected.json results/*.json results/*.md tools/*.sh tools/*.py tools/*.rb tools/zruby-revision tools/release tools/portable-cc
+         tools/rubyspec/{run,*.rb,*.py,README.md}
          tools/rails/{redmine,Redmine.lock,*.sh,*.rb,*.py,README.md} docs/*.md blood-ruby-*.gemspec lib/*.rb lib/blood_ruby/*.rb
          ext/blood_ruby_inflector/{*.rb,*.c,*.blood.in} gem/RELEASE.md
          film/{README.md,*.sh,*.rb,*.py,*.mjs,*.in,*.ffgraph,*.frag,*.glsl,*.c,clang,Containerfile,contact.flac}

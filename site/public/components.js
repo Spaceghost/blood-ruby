@@ -4,6 +4,15 @@ const $ = id => document.getElementById(id)
 const engines = {ruby:'CRuby', jruby:'JRuby', truffleruby:'TruffleRuby'}
 const descriptions = {
   issue_card: 'Turn an issue into a slug, a short summary, a field label and a model title. Five string calls, timed together.',
+  pluralize: 'Make Redmine model paths plural with the default English inflections.',
+  singularize: 'Convert plural table names back to singular names.',
+  tableize: 'Rails converts constants to table names. The adapter accelerates the calls to underscore and pluralize.',
+  classify: 'Rails derives model constants from table names. The adapter accelerates singularize and camelize.',
+  dasherize: 'Replace underscores with dashes in model paths.',
+  truncate: 'Shorten issue subjects to 20 characters including the omission.',
+  remove: 'Remove spaces from each issue subject.',
+  'remove!': 'Copy each issue subject, then remove spaces in place.',
+  html_escape_once: 'Escape HTML in issue records while preserving existing entities.',
   underscore: 'Convert model constants to underscored paths.',
   camelize: 'Build class names from model paths.',
   humanize: 'Turn database field names into labels.',
@@ -92,7 +101,7 @@ function chart(data) {
   function select(engine, previous = selector.value) {
     host = engine
     for (const btn of buttons) btn.setAttribute('aria-pressed',String(btn.dataset.host===engine))
-    const enabled = data[engine].enabled
+    const enabled = Object.keys(data[engine].summary).filter(name=>name!=='issue_card' && data[engine].summary[name].enabled)
     const options = ['issue_card',...enabled].map(name=>new Option(name==='issue_card'?'Issue card':name,name))
     selector.replaceChildren(...options)
     selector.value = enabled.includes(previous) ? previous : 'issue_card'

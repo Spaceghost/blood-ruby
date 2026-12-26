@@ -51,6 +51,7 @@
   <nav aria-label="Sections">
     <a href="#play">Playground</a>
     <a href="#compare">Results</a>
+    <a href="#rubyspec">RubySpec</a>
     <a href="#activesupport">Gems</a>
     <a href="#rails">Rails</a>
     <a href="#film">Film</a>
@@ -61,7 +62,7 @@
 <main id="top">
   <section class="hero" aria-labelledby="title">
     <div class="hero-text">
-      <div class="micro edition"><span class="ink">v0.3.0</span> Experimental interpreter</div>
+      <div class="micro edition"><span class="ink">v0.4.0</span> Experimental interpreter</div>
       <h1 id="title" aria-label="blood-ruby">blood<span>-ruby</span></h1>
       <p class="line">A Ruby interpreter written in <a href="https://blood-lang.org">Blood</a>.</p>
       <p class="intro">Run scripts and pure Ruby gems on Linux. Try the same bytecode VM in your browser.</p>
@@ -155,9 +156,75 @@ end</textarea>
     </div>
     <p id="method" class="hint">Local measurements from Linux on an Intel Core i7-9700K.</p>
     <div class="links">
+      <a class="text-link" href="#rubyspec">Explore RubySpec ↓</a>
       <a class="text-link" href="/blood-ruby/live.html">Play the benchmark film ↗</a>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/main/results">Full report and raw data ↗</a>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/main/tools">Reproduce the run ↗</a>
+    </div>
+  </section>
+
+  <section class="section" id="rubyspec" aria-labelledby="spec-title">
+    <div class="section-head">
+      <h2 id="spec-title">RubySpec</h2>
+      <p>How much Ruby behaves the same?<br>Inspect the upstream specs, one file at a time.</p>
+    </div>
+    <div class="spec-report" hidden>
+      <div class="spec-controls">
+        <div class="tabs" role="group" aria-label="RubySpec suite">
+          <button data-suite="" aria-pressed="true">All</button>
+          <button data-suite="language" aria-pressed="false">Language</button>
+          <button data-suite="core" aria-pressed="false">Core</button>
+          <button data-suite="library" aria-pressed="false">Library</button>
+          <button data-suite="command_line" aria-pressed="false">CLI</button>
+        </div>
+        <label class="micro" for="spec-search">Find files
+          <input id="spec-search" type="search" placeholder="core/string" spellcheck="false" autocomplete="off">
+        </label>
+      </div>
+      <div class="spec-totals" aria-live="polite" aria-atomic="true">
+        <div>
+          <div class="micro">Matching passes</div>
+          <strong id="spec-matches"></strong>
+          <div class="micro" id="spec-count"></div>
+        </div>
+        <table aria-label="RubySpec results for the selected files">
+          <thead><tr><th>Outcome</th><th id="spec-blood"></th><th id="spec-ruby"></th></tr></thead>
+          <tbody id="spec-stats"></tbody>
+        </table>
+      </div>
+      <p class="hint" id="spec-explain">A match needs the same passing example and expectation count in a completed file on both engines. Guards and load errors change how many examples run. These totals cover the selected files.</p>
+      <div class="spec-key" role="group" aria-label="Filter files by Blood Ruby result">
+        <button data-outcome="all" aria-pressed="true">All files <b></b></button>
+        <button data-outcome="clean" aria-pressed="false">Passed <b></b></button>
+        <button data-outcome="issues" aria-pressed="false">Failures or errors <b></b></button>
+        <button data-outcome="partial" aria-pressed="false">Incomplete <b></b></button>
+        <button data-outcome="empty" aria-pressed="false">No results <b></b></button>
+      </div>
+      <div class="spec-field">
+        <canvas id="spec-map" tabindex="0" role="slider" aria-label="Choose a RubySpec file" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" aria-describedby="spec-instructions"></canvas>
+        <p id="spec-empty" hidden>No files match this filter. <button class="text-link" id="spec-clear">Clear filters</button></p>
+      </div>
+      <div class="spec-pick">
+        <div aria-live="polite">
+          <a id="spec-file" class="text-link"></a>
+          <p id="spec-detail"></p>
+        </div>
+        <div class="spec-step">
+          <button id="spec-prev" aria-label="Previous spec file">←</button>
+          <span class="micro" id="spec-index"></span>
+          <button id="spec-next" aria-label="Next spec file">→</button>
+        </div>
+      </div>
+      <p class="hint" id="spec-instructions">Each mark is one file. Pick a mark or use the arrow keys. An incomplete file may have reported examples before a load error, timeout or interruption.</p>
+      <div class="spec-source">
+        <div id="spec-revision" class="micro"></div>
+        <a class="text-link" id="spec-link" href="#rubyspec">Link to this result ↗</a>
+      </div>
+    </div>
+    <div class="links">
+      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/results/rubyspec.md">RubySpec report ↗</a>
+      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/main/tools/rubyspec">Run the suite ↗</a>
+      <a class="text-link" href="/blood-ruby/results/rubyspec.json">Per-file counts ↓</a>
     </div>
   </section>
 
@@ -201,8 +268,8 @@ end</textarea>
         <button id="assay-copy" class="text-link" hidden>Copy Gemfile block</button>
       </div>
       <pre tabindex="0" aria-label="Bundler example"><code id="assay-source"><span class="kw">source</span> <span class="str">"https://spacegho.st/blood-ruby/"</span> <span class="kw">do</span>
-  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.3.0"</span>, require: <span class="kw">false</span>
-  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.3.0"</span>
+  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.4.0"</span>, require: <span class="kw">false</span>
+  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.4.0"</span>
 <span class="kw">end</span></code></pre>
     </div>
     <div class="links">
@@ -344,7 +411,7 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
       <summary>What runs today?</summary>
       <p>The VM runs methods, blocks, classes, modules, closures, exceptions, regular expressions, large integers and exact rationals. It now handles binary strings and selected encodings. The parser, compiler, VM and garbage collector are written in Blood.</p>
       <p id="bootstrap-summary"></p>
-      <p>Use the Linux build to install and execute pure Ruby gems. Thread, Fiber, loading native CRuby extensions and much of the standard library remain unsupported. The browser runs with no access to your files or installed gems.</p>
+      <p>Try <code>File.open</code>, <code>Dir.glob</code>, <code>StringIO</code> and fibers. Experimental threads run cooperatively. General CRuby extensions and much of the standard library remain unsupported. The browser uses a private in-memory filesystem.</p>
     </details>
     <details>
       <summary>Install a gem on blood-ruby</summary>
@@ -356,10 +423,10 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
       <summary>Install the ActiveSupport gems</summary>
       <p>Add the <a href="#activesupport">Gemfile block</a> for automatic platform selection. For an offline install, download the adapter and one inflector package. The Linux and Java builds target x86-64 Linux with glibc. TruffleRuby uses the source gem.</p>
       <div class="links">
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.3.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.3.0-java.gem">JRuby on Linux ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.3.0.gem">Source gem ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.3.0.gem">ActiveSupport adapter .gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.4.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.4.0-java.gem">JRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.4.0.gem">Source gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.4.0.gem">ActiveSupport adapter .gem ↓</a>
         <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/docs/components.md">Install and opt in ↗</a>
       </div>
     </details>

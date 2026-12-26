@@ -325,3 +325,71 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
 }
 @media(max-width:700px){nav a[href="#activesupport"]{display:none}}
 @media(max-width:440px){#components-title{font-size:11.7vw}.assay-axis{font-size:8px}.assay-controls .tabs{gap:16px}}
+/* One printed mark per RubySpec file. */
+.spec-controls,.spec-pick:not([hidden]),.spec-step,.spec-key{display:flex;align-items:center;justify-content:space-between;gap:20px}
+.spec-controls{border-block:1px solid var(--rule);padding:16px 0;flex-wrap:wrap}
+.spec-controls .tabs{margin:0}
+.spec-controls label{display:flex;gap:15px;align-items:center;min-width:0}
+#spec-search{width:min(51vw,260px);background:transparent;border:0;border-bottom:1px solid var(--red);border-radius:0;color:var(--paper);padding:7px 1px;font:14px var(--mono)}
+#spec-search::placeholder{color:var(--dim)}
+.spec-report [aria-pressed=true]{color:var(--red)}
+.spec-totals{display:grid;grid-template-columns:38% minmax(0,1fr);align-items:center;gap:6%;padding:25px 0 20px}
+.spec-totals>div{position:relative;isolation:isolate}
+.spec-totals>div::after{content:"";position:absolute;inset:-5% 0 -5% -5%;z-index:-1;pointer-events:none;
+  background:repeating-linear-gradient(52deg,#d613158f 0 1px,transparent 1px 5px),radial-gradient(ellipse at 55% 60%,#a8161a82,transparent 70%);
+  mask-image:radial-gradient(ellipse closest-side at 46% 50%,black 10%,transparent)}
+#spec-matches{display:block;font:400 clamp(70px,9.2vw,141px)/1.14 var(--display);letter-spacing:.005em;color:var(--ink);margin:.08em 0 .12em -.025em}
+@media(forced-colors:none){
+  #spec-map,#spec-matches{mask-image:url(press.png);mask-size:238px 238px}
+}
+.spec-totals table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+.spec-totals thead{border-bottom:1px solid var(--rule)}
+.spec-totals tr+tr{border-top:1px dotted var(--rule)}
+.spec-totals tbody tr:last-child{border-top:1px solid var(--rule)}
+.spec-totals td,.spec-totals th{text-align:right;padding:6px 0 6px 10px}
+.spec-totals th{font-weight:400;color:var(--muted)}
+.spec-totals th:first-child{text-align:left;padding-left:0}
+.spec-totals :is(th,td):nth-child(2){color:#ff5352}
+#spec-explain{margin:0;max-width:108ch}
+.spec-key{flex-wrap:wrap;justify-content:start;gap:10px clamp(20px,3vw,54px);border-top:1px dashed var(--rule);padding:22px 0 16px;margin-top:26px;font-size:13px}
+.spec-key button{display:flex;align-items:center;gap:.6em;padding:5px 0;white-space:nowrap}
+.spec-key button+button::before{content:"";width:9px;height:9px;background:#ffe6bd}
+.spec-key button[data-outcome=issues]::before{background:none;border:3px solid #ff292a}
+.spec-key button[data-outcome=partial]::before{background:#ac5351;width:4px;margin:0 2px;transform:skew(-30deg)}
+.spec-key button[data-outcome=empty]::before{height:2px;background:#887b6e}
+.spec-key b{font-weight:400;color:var(--dim)}
+.spec-key button[aria-pressed=true] b{color:inherit}
+.spec-field{min-height:32px}
+#spec-map{width:100%;height:auto;cursor:crosshair;vertical-align:middle}
+#spec-map:focus-visible{outline-offset:3px}
+.spec-field:has(#spec-map:focus-visible){outline:2px solid var(--paper);outline-offset:4px}
+#spec-empty{font-size:14px;color:var(--muted);padding-block:14px}
+.spec-pick{border-block:1px dashed var(--rule);margin-top:20px;min-height:100px;padding:15px 0}
+.spec-pick>div:first-child{min-width:0}
+#spec-file{overflow-wrap:anywhere;border:0;font-size:15px;color:var(--paper);text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--red)}
+#spec-file:hover{color:var(--red)}
+#spec-detail{color:var(--muted);font-size:12px;margin-top:7px}
+.spec-step{gap:14px;flex-shrink:0;white-space:nowrap}
+.spec-step button{font:22px var(--mono);color:var(--red);padding:4px;min-width:34px;min-height:42px}
+.spec-step button:hover{color:var(--paper)}
+.spec-step button:disabled{color:var(--dim);opacity:.55;cursor:default}
+#spec-instructions{margin-top:12px}
+.spec-source{display:flex;gap:12px 22px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:16px}
+#spec-link{font-size:13px}#spec-link[hidden]{display:none}
+@media(max-width:1100px){nav{gap:2vw}}
+@media(max-width:950px){.spec-key{gap:7px 25px}nav{gap:13px}}
+@media(max-width:830px){nav a[href="#rubyspec"]{display:none}.spec-totals{grid-template-columns:33% 1fr;gap:4%}.spec-totals table{font-size:13px}}
+@media(max-width:740px){
+  .spec-controls{gap:12px}.spec-controls label{justify-content:space-between;width:100%}#spec-search{width:64%;font-size:16px}
+  .spec-totals{grid-template-columns:1fr;gap:22px}.spec-totals>div{justify-self:start}.spec-totals>div::after{inset:-5% -20%}
+  .spec-key{font-size:12px;gap:6px 20px}.spec-pick{align-items:flex-start;flex-direction:column;gap:12px}
+  .spec-step{align-self:stretch}.spec-step button{padding:0 10px;border:1px solid var(--rule)}
+  #spec-file{font-size:13px}
+}
+@media(max-width:460px){
+  .spec-controls .tabs{gap:12px;font-size:11px}
+  .spec-totals table{font-size:12px}.spec-totals th{line-height:1.35}
+  .spec-key{gap:2px 14px;justify-content:space-between;font-size:11px}
+  .spec-key button{gap:.45em;min-height:34px}
+}
+@media(max-width:385px){.spec-totals table{font-size:11px}.spec-controls .tabs{gap:10px;font-size:10px}nav{gap:9px}}

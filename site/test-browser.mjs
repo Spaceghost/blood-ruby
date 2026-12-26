@@ -40,6 +40,12 @@ try {
   await page.fill('#code','puts (1..100).sum')
   await page.press('#code','Control+Enter')
   assert.equal(await result(),'5050\n')
+  await page.fill('#code','require "stringio"\nio=StringIO.new\nio.puts "garnet"\nio.rewind\nputs io.read')
+  await page.click('#run')
+  assert.equal(await result(),'garnet\n')
+  await page.fill('#code','File.open("sample.rb","w") { |f| f.puts "gem" }\np Dir["*.rb"]\nputs File.read("sample.rb")')
+  await page.click('#run')
+  assert.equal(await result(),'["sample.rb"]\ngem\n')
   await page.fill('#code','puts (')
   await page.click('#run')
   assert((await result('Exit 1')).includes('SyntaxError'))
@@ -59,12 +65,60 @@ try {
     assert.match(await page.getAttribute('#program','href'),/fibonacci\.rb$/)
     assert.match(await page.textContent('#units'),metric==='rss' ? /MiB/ : /ms/)
   }
+  const specs = await page.evaluate(async () => (await fetch('/blood-ruby/results/rubyspec.json')).json())
+  const formatted = n=>n.toLocaleString('en-US')
+  const expectSpecs = async data=>{
+    assert.equal(await page.textContent('#spec-matches'),formatted(data.shared))
+    const cells = await page.locator('#spec-stats td').allTextContents()
+    assert.deepEqual(cells,['pass','fail','error','skip','incomplete'].flatMap(key=>
+      ['blood-ruby','ruby'].map(engine=>formatted(data[engine][key]))))
+    assert(!/undefined|NaN/.test(await page.innerText('#rubyspec')))
+  }
+  await page.waitForSelector('#spec-map')
+  await expectSpecs(specs.summary)
+  for(const suite of ['language','library','command_line','core']) {
+    await page.click('[data-suite="'+suite+'"]')
+    await expectSpecs(specs.groups[suite])
+  }
+  await page.fill('#spec-search','core/string/')
+  await expectSpecs(specs.groups['core/string'])
+  await page.fill('#spec-search','core/array/comparison_spec.rb')
+  assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),'1')
+  assert.equal(await page.textContent('#spec-matches'),'10')
+  assert.equal(await page.getAttribute('#spec-file','href'),
+    'https://github.com/ruby/spec/blob/'+specs.sources.spec.commit+'/core/array/comparison_spec.rb')
+  const specLink = new URL(await page.getAttribute('#spec-link','href'))
+  assert.equal(specLink.searchParams.get('spec'),'core/array/comparison_spec.rb')
+  assert.equal(specLink.hash,'#rubyspec')
+  await page.click('[data-outcome=partial]')
+  assert(await page.isVisible('#spec-empty'))
+  await page.click('#spec-clear')
+  await expectSpecs(specs.summary)
+  await page.click('[data-outcome=partial]')
+  assert.equal(await page.textContent('#spec-matches'),'0')
+  assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),String(specs.summary['blood-ruby'].incomplete))
+  await page.click('[data-outcome=all]')
+  await page.press('#spec-map','End')
+  assert(await page.locator('#spec-next').isDisabled())
+  assert.equal(await page.getAttribute('#spec-map','aria-valuenow'),String(Object.keys(specs.files).length))
+  await page.press('#spec-map','Home')
+  assert(await page.locator('#spec-prev').isDisabled())
+  await page.click('#spec-next')
+  assert.equal(await page.getAttribute('#spec-map','aria-valuenow'),'2')
+  await page.press('#spec-map','ArrowDown')
+  assert(Number(await page.getAttribute('#spec-map','aria-valuenow'))>2)
+  await page.click('#spec-map')
+  const chosen = Number(await page.getAttribute('#spec-map','aria-valuenow'))
+  assert(chosen>1000 && chosen<3000)
+  assert.equal(await page.textContent('#spec-file'),Object.keys(specs.files)[chosen-1]+' ↗')
+  console.log('RubySpec totals, core/string, source links, filtering and keyboard navigation passed')
   await page.waitForSelector('.assay-plot')
   const components = await page.evaluate(async () => (await fetch('/blood-ruby/results/components.json')).json())
   assert.deepEqual(Object.keys(components).sort(), ['jruby','ruby','truffleruby'])
   for (const [host, run] of Object.entries(components)) {
     await page.click('[data-host="'+host+'"]')
-    const methods = ['issue_card',...run.enabled]
+    const methods = ['issue_card',...Object.keys(run.summary).filter(n=>n!=='issue_card' && run.summary[n].enabled)]
+    assert.deepEqual(new Set(methods),new Set(['issue_card','classify','tableize',...run.enabled]))
     assert.deepEqual(await page.locator('#assay-op option').evaluateAll(opts=>opts.map(o=>o.value)),methods)
     for (const name of methods) {
       await page.selectOption('#assay-op',name)
@@ -113,6 +167,11 @@ try {
     assert.equal(content,width,'overflow at '+width)
   }
   if (!process.env.POSTER) assert.deepEqual(failures,[])
+  await page.goto(specLink.href)
+  await page.waitForSelector('#spec-map')
+  assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),'1')
+  assert.equal(await page.textContent('#spec-matches'),'10')
+  assert.equal(await page.inputValue('#spec-search'),'core/array/comparison_spec.rb')
   await page.addInitScript(()=>{
     const get = HTMLCanvasElement.prototype.getContext
     HTMLCanvasElement.prototype.getContext = function(kind,...args) {

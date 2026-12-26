@@ -8,7 +8,8 @@ Both builds execute the same register bytecode. No installed Ruby is needed to r
 
 [Watch the announcement](https://spacegho.st/blood-ruby#film) ·
 [Read the Ruby behind the film](film/README.md) ·
-[Replay the latest benchmarks](https://spacegho.st/blood-ruby/live.html)
+[Replay the latest benchmarks](https://spacegho.st/blood-ruby/live.html) ·
+[Check RubySpec coverage](results/rubyspec.md)
 
 ## Build
 
@@ -73,6 +74,11 @@ or enable Git and path sources. Installation alone
 doesn't guarantee a library runs. Run `tools/test-packages.sh --online` to
 test offline installs and the live Bloodshot release with both interpreters.
 
+The installer never runs a gem's `extconf.rb`. It accepts the matching
+`blood-ruby-inflector` source gem because its routines are built into the
+interpreter. Two pinned packages, `cgi` 0.5.2 and `erb` 6.1.0, can use
+their Ruby implementations. Other native extensions remain unsupported.
+
 `File.read` and `File.write` operate on UTF-8 text. `require "json"` provides
 single-argument `JSON.parse` and `JSON.generate` backed by Blood's JSON
 library. The browser uses a fresh in-memory filesystem on every run.
@@ -85,22 +91,23 @@ through your Gemfile or enable individual methods in an initializer.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.3.0", require: false
-  gem "blood-ruby-activesupport", "0.3.0"
+  gem "blood-ruby-inflector", "0.4.0", require: false
+  gem "blood-ruby-activesupport", "0.4.0"
 end
 ```
 
-The adapter supports 13 operations including `titleize`, `parameterize`,
-`squish` and `truncate_bytes`. Linux x86-64 packages for CRuby and JRuby
+The adapter supports 20 operations including `pluralize`, `singularize`,
+`titleize`, `parameterize`, `squish`, `remove` and `truncate_bytes`. Linux x86-64 packages for CRuby and JRuby
 include compiled code. TruffleRuby builds from source. The interpreter
 also provides `require "blood_ruby/inflector"` directly.
 
 On ActiveSupport 8.1.4.1, a five-call workload built from Redmine issue data
-ran **13.40×** faster on CRuby 4.1.0, **2.79×** on JRuby 10.1.3.1 and
-**1.94×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
-For complete requests the measured difference was smaller. A round of six
-Redmine pages on CRuby 3.4.13 took 250.25 ms on stock Rails and 243.17 ms
-with the adapter. Small differences can reflect normal variation.
+ran **13.03×** faster on CRuby 4.1.0, **2.13×** on JRuby 10.1.3.1 and
+**1.79×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
+On the actual Redmine call trace, `pluralize` and `singularize` ran
+4.58× and 5.25× faster on CRuby 3.4.13. Six complete Redmine pages took
+250.22 ms with stock Rails and 253.93 ms with the adapter. The adapter
+was 1.5% slower in this run. Small differences can reflect normal variation.
 
 [Compare the three hosts](results/components.md) · [Install just one method](docs/components.md#enable-one-method)
 
@@ -113,7 +120,11 @@ tests three questions.
 
 - Can the interpreter compile and execute real Ruby libraries? It runs
   Redmine's permission mapper and diff/patch code, plus ActiveSupport
-  text filters, grouping and concerns. The full Rails boot is still blocked.
+  text filters, grouping, concerns and the standalone Rails inflector.
+  It checks 13 inflections on 256 model names with and without the adapter.
+  Blood Ruby with the adapter was 2.95× faster on the warm four-call
+  inflector benchmark and 6.06× faster on text filtering. Full Rails
+  boot still stops at `require "pathname"`.
 - Can a Rails app use part of the VM today? The opt-in adapter runs
   inside CRuby. Stock and component runs use the same six Redmine test files.
 - Does the component speed up the app? The runner times both a replay of
@@ -138,11 +149,44 @@ dispatch, and `src/heap.blood` for memory management.
 
 Try arrays, hashes, iterators, modules, inheritance, exceptions, closures,
 regular expressions, binary strings, exact rationals and big integers.
+File and directory support includes block-scoped `File.open`, `Dir.glob`,
+and `StringIO`. See [the host filesystem tests](tools/test-files.sh) for
+examples with permissions, links and descriptor cleanup.
+Fibers can suspend and resume Ruby frames. Experimental threads share one
+interpreter and run cooperatively. They provide no CPU parallelism.
+Suspension across some native callbacks is still unsupported.
+
 This is a Ruby subset under active development. Expect differences in
-parsing, dispatch, numeric conversions,
-encodings, error messages and the core library. Thread, Fiber, native
-extensions and the full Ruby standard library are unsupported. Run trusted
-programs only. Native execution has no resource limits or security sandbox.
+parsing, dispatch, encodings, exception messages and standard library
+coverage. Run trusted programs only. Native execution has no resource limits
+or security sandbox.
+
+## RubySpec
+
+[Explore individual files](https://spacegho.st/blood-ruby#rubyspec) ·
+[Compare the two engines](results/rubyspec.md) ·
+[Inspect the per-file data](results/rubyspec.json) ·
+[Reproduce the run](tools/rubyspec/README.md)
+
+The suite runs unmodified RubySpec files with upstream MSpec on CRuby 3.4
+and Blood Ruby. Start with a small regression check or choose a directory.
+
+```sh
+tools/rubyspec/run --quick --strict
+tools/rubyspec/run --offline core/string
+tools/rubyspec/run --offline --report
+```
+
+In the 0.4.0 run, **10,401 examples** passed on both engines with equal
+expectation counts. Blood Ruby reported 10,472 passes, 2,608 failures,
+10,795 errors and 91 skips. It completed 2,351 of the 3,798 files.
+The remaining files include 1,439 errors outside examples and 8 timeouts.
+
+The full report covers language, core, library and command-line specs.
+It separates expectations, example results, file errors and timeouts.
+The shared-pass count requires a matching description, occurrence and
+expectation count in a complete file on both engines. RubySpec complements
+the smaller CRuby bootstrap checks in the runtime comparison.
 
 ## Bloodshot for Ruby
 

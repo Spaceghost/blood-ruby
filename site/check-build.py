@@ -32,6 +32,13 @@ with tarfile.open(files / "blood-ruby-linux-x64.tar.gz") as archive:
 check(binary == (root / "bin/blood-ruby").read_bytes(), "binary")
 for name in ("single", "batch", "bootstrap"):
     check(results(name)["executables_sha256"]["blood-ruby"] == digest(binary), name)
+spec = results("rubyspec")
+check(spec["binary_sha256"] == digest(binary), "RubySpec interpreter")
+check(set(spec["versions"]) == {"ruby", "blood-ruby"}, "RubySpec engines")
+check(len(spec["files"]) == spec["summary"]["ruby"]["files"] == spec["summary"]["blood-ruby"]["files"], "RubySpec inventory")
+check(sum(r["shared"] for r in spec["files"].values()) == spec["summary"]["shared"] > 0, "RubySpec shared passes")
+for name, sha in spec["harness"].items():
+    check(digest((root / "tools/rubyspec" / name).read_bytes()) == sha, f"RubySpec harness {name}")
 rails = results("redmine")
 check(rails["sha256"] == digest(binary), "Redmine interpreter")
 check((dist / "blood-ruby.wasm").read_bytes() == (root / "bin/blood-ruby.wasm").read_bytes(), "WASI")
@@ -53,7 +60,7 @@ check(digest((files / movie).read_bytes()) == movie_hash, movie)
 size = (files / movie).stat().st_size
 check(size < 25 * 1024 * 1024, "movie size")
 check(f"'/files/{movie}':{size}" in (root / "site/worker.js").read_text(), "Worker movie size")
-for name in ["components.js", "film/announcement.vtt", "film/poster.jpg", "live.html", "reel.js", "sections.js", "film.js"]:
+for name in ["components.js", "rubyspec.js", "film/announcement.vtt", "film/poster.jpg", "live.html", "reel.js", "sections.js", "film.js"]:
     check((dist / name).read_bytes() == (root / "site/public" / name).read_bytes(), name)
 listed = set()
 for line in (files / "SHA256SUMS").read_text().splitlines():
@@ -62,8 +69,9 @@ for line in (files / "SHA256SUMS").read_text().splitlines():
     listed.add(name)
 check(listed == {path.name for path in files.iterdir() if path.name != "SHA256SUMS"}, "SHA256SUMS")
 with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
-    for path in ("tools/portable-cc", "tools/rails/redmine", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
-                 "results/redmine.json", "results/components.json", "docs/components.md", "lib/blood-ruby-activesupport.rb",
+    for path in ("tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py",
+                 "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
+                 "results/redmine.json", "results/rubyspec.json", "results/rubyspec.md", "results/components.json", "docs/components.md", "lib/blood-ruby-activesupport.rb",
                  "lib/blood_ruby/inflector_ffi.rb", "tools/compare-components.py", "motion/blood-motion.gemspec",
                  "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", "film/announce.rb",
                  "film/contact.flac", "film/plates.sh", "site/public/optics.js", "tools/live.py", *rails["gems"].keys()):
@@ -73,4 +81,4 @@ with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
     for entry in source.getmembers():
         check((entry.isfile() or entry.isdir()) and not entry.name.startswith("/") and ".." not in Path(entry.name).parts, entry.name)
         check("/.env" not in entry.name and "/.git/" not in entry.name, entry.name)
-print("Verified native and browser files, five result sets, component gems, source archive and checksums")
+print("Verified native and browser files, six result sets, component gems, source archive and checksums")

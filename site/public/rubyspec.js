@@ -1,0 +1,186 @@
+// One mark per upstream file. Example counts and file-level outcomes have
+// different denominators. The MSpec reporter computes matching passes.
+const $ = id => document.getElementById(id)
+const number = n => n.toLocaleString('en-US')
+const outcomes = {clean:'#ffe6bd', issues:'#ff292a', partial:'#ac5351', empty:'#887b6e'}
+const status = {load_error:'Error outside an example', signal:'Interrupted', timeout:'Timed out', runner:'Runner error'}
+const labels = {clean:'Passed', issues:'Failures or errors', empty:'No results'}
+const measures = [
+  ['pass','Passed'], ['fail','Failed'], ['error','Errors'], ['skip','Skipped'], ['incomplete','Incomplete files']
+]
+
+function decode(row, columns) {
+  const values = Object.fromEntries(columns.map((key,i)=>[key,row[i]]))
+  values.incomplete = Number(values.status!=='complete')
+  values.outcome = values.incomplete ? 'partial' : values.fail || values.error ? 'issues' : values.pass ? 'clean' : 'empty'
+  return values
+}
+
+function explore(data) {
+  const report = document.querySelector('.spec-report')
+  const buttons = document.querySelectorAll('[data-suite]')
+  const filters = document.querySelectorAll('[data-outcome]')
+  const search = $('spec-search')
+  const canvas = $('spec-map')
+  const ctx = canvas.getContext('2d')
+  const pick = document.querySelector('.spec-pick')
+  const versions = data.versions
+  const revision = data.sources.spec.commit
+  const files = Object.entries(data.files).map(([path,row])=>({
+    path, shared:row.shared,
+    blood:decode(row['blood-ruby'],data.file_columns), ruby:decode(row.ruby,data.file_columns)
+  }))
+  let suite = '', outcome = 'all', visible = [], current = 0, cols = 1, rows = 1
+  const blood = versions['blood-ruby']
+  $('spec-blood').textContent = 'Blood Ruby '+blood.runtime
+  $('spec-ruby').textContent = 'CRuby '+versions.ruby.ruby
+  $('spec-revision').textContent = `${data.utc.slice(0,10)} UTC / ruby/spec ${revision.slice(0,9)} / MSpec ${blood.mspec}`
+
+  function draw() {
+    const w = canvas.clientWidth
+    if (!w || !visible.length) return
+    const scale = Math.min(3,window.devicePixelRatio||1)
+    // Fit the complete inventory without scaling single-file results up
+    // to giant blocks. Keep all points addressable by keyboard at any size.
+    const size = Math.min(16,Math.max(4, Math.sqrt(w*245/visible.length)))
+    cols = Math.max(1, Math.floor(w/size))
+    rows = Math.ceil(visible.length/cols)
+    const step = w/cols
+    canvas.width = Math.round(w*scale)
+    canvas.height = Math.ceil(step*rows*scale)
+    ctx.scale(scale,scale)
+    const inset = Math.max(.55,step*.105)
+    const width = step-2*inset
+    for(let i=0;i<visible.length;i++) {
+      const kind = visible[i].blood.outcome
+      const x = i%cols*step+inset, y = Math.floor(i/cols)*step+inset
+      ctx.fillStyle = outcomes[kind]
+      if(kind==='partial') {
+        ctx.beginPath()
+        ctx.moveTo(x,y+width)
+        ctx.lineTo(x+width*.68,y)
+        ctx.lineTo(x+width,y)
+        ctx.lineTo(x+width*.32,y+width)
+        ctx.fill()
+      } else if(kind==='empty') {
+        ctx.fillRect(x,y+width*.4,width,Math.max(1,width*.2))
+      } else {
+        ctx.fillRect(x,y,width,width)
+        if(kind==='issues' && step>7) ctx.clearRect(x+width*.32,y+width*.32,width*.36,width*.36)
+      }
+    }
+    const x = current%cols*step, y = Math.floor(current/cols)*step
+    ctx.strokeStyle='#080706'
+    ctx.lineWidth=4
+    ctx.strokeRect(x-1,y-1,step+2,step+2)
+    ctx.strokeStyle='#fff'
+    ctx.lineWidth=1.5
+    ctx.strokeRect(x+.5,y+.5,step-1,step-1)
+    ctx.fillStyle='#fff'
+    ctx.fillRect(x+step*.4,y+step*.4,step*.2,step*.2)
+  }
+
+  function choose(index) {
+    if (!visible.length) return
+    current = Math.max(0,Math.min(index,visible.length-1))
+    const {path,blood,ruby,shared} = visible[current]
+    const label = $('spec-file')
+    label.textContent = path+' ↗'
+    label.href = `https://github.com/ruby/spec/blob/${revision}/${path.split('/').map(encodeURIComponent).join('/')}`
+    const url = new URL(location.pathname,location.origin)
+    url.searchParams.set('spec',path)
+    url.hash = 'rubyspec'
+    $('spec-link').href = url
+    const outcome = status[blood.status]||labels[blood.outcome]
+    const counts = run => `${number(run.pass)} passed, ${number(run.fail)} failed, ${number(run.error)} errors`
+    $('spec-detail').textContent = `${outcome} · Blood Ruby ${counts(blood)} · CRuby ${counts(ruby)} · ${number(shared)} matched`
+    $('spec-index').textContent = `${number(current+1)} / ${number(visible.length)}`
+    $('spec-prev').disabled = !current
+    $('spec-next').disabled = current+1===visible.length
+    canvas.setAttribute('aria-valuemax',visible.length)
+    canvas.setAttribute('aria-valuenow',current+1)
+    canvas.setAttribute('aria-valuetext',path+' · '+outcome)
+    draw()
+  }
+
+  function filter() {
+    const term = search.value.trim().toLowerCase()
+    const subset = files.filter(f=>(!suite || f.path.startsWith(suite+'/')) && f.path.toLowerCase().includes(term))
+    const counts = {all:subset.length,clean:0,issues:0,partial:0,empty:0}
+    for (const f of subset) counts[f.blood.outcome]++
+    for (const btn of buttons) btn.setAttribute('aria-pressed',String(suite===btn.dataset.suite))
+    for (const btn of filters) {
+      const key = btn.dataset.outcome
+      btn.setAttribute('aria-pressed',String(outcome===key))
+      btn.querySelector('b').textContent = number(counts[key])
+    }
+    visible = outcome==='all' ? subset : subset.filter(f=>f.blood.outcome===outcome)
+    $('spec-matches').textContent = number(visible.reduce((n,f)=>n+f.shared,0))
+    $('spec-count').textContent = `Across ${number(visible.length)} ${visible.length===1?'file':'files'}`
+    $('spec-stats').replaceChildren(...measures.map(([name,title])=>{
+      const tr = document.createElement('tr')
+      const th = document.createElement('th')
+      th.scope = 'row'
+      th.textContent = title
+      tr.append(th)
+      for(const engine of ['blood','ruby']) {
+        const cell = document.createElement('td')
+        cell.textContent = number(visible.reduce((n,f)=>n+f[engine][name],0))
+        tr.append(cell)
+      }
+      return tr
+    }))
+    pick.hidden = canvas.hidden = $('spec-link').hidden = $('spec-instructions').hidden = !visible.length
+    $('spec-empty').hidden = !!visible.length
+    choose(0)
+  }
+
+  for (const btn of buttons) btn.addEventListener('click',()=>{
+    suite = btn.dataset.suite
+    outcome = 'all'
+    search.value = ''
+    filter()
+  })
+  for (const btn of filters) btn.addEventListener('click',()=>{
+    outcome = btn.dataset.outcome
+    filter()
+  })
+  search.addEventListener('input',filter)
+  $('spec-clear').addEventListener('click',()=>{
+    search.value = suite = ''
+    outcome = 'all'
+    search.focus()
+    filter()
+  })
+  $('spec-prev').addEventListener('click',()=>choose(current-1))
+  $('spec-next').addEventListener('click',()=>choose(current+1))
+  canvas.addEventListener('click',event=>{
+    const box = canvas.getBoundingClientRect()
+    const x = Math.floor((event.clientX-box.left)/box.width*cols)
+    const y = Math.floor((event.clientY-box.top)/box.height*rows)
+    choose(y*cols+x)
+  })
+  canvas.addEventListener('keydown',event=>{
+    const move = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-cols, ArrowDown:cols, PageUp:-5*cols, PageDown:5*cols,
+      Home:-visible.length, End:visible.length}
+    if(!Object.hasOwn(move,event.key)) return
+    event.preventDefault()
+    choose(current+move[event.key])
+  })
+  const requested = new URLSearchParams(location.search).get('spec')
+  if (requested && Object.hasOwn(data.files,requested)) search.value = requested
+  report.hidden = false
+  filter()
+  new ResizeObserver(draw).observe(canvas.parentElement)
+}
+
+export const ready = fetch('/blood-ruby/results/rubyspec.json')
+  .then(r=>{
+    if(!r.ok) throw Error('RubySpec report unavailable')
+    return r.json()
+  })
+  .then(explore).catch(()=>{
+    const panel = document.querySelector('.spec-report')
+    panel.textContent = 'The file explorer could not load. Open the RubySpec report below for the full results.'
+    panel.hidden = false
+  })
