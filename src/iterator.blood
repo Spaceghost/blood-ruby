@@ -34,19 +34,43 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     let streamed = name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
                    name == "with_object" || name == "each_with_object" || name == "select" || name == "reject"
     if streamed && block == .Nil { return enumerator(mut vm, recv, name, args) }
+    if name == "sum" && args.len() > 1 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)")
+    }
+    let reducing = name == "inject" || name == "reduce"
+    let reducer = if reducing { reduce_method(mut vm, args, block != .Nil) } else { Value.Nil }
+    if vm.signal.kind != .Normal { return .Nil }
     let out = array_value(mut vm.heap, [])
+    if reducing {
+        let base = if reducer is .Symbol(_) { args.len() > 1 } else { !args.is_empty() }
+        vm.heap.cells[cell_id(out)].items = [reducer]
+        if base { vm.heap.cells[cell_id(out)].items.push(args[0]) }
+    }
+    if name == "sum" {
+        vm.heap.cells[cell_id(out)].items = [if args.is_empty() { Value.Int(0) } else { args[0] }, Value.Float(0.0)]
+    }
     let first = arg_at(args, 0)
     let initial = if name == "with_index" { int_or(first, 0) } else { 0 }
     let callback = Value.Proc(alloc(mut vm.heap, Cell {
-        callback: .Iterate, text: if streamed { name.clone() } else { "to_a" },
+        callback: .Iterate, text: if streamed || reducing || name == "sum" { name.clone() } else { "to_a" },
         items: [out, block, first], meta: initial.to_u64(),
     }))
     let top = vm.roots.len()
     vm.roots.push(out)
     vm.roots.push(callback)
-    let result = each_source(mut vm, recv, [], callback)
+    // An Enumerator can have its own each. Respect it while driving
+    // Enumerable methods, including an override which forwards to super.
+    let key = symbol_id(mut vm, "each")
+    let result = if find_method(vm, recv, key) is .Some(m) {
+        invoke_method(mut vm, m, recv, [], callback)
+    } else { each_source(mut vm, recv, [], callback) }
     vm.roots.truncate(top)
     if vm.signal.kind != .Normal { return .Nil }
+    if reducing { return arg_at(vm.heap.cells[cell_id(out)].items, 1) }
+    if name == "sum" {
+        let items = vm.heap.cells[cell_id(out)].items
+        return finish_sum(items[0], floating(vm.heap, items[1]))
+    }
     if name == "with_object" || name == "each_with_object" { return first }
     if name == "with_index" || name == "each_with_index" { return result }
     if streamed || name == "to_a" || name == "entries" { return out }
@@ -90,6 +114,36 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
     }
     if name == "with_object" || name == "each_with_object" {
         return call_block(mut vm, block, [item, first])
+    }
+    if name == "inject" || name == "reduce" {
+        if vm.heap.cells[out].items.len() == 1 {
+            vm.heap.cells[out].items.push(item)
+            return .Nil
+        }
+        let acc = vm.heap.cells[out].items[1]
+        let top = vm.roots.len()
+        vm.roots.push(item)
+        let value = if vm.heap.cells[out].items[0] is .Symbol(sym) {
+            reduce_pair(mut vm, sym, acc, item)
+        } else { call_block(mut vm, block, [acc, item]) }
+        vm.roots.truncate(top)
+        vm.heap.cells[out].items[1] = value
+        return .Nil
+    }
+    if name == "sum" {
+        let top = vm.roots.len()
+        vm.roots.push(item)
+        let value = if block == .Nil { item } else { call_block(mut vm, block, [item]) }
+        if vm.signal.kind == .Normal {
+            vm.roots.push(value)
+            let acc = vm.heap.cells[out].items[0]
+            let correction = floating(vm.heap, vm.heap.cells[out].items[1])
+            let added = sum_pair(mut vm, acc, value, correction)
+            vm.heap.cells[out].items[0] = added.0
+            vm.heap.cells[out].items[1] = .Float(added.1)
+        }
+        vm.roots.truncate(top)
+        return .Nil
     }
     let result = item
     if name != "to_a" {

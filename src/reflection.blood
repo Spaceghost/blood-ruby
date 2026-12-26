@@ -286,7 +286,14 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
     let x = vm.heap.saved_methods.lookup(left)
     let y = vm.heap.saved_methods.lookup(right)
     if x is .Some(a) && y is .Some(b) {
-        return a.owner == b.owner && a.kind == b.kind && a.id == b.id && a.closure == b.closure
+        if a.owner != b.owner || a.kind != b.kind || a.closure != b.closure { return false }
+        if a.id == b.id { return true }
+        if a.kind == .Native && a.owner == vm.enumerable {
+            let first = vm.code.names[a.id]
+            let second = vm.code.names[b.id]
+            return (first is "inject" | "reduce") && (second is "inject" | "reduce")
+        }
+        return false
     }
     if x.is_some() || y.is_some() { return false }
     let a = vm.heap.cells[left].meta

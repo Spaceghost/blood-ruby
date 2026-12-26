@@ -66,3 +66,91 @@ test "arithmetic coerces mixed operands and rejects invalid coerce results" {
         end
         "##, "[10, 21, 8.5, 3, 128, true, true, false, true]\nTypeError\n")?
 }
+
+test "sum preserves decimal, rational and floating point precision" {
+    check_ruby(r##"
+        require "yaml"
+        require "bigdecimal/util"
+
+        order = YAML.safe_load(<<~YAML)
+          ruby: "19.95"
+          garnet: "6.74"
+          spinel: "3.30"
+        YAML
+
+        subtotal = order.values.sum { |s| s.to_d }
+        tax = (subtotal * "0.0825".to_d).round(2, :half_even)
+        puts "Stones: $#{subtotal.to_s("F")}"
+        puts "Tax: $#{tax.to_s("F")}"
+        puts "Total: $#{(subtotal + tax).to_s("F")}"
+        p order.values.map(&:to_d).reduce(:+).to_s("F")
+        p order.values.to_enum.sum(&:to_d).to_s("F")
+        p [0.1, 0.2, 0.3].sum, [1e16, 1.0, -1e16].sum
+        p [Float::INFINITY, 1].sum, [Float::INFINITY, -Float::INFINITY].sum.nan?
+        p (1..3).sum(Rational(1, 3))
+        "##, "Stones: $$29.99\nTax: $$2.47\nTotal: $$32.46\n\"29.99\"\n\"29.99\"\n0.6\n1.0\nInfinity\ntrue\n(19/3)\n")?
+}
+
+test "custom addition and each callbacks run as items arrive" {
+    check_ruby(r##"
+        class Balance
+          def initialize(amount)
+            @amount = amount
+          end
+          def +(amount)
+            GC.start
+            Balance.new(@amount + amount)
+          end
+          attr_reader :amount
+        end
+        p [4, 5].sum(Balance.new(7)).amount, [4, 5].inject(Balance.new(7), :+).amount
+        log = []
+        source = Object.new.to_enum
+        source.define_singleton_method(:each) do |&block|
+          log << :before
+          block.call(3, 4)
+          log << :middle
+          block.call(7, 8)
+          log << :after
+        end
+        p source.sum(2) { |pair| log << pair; pair.last }
+        p log
+        p source.map { |a, b| a * b }
+        begin
+          [].sum(1,2)
+        rescue ArgumentError => error
+          p error.message
+        end
+        "##, "16\n16\n14\n[:before, [3, 4], :middle, [7, 8], :after]\n[12, 56]\n\"wrong number of arguments (given 2, expected 0..1)\"\n")?
+}
+
+test "inject and reduce honor method conversions and preserve the order of each" {
+    check_ruby(r##"
+        each_log = []
+        source = Object.new.to_enum
+        source.define_singleton_method(:each) do |&block|
+          3.times do |i|
+            each_log << i
+            block.call(i * 2)
+          end
+        end
+        p source.inject(7) { |memo, n| each_log << n; memo + n }, each_log
+        op = Object.new
+        def op.to_str; "-"; end
+        p source.reduce(30, op), [9, 3, 5].inject("-"), [5,7].inject(:+), [].reduce(:+)
+        p [7, 8].reduce(nil) { |m,n| (m || 0) + n }
+        p source.reduce(5, :+) { raise "ignored" }
+        p Enumerable.instance_method(:reduce) == Enumerable.instance_method(:inject)
+        p Enumerable.instance_method(:map) == Enumerable.instance_method(:inject)
+        begin
+          [].inject
+        rescue ArgumentError => ex
+          puts ex.message
+        end
+        begin
+          [1, 2].inject(45)
+        rescue TypeError => ex
+          p ex.class
+        end
+        "##, "13\n[0, 0, 1, 2, 2, 4]\n24\n1\n12\nnil\n15\n11\ntrue\nfalse\nwrong number of arguments (given 0, expected 1..2)\nTypeError\n")?
+}

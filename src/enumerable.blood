@@ -78,7 +78,64 @@ priv fn enumerable_name(name: str) -> bool {
     }
 }
 
+// Keep the low bits discarded by each inexact addition. Neumaier's
+// correction also handles a new term larger than the running total.
+priv fn finish_sum(acc: Value, correction: f64) -> Value {
+    if acc is .Float(f) && correction != 0.0 { return .Float(f + correction) }
+    acc
+}
+
+priv fn sum_pair(mut vm: Vm, acc: Value, value: Value, correction: f64) -> (Value, f64) needs { RubyRuntime } {
+    if (acc is .Float(_) || value is .Float(_)) && numeric(acc) && numeric(value) {
+        let x = floating(vm.heap, acc)
+        let y = floating(vm.heap, value)
+        let total = x + y
+        if !total.is_finite() { return (.Float(total), 0.0) }
+        let ax = if x < 0.0 { -x } else { x }
+        let ay = if y < 0.0 { -y } else { y }
+        let delta = if ax >= ay { (x - total) + y } else { (y - total) + x }
+        return (.Float(total), correction + delta)
+    }
+    let a = finish_sum(acc, correction)
+    if a is .Object(_) | .Class(_) {
+        let plus = symbol_id(mut vm, "+")
+        return (send(mut vm, a, plus, [value], .Nil), 0.0)
+    }
+    (operator_value(mut vm, .Add, a, value), 0.0)
+}
+
+priv fn reduce_method(mut vm: Vm, args: [Value], has_block: bool) -> Value needs { RubyRuntime } {
+    if args.len() > 2 || (!has_block && args.is_empty()) {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)")
+    }
+    let symbol_reduce = !has_block || args.len() == 2
+    let reducer = Value.Nil
+    if symbol_reduce {
+        if has_block && vm.code.symbols.lookup("$$VERBOSE") is .Some(key) &&
+           vm.globals.lookup(key) is .Some(.True) && !vm.frames.is_empty() {
+            let caller = vm.frames[vm.frames.len() - 1].fun
+            let path = vm.code.names[vm.code.functions[caller].file].clone()
+            let msg = string_value(mut vm.heap, "$path:${vm.line}: warning: given block not used\n")
+            let _ = print_args(mut vm, .Nil, "warn", [msg])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        let method = args[args.len() - 1]
+        reducer = method
+        if !(method is .Symbol(_)) {
+            let text = if method is .String(_) { method } else { conversion(mut vm, method, "to_str") ?? Value.Nil }
+            if vm.signal.kind != .Normal { return .Nil }
+            let .String(id) = text else {
+                return problem(mut vm, "TypeError", "${show_value(vm, method, true)} is not a symbol nor a string")
+            }
+            let label = vm.heap.cells[id].text.clone()
+            reducer = .Symbol(symbol_id(mut vm, label))
+        }
+    }
+    reducer
+}
+
 priv fn reduce_pair(mut vm: Vm, sym: u64, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    if a is .Object(_) | .Class(_) { return send(mut vm, a, sym, [b], .Nil) }
     let name = vm.code.names[sym].clone()
     let n = Node { k: .Binary, line: vm.line }
     let op = binary_op(name, n) catch {
@@ -160,10 +217,9 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
         name == "partition" || name == "sort_by"
     let count_arg = args.len() > 0
     let has_block = block != .Nil
-    let symbol_reduce = reducing && !has_block && args.len() > 0
-    let reducer = if symbol_reduce { args[args.len() - 1] } else { Value.Nil }
-    let has_base = if symbol_reduce { args.len() > 1 } else { count_arg }
-    if symbol_reduce && !(reducer is .Symbol(_)) { return problem(mut vm, "TypeError", "expected a Symbol") }
+    let reducer = if reducing { reduce_method(mut vm, args, has_block) } else { Value.Nil }
+    if vm.signal.kind != .Normal { return .Nil }
+    let has_base = if reducer is .Symbol(_) { args.len() > 1 } else { count_arg }
     if mutate && (it.source != .Array || vm.heap.cells[it.id].frozen) {
         return problem(mut vm, "FrozenError", "can't map! this value")
     }
@@ -186,6 +242,10 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     vm.roots.push(other)
     let keys: Vec<Value> = []
     let acc = if windows { array_value(mut vm.heap, []) } else if has_base { first } else if name == "sum" { Value.Int(0) } else { Value.Nil }
+    if name == "sum" && args.len() > 1 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)")
+    }
+    let correction: f64 = 0.0
     let best = Value.Nil
     let count: i64 = 0
     let dropping = name == "drop_while"
@@ -293,7 +353,10 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
         } else {
             match name {
                 "sum" => {
-                    acc = binary(mut vm, .Add, acc, result)
+                    vm.roots[root + 2] = result
+                    let added = sum_pair(mut vm, acc, result, correction)
+                    acc = added.0
+                    correction = added.1
                     if vm.signal.kind != .Normal { return .Nil }
                     vm.roots[root] = acc
                 },
@@ -363,7 +426,8 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
         }
         return recv
     }
-    if reducing || compare || name == "sum" { return acc }
+    if name == "sum" { return finish_sum(acc, correction) }
+    if reducing || compare { return acc }
     if name == "partition" { return array_value(mut vm.heap, [out, other]) }
     if name == "sort_by" {
         let items = vm.heap.cells[cell_id(out)].items.clone()
