@@ -24,3 +24,16 @@ test "Resetting IO encoding snapshots the defaults only when transcoding is acti
         Encoding.default_internal = internal
         "##, "[\"r\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"r\", nil, \"ISO-8859-1\", nil, \"IBM437\", nil]\n[\"r\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n[\"rb\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"rb\", nil, \"ISO-8859-1\", nil, \"IBM437\", nil]\n[\"rb\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n[\"r+\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"r+\", nil, nil, nil, nil, nil]\n[\"r+\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n[\"w\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"w\", nil, nil, nil, nil, nil]\n[\"w\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n[\"w+\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"w+\", nil, nil, nil, nil, nil]\n[\"w+\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n")?
 }
+test "The original stdout and stderr keep separate sync flags and return the assigned value" {
+    check_ruby(r##"
+        p [$stdin.sync, $stdout.sync, $stderr.sync]
+        p [$stdout.respond_to?(:sync=),$stderr.respond_to?(:sync)]
+        p $stdout.send(:sync=,1)
+        p [$stdout.sync,$stderr.sync]
+        p $stdout.send(:sync=,nil)
+        p $stderr.send(:sync=,false)
+        p [$stdout.sync,$stderr.sync]
+        p $stderr.send(:sync=,true)
+        p [$stdout.flush.equal?($stdout),$stderr.sync]
+        "##, "[false, false, true]\n[true, true]\n1\n[true, true]\nnil\nfalse\n[false, false]\ntrue\n[true, true]\n")?
+}

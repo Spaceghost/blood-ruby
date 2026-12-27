@@ -89,3 +89,48 @@ test "worker exceptions reach the correct rescue handler and unsaved errors reac
         end
         "##, ":ready\n[[:caught, \"test\"], :finished]\n\"failed\"\n")?
 }
+test "Thread interrupt masks defer pending raises and deliver once at unmask or a blocking operation" {
+    check_ruby(r##"
+        events=[]
+        begin
+          Thread.handle_interrupt(StandardError=>:never) do
+            current=Thread.current
+            Thread.new { current.raise ArgumentError, "one" }.join
+            events << [Thread.pending_interrupt?, current.pending_interrupt?(StandardError), current.pending_interrupt?(KeyError)]
+            begin
+              Thread.handle_interrupt(ArgumentError=>:immediate) { Thread.pass }
+            rescue ArgumentError => e
+              events << e.message
+            end
+            events << Thread.pending_interrupt?
+            Thread.current.raise 'two'
+            events << :queued
+          end
+        rescue => e
+          events << e.message
+        end
+        p events
+        events = []
+        begin
+          Thread.handle_interrupt(Exception=>:never) do
+            Thread.current.raise RuntimeError, "later"
+            events << :outer
+            Thread.handle_interrupt(RuntimeError=>:on_blocking) do
+              events << :inner
+              sleep 0
+              events << :missed
+            end
+          end
+        rescue RuntimeError => e
+          events << e.message
+        end
+        p events
+        p Thread.pending_interrupt?
+        p Thread.handle_interrupt({}) { 12 }
+        begin
+          Thread.handle_interrupt(Exception=>:whenever) { raise "missed" }
+        rescue ArgumentError => e
+          p e.message
+        end
+        "##, "[[true, true, false], \"one\", false, :queued, \"two\"]\n[:outer, :inner, \"later\"]\nfalse\n12\n\"unknown mask signature\"\n")?
+}

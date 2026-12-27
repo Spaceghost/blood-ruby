@@ -145,3 +145,30 @@ test "SystemCallError uses errno classes and re-raises preserve prior causes" {
         end
         "##, "[Errno::ENOENT, \"No such file or directory @ read - draft\", 2, nil]\n[true, true, false]\n[\"Invalid argument - mode\", nil]\n[-1, SystemCallError]\n[Errno::ENOENT, 2]\n\"first\"\n")?
 }
+test "Signal exceptions keep the number, alias and message when converted or raised" {
+    check_ruby(r##"
+        p [NoMemoryError.superclass, SignalException.superclass, Interrupt.superclass]
+        p SignalException.instance_methods(false).sort
+        [[2], [:INT], ["SIGTERM"], ["CLD"], [0], [16], [6, "saved"], [1,nil], [-1], ["NOPE"], ["INT", "bad"]].each do |args|
+          begin
+            s = SignalException.new(*args)
+            p [s.signo, s.signm, s.message, s.respond_to?(:signo)]
+          rescue ArgumentError => e
+            p e.class
+          end
+        end
+        class Named
+          def to_str
+            GC.start
+            "SIGPIPE"
+          end
+        end
+        p SignalException.new(Named.new).signo
+        p [SignalException.allocate.signo, SignalException.allocate.message]
+        begin
+          raise Interrupt, "stop"
+        rescue SignalException => e
+          p [e.class, e.signm, e.signo]
+        end
+        "##, "[Exception, Exception, SignalException]\n[:signm, :signo]\n[2, \"SIGINT\", \"SIGINT\", true]\n[2, \"SIGINT\", \"SIGINT\", true]\n[15, \"SIGTERM\", \"SIGTERM\", true]\n[17, \"SIGCLD\", \"SIGCLD\", true]\n[0, \"SIGEXIT\", \"SIGEXIT\", true]\n[16, \"SIG16\", \"SIG16\", true]\n[6, \"saved\", \"saved\", true]\n[1, \"SignalException\", \"SignalException\", true]\nArgumentError\nArgumentError\nArgumentError\n13\n[nil, \"SignalException\"]\n[Interrupt, \"stop\", 2]\n")?
+}

@@ -174,6 +174,62 @@ priv fn signal_info(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyR
     string_value(mut vm.heap, names[i.to_u64()].clone())
 }
 
+priv fn signal_number(sig: str) -> i32 {
+    if sig.is_empty() { return -1 }
+    if sig == "IOT" { return 6 }
+    if sig == "CLD" { return 17 }
+    if sig == "POLL" { return 29 }
+    let names = signal_names()
+    for i in 0..names.len() { if names[i] == sig { return i.to_i32() } }
+    -1
+}
+
+// Exception construction never delivers a signal. A name preserves its
+// spelling, including aliases, while a number selects the canonical name.
+priv fn init_signal_exception(mut vm: Vm, obj: Value, k: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let interrupt = inherits(vm, k, vm.interrupt_class)
+    let n: i64 = 2
+    let text = vm.classes[k].name.clone()
+    if interrupt {
+        if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+        if !args.is_empty() && args[0] != .Nil { text = show_value(vm, args[0], false) }
+    } else {
+        if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+        if args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)") }
+        let first = args[0]
+        let number = try_conversion(mut vm, first, 5)
+        if vm.signal.kind != .Normal { return .Nil }
+        if number is .Int(i) {
+            if i > 2147483647 { return problem(mut vm, "RangeError", "integer $i too big to convert to 'int'") }
+            if i < -2147483648 { return problem(mut vm, "RangeError", "integer $i too small to convert to 'int'") }
+            if i < 0 || i > 65 { return problem(mut vm, "ArgumentError", "invalid signal number ($i)") }
+            n = i
+            if args.len() == 1 {
+                let names = signal_names()
+                let name = if i.to_u64() < names.len() { names[i.to_u64()].clone() } else { "" }
+                text = if name.is_empty() { "SIG${i}" } else { "SIG${name}" }
+            } else if args[1] != .Nil { text = show_value(vm, args[1], false) }
+        } else if number is .Big(_) {
+            return problem(mut vm, "RangeError", "bignum too big to convert into 'long'")
+        } else {
+            if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+            let key = if first is .Symbol(_) { first } else { try_conversion(mut vm, first, 8) }
+            if vm.signal.kind != .Normal { return .Nil }
+            if key == .Nil { return problem(mut vm, "ArgumentError", "bad signal type ${class_name(vm, first)}") }
+            let sig = method_text(vm, key)
+            if sig.contains("\0") { return problem(mut vm, "ArgumentError", "signal name with null byte") }
+            if sig.starts_with("-") { return problem(mut vm, "ArgumentError", "negative signal name: $sig") }
+            if sig.starts_with("SIG") { sig = sig[3..].clone() }
+            n = signal_number(sig).to_i64()
+            text = "SIG${sig}"
+            if n < 0 { return problem(mut vm, "ArgumentError", "unsupported signal '$text'") }
+        }
+    }
+    vm.heap.cells[cell_id(obj)].extra = .Int(n)
+    vm.heap.cells[cell_id(obj)].text = text
+    obj
+}
+
 priv fn signal_children(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
     if args.len() < 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
     let number: i32 = -1
@@ -182,13 +238,7 @@ priv fn signal_children(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime 
     } else {
         let sig = method_text(vm, args[0])
         if sig.starts_with("SIG") { sig = sig[3..].clone() }
-        if sig == "IOT" { sig = "ABRT" }
-        if sig == "CLD" { sig = "CHLD" }
-        if sig == "POLL" { sig = "IO" }
-        let names = signal_names()
-        for i in 0..names.len() {
-            if !sig.is_empty() && names[i] == sig { number = i.to_i32(); break }
-        }
+        number = signal_number(sig)
     }
     if number < 0 { return problem(mut vm, "ArgumentError", "unsupported signal") }
     for i in 1..args.len() {

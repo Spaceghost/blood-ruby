@@ -23,7 +23,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         if owner == "Complex" { return " marshal_dump " }
         if owner == "Class" { return " inherited initialize " }
         if owner == "BasicObject" { return " initialize singleton_method_added singleton_method_removed singleton_method_undefined " }
-        if owner == "Module" { return " ruby2_keywords using refine const_added method_added method_removed method_undefined " }
+        if owner == "Module" { return " public protected private module_function ruby2_keywords using refine const_added method_added method_removed method_undefined " }
         if owner == "Refinement" { return " import_methods " }
         if owner == "Kernel" { return "${kernel_functions()} respond_to_missing? initialize_copy initialize_clone initialize_dup" }
         return ""
@@ -52,7 +52,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
             """,
         "Array" => """
              + - & | == <=> * pack product transpose values_at bsearch bsearch_index assoc rassoc sort_by! any? all? none? one? count find_index length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift flatten flatten! flat_map collect_concat
-             delete include? first last clear sort reverse replace concat insert << slice slice! at delete_at fill cycle minmax
+             delete include? first last clear sort reverse replace concat insert << slice slice! at delete_at fill cycle minmax shuffle shuffle!
             """,
         "File" => """
              path to_path to_io autoclose? stat lstat binmode? chmod flock close close_read close_write closed? binmode
@@ -84,7 +84,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Integer" => " size chr bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ next pred upto downto ",
         "Float" => " to_i to_f next_float prev_float nan? finite? infinite? ceil floor round ",
         "Symbol" => " empty? size length name id2name to_s to_sym intern to_proc [] slice upcase downcase capitalize swapcase succ next start_with? end_with? match match? =~ casecmp casecmp? encoding == === <=> ",
-        "Proc" => " call refined yield [] arity parameters source_location lambda? to_proc curry ruby2_keywords ",
+        "Proc" => " call refined yield [] arity parameters source_location lambda? to_proc curry ruby2_keywords binding ",
         "Fiber" => " resume alive? blocking? storage storage= raise kill ",
         "Module" => """
              === name singleton_class? autoload autoload? ancestors included_modules include prepend include? const_get const_set const_defined? const_source_location
@@ -101,6 +101,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "#<Class:Integer>" => " try_convert sqrt ",
         "Method" => " name arity parameters owner receiver call [] === unbind source_location to_proc ",
         "UnboundMethod" => " name arity parameters owner bind bind_call source_location ",
+        "SignalException" => " signo signm ",
         "SystemExit" => " status success? ",
         _ => "",
     }

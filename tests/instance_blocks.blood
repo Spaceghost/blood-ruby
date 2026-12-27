@@ -158,3 +158,86 @@ test "alias and undef use the definition target without dispatching to overrides
         end
         "##, "nil\n[:stored, false, false]\nnil\n[false, :stored, :stored]\n[:original, false, false]\n:ok\nTypeError\nTypeError\n")?
 }
+test "Module visibility operations bind to a prepended method owner" {
+    check_ruby(r##"
+        class Page
+          def amount; 1; end
+        end
+        module Discount
+          def amount; super - 1; end
+        end
+        obj = Page.new
+        Page.prepend(Discount)
+        [:protected, :private, :public].each do |mode|
+          p [mode, Module.private_method_defined?(mode)]
+          meth = Module.instance_method(mode).bind(Discount)
+          meth.call(:amount)
+          p [obj.send(:amount), obj.respond_to?(:amount), Discount.private_method_defined?(:amount), Discount.protected_method_defined?(:amount)]
+        end
+        p obj.amount
+        "##, "[:protected, true]\n[0, false, false, true]\n[:private, true]\n[0, false, true, false]\n[:public, true]\n[0, true, false, false]\n0\n")?
+}
+test "Module functions stay undefined on Class and reject a rebound classifier" {
+    check_ruby(r##"
+        p Module.private_instance_methods(false).include?(:module_function)
+        p Class.private_instance_methods(true).include?(:module_function)
+        p Class.new.respond_to?(:module_function, true)
+        begin
+          Module.instance_method(:module_function).bind(Class.new).call
+        rescue TypeError => e
+          p [e.class,e.message]
+        end
+        module Curried
+          def play(name)
+            yield name
+          end
+          module_function :play
+        end
+        p Curried.play("red") { |name| name.upcase }
+        "##, "true\nfalse\nfalse\n[TypeError, \"module_function must be called for modules\"]\n\"RED\"\n")?
+}
+test "Proc binding keeps its own receiver, lexical locals and mutable captured cells" {
+    check_ruby(r##"
+        class Scope
+          CODE = :scope
+          def capture(x)
+            count = x
+            marker = :kept
+            op = -> { count }
+            [op, op.binding]
+          end
+          def label
+            :label
+          end
+        end
+        obj=Scope.new
+        callback, b = obj.capture(9)
+        GC.start
+        p [b.receiver.equal?(obj), b.local_variable_get(:marker), b.eval("CODE")]
+        b.local_variable_set(:count, 12)
+        p [callback.call,callback.binding.eval("count += 3"),b.eval("count")]
+        p [callback.respond_to?(:binding),callback.method(:binding).arity]
+        def observe(text, &block)
+          before = eval(text, block.binding)
+          block.call
+          p [before,eval(text,block.binding)]
+        end
+        def track
+          issues = []
+          2.times do |i|
+            current = issues
+            observe("current.size") { current << i }
+          end
+        end
+        track
+        bound=obj.method(:label).to_proc.binding
+        p [bound.receiver.equal?(obj),bound.local_variables,bound.eval("label")]
+        [:call.to_proc, callback.curry].each do |c|
+          begin
+            c.binding
+          rescue ArgumentError => error
+            p error.class
+          end
+        end
+        "##, "[true, :kept, :scope]\n[12, 15, 15]\n[true, 0]\n[0, 1]\n[1, 2]\n[true, [], :label]\nArgumentError\nArgumentError\n")?
+}

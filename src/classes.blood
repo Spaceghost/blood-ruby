@@ -77,6 +77,9 @@ priv fn allocate_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
         "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass") {
         return problem(mut vm, "TypeError", "allocator undefined for $name")
     }
+    if inherits(vm, k, vm.exception_class) {
+        return .Object(alloc(mut vm.heap, Cell { klass: k, text: name.clone() }))
+    }
     raw_instance(mut vm, k)
 }
 
@@ -497,7 +500,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         return file_transfer(mut vm, k, name, args, block)
     }
     if k == vm.file_class { return file_method(mut vm, k, name, args) }
-    if (name is "__compare_versions" | "__version_segments" | "__active_specs" | "path") && vm.classes[k].name == "Gem" {
+    if (name is "__compare_versions" | "__version_segments" | "__active_specs" | "__require_paths" | "path") && vm.classes[k].name == "Gem" {
         return gem_runtime(mut vm, name, args)
     }
     if name == "ruby" && vm.classes[k].name == "RbConfig" {

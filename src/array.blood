@@ -156,6 +156,76 @@ priv fn array_fill(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value ne
     .Array(id)
 }
 
+// A user RNG can run Ruby, resize or freeze the array, and trigger GC.
+// Hold the result by handle and fetch its elements only after each draw.
+priv fn shuffle_array(mut vm: Vm, id: u64, inplace: bool, args: [Value]) -> Value needs { RubyRuntime } {
+    let custom = false
+    let rng = Value.Nil
+    let count = args.len()
+    if count > 0 && args[count-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        count -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let key = vm.heap.cells[h].items[i*2]
+            if !(key is .Symbol(s) && vm.code.names[s] == "random") {
+                let label = show_value(vm, key, true)
+                return problem(mut vm, "ArgumentError", "unknown keyword: $label")
+            }
+            rng = vm.heap.cells[h].items[i*2+1]
+            custom = true
+        }
+    }
+    if count > 0 { return wrong_count(mut vm, count, 0) }
+    if inplace && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+    let result = Value.Array(id)
+    if !inplace {
+        let copy = vm.heap.cells[id].items.clone()
+        result = array_value(mut vm.heap, copy)
+    }
+    let slot = cell_id(result)
+    let n = vm.heap.cells[slot].items.len()
+    let top = vm.roots.len()
+    vm.roots.push(result)
+    let i = n
+    while i > 0 {
+        let bound = Value.Int(i.to_i64())
+        let draw = if custom { shuffle_draw(mut vm, rng, bound) } else { random_method(mut vm, .Nil, "rand", [bound]) }
+        if vm.signal.kind != .Normal { break }
+        let .Int(index) = draw else { let _ = too_large(mut vm); break }
+        if index < 0 || index >= i.to_i64() {
+            let reason = if index < 0 { "small" } else { "big" }
+            let _ = problem(mut vm, "RangeError", "random number too $reason $index")
+            break
+        }
+        if vm.heap.cells[slot].items.len() != n {
+            let _ = problem(mut vm, "RuntimeError", "modified during shuffle")
+            break
+        }
+        if vm.heap.cells[slot].frozen {
+            let _ = problem(mut vm, "FrozenError", "can't modify frozen Array")
+            break
+        }
+        i -= 1
+        let j = index.to_u64()
+        let tmp = vm.heap.cells[slot].items[i]
+        vm.heap.cells[slot].items[i] = vm.heap.cells[slot].items[j]
+        vm.heap.cells[slot].items[j] = tmp
+    }
+    vm.roots.truncate(top)
+    if vm.signal.kind == .Normal { result } else { .Nil }
+}
+
+priv fn shuffle_draw(mut vm: Vm, rng: Value, bound: Value) -> Value needs { RubyRuntime } {
+    let sym = symbol_id(mut vm, "rand")
+    let owner = if rng is .Class(_) { singleton_owner(mut vm, rng) } else { dispatch_class(vm, rng) }
+    if instance_definition(vm, owner, sym) is .Some(m) && m.visibility != .Public {
+        let target = if rng is .True | .False | .Nil { show_value(vm, rng, true) } else { "an instance of ${class_name(vm, rng)}" }
+        return problem(mut vm, "NoMethodError", "private method 'rand' called for $target")
+    }
+    let raw = send(mut vm, rng, sym, [bound], .Nil)
+    if vm.signal.kind != .Normal { return .Nil }
+    implicit_int(mut vm, raw)
+}
+
 priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.Array(id)
     if name is "bsearch" | "bsearch_index" { return search_array(mut vm, id, name, args, block) }
@@ -171,6 +241,7 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
         return array_association(mut vm, id, if name == "assoc" { 0 } else { 1 }, args[0])
     }
     if name == "pack" { return pack_array(mut vm, id, args) }
+    if name is "shuffle" | "shuffle!" { return shuffle_array(mut vm, id, name == "shuffle!", args) }
     let n = vm.heap.cells[id].items.len()
     let first = arg_at(args, 0)
     if name == "product" { return array_product(mut vm, id, args, block) }

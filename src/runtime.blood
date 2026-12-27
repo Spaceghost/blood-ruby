@@ -125,6 +125,8 @@ priv struct Vm {
     no_method_error: u64 = NO_SLOT
     load_error_class: u64 = 0
     system_exit_class: u64 = 0
+    signal_exception: u64 = 0
+    interrupt_class: u64 = 0
     system_error_class: u64 = 0
     errno_classes: Map<u64, u64> = Map.new()
     comparable: u64 = 0
@@ -197,6 +199,8 @@ priv struct Vm {
     stdin: u64 = NO_SLOT
     standard_out: u64 = NO_SLOT
     standard_err: u64 = NO_SLOT
+    stdout_sync: bool = false
+    stderr_sync: bool = true
     argf_loaded: bool = false
     temporary: Map<u64, Temporary> = Map.new()
     comparisons: Vec<(u64,u64)> = []
@@ -278,6 +282,10 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.classes[5].parent = NUMERIC_CLASS
     vm.classes[6].parent = NUMERIC_CLASS
     vm.classes[1].parent = 14
+    // Class inherits Module but undefines Module#module_function.
+    let module_function = symbol_id(mut vm, "module_function")
+    vm.masked.insert(module_function, true)
+    vm.classes[1].methods.insert(module_function, Method { owner: 1, id: NO_SLOT })
     init_comparable(mut vm)
     init_numeric_operators(mut vm)
     // Built-in Module methods take precedence over included mixins.
@@ -310,6 +318,10 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     if vm.constants.lookup("IndexError") is .Some(.Class(index)) { vm.stop_class = create_class(mut vm, "StopIteration", index, false) }
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
     let _ = create_class(mut vm, "SystemStackError", exc, false)
+    let _ = create_class(mut vm, "NoMemoryError", exc, false)
+    vm.signal_exception = create_class(mut vm, "SignalException", exc, false)
+    let signal = vm.signal_exception
+    vm.interrupt_class = create_class(mut vm, "Interrupt", signal, false)
     let math = create_class(mut vm, "Math", 0, true)
     native_methods(mut vm, math, MATH_NAMES, .Private)
     let math_owner = singleton_owner(mut vm, .Class(math))

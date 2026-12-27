@@ -126,13 +126,15 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if name == "exception" && obj is .Class(k) && inherits(vm, k, vm.exception_class) { return true }
     if (name is "backtrace" | "backtrace_locations" | "set_backtrace" | "message" | "cause" | "exception") &&
        obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.exception_class) { return true }
+    if (name is "signm" | "signo") && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.signal_exception) { return true }
+    if (name is "status" | "success?") && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.system_exit_class) { return true }
     if name == "path" && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.load_error_class) { return true }
     if obj is .Object(id) && struct_layout(vm, vm.heap.cells[id].klass) != NO_SLOT &&
        (name is "deconstruct" | "deconstruct_keys") { return true }
     if name == "sqrt" && obj is .Class(k) && vm.classes[k].name == "Integer" { return true }
     if name == "try_convert" && obj is .Class(k) && !conversion_method(vm.classes[k].name).is_empty() { return true }
     if obj is .Object(i) && vm.heap.cells[i].klass == vm.io_class &&
-       (name is "pid" | "write" | "close" | "closed?" | "fileno" | "to_io" | "tty?" | "isatty" | "reopen" | "flush") { return true }
+       (name is "pid" | "write" | "close" | "closed?" | "fileno" | "to_io" | "tty?" | "isatty" | "reopen" | "flush" | "sync" | "sync=") { return true }
     if name == "size" && (obj is .Range(_) || (obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.enum_class))) { return true }
     if obj is .Object(i) && (inherits(vm, vm.heap.cells[i].klass, vm.enum_class) ||
        vm.heap.cells[i].klass == vm.yielder_class || vm.heap.cells[i].klass == vm.generator_class) &&
@@ -192,7 +194,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "parameters" | "arity" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class || class_of(vm, obj) == vm.unbound_class,
         "call" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class,
         "to_proc" => obj is .Proc(_) | .Symbol(_) || class_of(vm, obj) == vm.method_class,
-        "lambda?" | "ruby2_keywords" | "refined" | "curry" => obj is .Proc(_),
+        "lambda?" | "ruby2_keywords" | "refined" | "curry" | "binding" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_r" | "to_c" => numeric(obj) || (obj is .String(_) | .Nil | .Complex(_)),
         "to_int" => numeric(obj),
@@ -228,6 +230,49 @@ priv fn object_id(v: Value) -> i64 {
         .Symbol(k) => 28 + k.to_i64() * 16,
         _ => 32 + cell_id(v).to_i64() * 16,
     }
+}
+
+// Bad options and invalid radices raise even with exception: false.
+// Only conversion failures are suppressed, preserving an enclosing rescue.
+priv fn convert_numeric(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let n = args.len()
+    let throwing = true
+    if n > 0 && args[n-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        n -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let key = vm.heap.cells[h].items[2*i]
+            let value = vm.heap.cells[h].items[2*i+1]
+            if !(key is .Symbol(s) && vm.code.names[s] == "exception") {
+                return problem(mut vm, "ArgumentError", "unknown keyword: ${show_value(vm, key, true)}")
+            }
+            if !(value is .True | .False) {
+                return problem(mut vm, "ArgumentError", "expected true or false as exception: ${show_value(vm, value, true)}")
+            }
+            throwing = value == .True
+        }
+    }
+    if name == "Float" && n != 1 { return wrong_count(mut vm, n, 1) }
+    if n == 0 || n > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $n, expected 1..2)") }
+    let base: i64 = 0
+    if n == 2 {
+        let value = implicit_int(mut vm, args[1])
+        if vm.signal.kind != .Normal { return .Nil }
+        let .Int(i) = value else { return too_large(mut vm) }
+        base = i
+        if base != 0 && !(args[0] is .String(_)) {
+            if !throwing { return .Nil }
+            return problem(mut vm, "ArgumentError", "base specified for non string value")
+        }
+        if base != 0 && (base < 2 || base > 36) { return problem(mut vm, "ArgumentError", "invalid radix $base") }
+    }
+    let previous = vm.exception
+    let result = if n == 2 { convert(mut vm, name, [args[0], .Int(base)]) } else { convert(mut vm, name, args[..n]) }
+    if !throwing && vm.signal.kind == .Raise {
+        vm.signal = Signal {}
+        vm.exception = previous
+        return .Nil
+    }
+    result
 }
 
 priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
@@ -327,6 +372,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         if name.starts_with("local_variable") { return .Some(binding_locals(mut vm, id, name, args)) }
     }
     match name {
+        "binding" if recv is .Proc(_) => .Some(proc_binding(mut vm, cell_id(recv), args)),
         "binding" => .Some(capture_binding(mut vm)),
         "local_variables" => {
             let env = capture_binding(mut vm)
@@ -343,7 +389,8 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         "Complex" => .Some(complex_construct(mut vm, name, args)),
         "to_c" if recv is .String(_) => .Some(string_complex(mut vm, cell_id(recv), false, true)),
         "to_c" if recv == .Nil => .Some(complex_value(mut vm.heap, .Int(0), .Int(0))),
-        "Integer" | "Float" | "String" | "Array" | "Hash" => .Some(convert(mut vm, name, args)),
+        "Integer" | "Float" => .Some(convert_numeric(mut vm, name, args)),
+        "String" | "Array" | "Hash" => .Some(convert(mut vm, name, args)),
         "is_a?" | "kind_of?" | "instance_of?" => {
             let .Class(k) = first else { return .Some(problem(mut vm, "TypeError", "class or module required")) }
             let actual = class_of(vm, recv)
@@ -357,6 +404,11 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         },
         "object_id" | "__id__" => .Some(.Int(object_id(recv))),
         "hash" => .Some(.Int(key_hash(vm.heap, recv).to_i64())),
+        "signo" | "signm" if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.signal_exception) => {
+            if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+            if name == "signo" { return .Some(vm.heap.cells[cell_id(recv)].extra) }
+            .Some(send_named(mut vm, recv, "to_s", []))
+        },
         "status" | "success?" if recv is .Object(_) && inherits(vm, class_of(vm, recv), vm.system_exit_class) => {
             let status = vm.heap.cells[cell_id(recv)].extra
             .Some(if name == "status" { status } else { boolean(status == .Int(0)) })

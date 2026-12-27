@@ -169,3 +169,28 @@ test "Proc reflection preserves the subclass receiver for named scopes" {
         p [-> {}, proc {}].map {|obj| [:curry, :lambda?, :source_location, :parameters, :to_proc].map {|sym| obj.respond_to?(sym) } }
         "##, "[[ProjectQuery, ProjectQuery], [ProjectQuery, ProjectQuery], [ProjectQuery, ProjectQuery, [Relation, ProjectQuery]]]\n[[Query, Query], [Query, Query], [Query, Query, [Relation, Query]]]\n[[ProjectQuery, ProjectQuery], [ProjectQuery, ProjectQuery], [ProjectQuery, ProjectQuery, [Relation, ProjectQuery]]]\n[true, true, true, true, false, false]\n[[true, true, true, true, true], [true, true, true, true, true]]\n")?
 }
+test "Float and Integer exception options handle conversion failures without hiding invalid arguments" {
+    check_ruby(r##"
+        class Custom
+          def to_f; raise "no float"; end
+          def to_int; raise "no int"; end
+          def to_i; raise "no integer"; end
+        end
+        [Custom.new, '1x', '3', false, nil].each do |v|
+          p [Integer(v, exception:false), Float(v, exception:false)]
+        end
+        p Integer('09',10, exception:false)
+        [-> { Integer(nil, exception: 0) }, -> { Float('1', foo:true) }, -> { Float('1', 0) }, -> { Float() }, -> { Integer(3, 10, exception: false) }, -> { Integer('0', 1, exception:false) }, -> { Integer('12', "36",exception:false) }].each do |f|
+          begin
+            p f.call
+          rescue => ex
+            p [ex.class,ex.message]
+          end
+        end
+        begin
+          raise 'saved'
+        rescue
+          p [Integer("wat",exception:false),Float("x",exception:false),$!.message]
+        end
+        "##, "[nil, nil]\n[nil, nil]\n[3, 3.0]\n[nil, nil]\n[nil, nil]\n9\n[ArgumentError, \"expected true or false as exception: 0\"]\n[ArgumentError, \"unknown keyword: :foo\"]\n[ArgumentError, \"wrong number of arguments (given 2, expected 1)\"]\n[ArgumentError, \"wrong number of arguments (given 0, expected 1)\"]\nnil\n[ArgumentError, \"invalid radix 1\"]\n[TypeError, \"no implicit conversion of String into Integer\"]\n[nil, nil, \"saved\"]\n")?
+}

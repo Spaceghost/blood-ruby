@@ -71,6 +71,8 @@ priv fn builtin_signature(mut vm: Vm, count: i64, arity: bool) -> Value {
 }
 
 priv fn native_arity(owner: str, name: str) -> i64 {
+    if owner == "Proc" && name == "binding" { return 0 }
+    if owner == "SignalException" && (name is "signo" | "signm") { return 0 }
     if owner == "Thread::Mutex" { return 0 }
     if owner == "Thread" {
         if name is "[]" | "key?" { return 1 }

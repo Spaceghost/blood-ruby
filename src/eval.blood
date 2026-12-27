@@ -7,6 +7,28 @@ priv fn capture_binding(mut vm: Vm) -> Value {
 priv fn binding_at(mut vm: Vm, fi: u64) -> Value {
     let frame = vm.frames[fi]
     let env = capture_frame(mut vm, fi)
+    make_binding(mut vm, frame, env)
+}
+
+// Bind to the creation scope, not the frame requesting the Binding.
+// Reuse the captured environment so local writes are visible after return.
+priv fn proc_binding(mut vm: Vm, id: u64, args: [Value]) -> Value {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if vm.heap.cells[id].callback == .Ruby {
+        let frame = proc_frame(vm, id, vm.heap.cells[id].items[2], NO_SLOT)
+        return make_binding(mut vm, frame, frame.outer)
+    }
+    if vm.heap.cells[id].callback == .Bound && vm.heap.cells[id].extra is .Object(method) &&
+       vm.heap.cells[method].klass == vm.method_class {
+        let receiver = vm.heap.cells[method].extra
+        let owner = if vm.heap.saved_methods.lookup(method) is .Some(m) { m.owner } else { class_of(vm, receiver) }
+        let frame = Frame { fun: 0, owner, receiver, called: vm.heap.cells[method].meta }
+        return make_binding(mut vm, frame, .Nil)
+    }
+    problem(mut vm, "ArgumentError", "Can't create Binding from C level Proc")
+}
+
+priv fn make_binding(mut vm: Vm, frame: Frame, env: Value) -> Value {
     let record = Cell {
         klass: vm.binding_class, extra: env, meta: frame.owner, home: frame.home, refinements: frame.refinements,
         visibility: frame.visibility, instance_block: frame.instance_block,

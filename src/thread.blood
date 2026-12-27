@@ -120,12 +120,30 @@ class Thread
       current.kill
     end
 
+    def handle_interrupt(mask)
+      raise ArgumentError, "block is needed." unless block_given?
+      unless mask.is_a?(Hash)
+        source = mask
+        mask = Hash.try_convert(mask)
+        raise TypeError, "no implicit conversion of #{source.nil? ? 'nil' : source.class} into Hash" unless mask
+      end
+      mask.each_value do |mode|
+        raise ArgumentError, "unknown mask signature" unless [:never, :immediate, :on_blocking].include?(mode)
+      end
+      current.__with_interrupt_mask(mask.dup) { yield }
+    end
+
+    def pending_interrupt?(*args)
+      current.pending_interrupt?(*args)
+    end
+
     def pass
       if @current.equal?(@main)
         dispatch
       else
         Fiber.yield
       end
+      current.__deliver_interrupt(false)
       nil
     end
 
@@ -248,10 +266,60 @@ class Thread
     ensure
       @schedule[:checking] = false
     end
-    if @schedule[:deferred_raise]
-      error = @schedule[:deferred_raise]
-      @schedule[:deferred_raise] = nil
-      Kernel.raise(*error)
+    __deliver_interrupt(false)
+  end
+
+  # Interrupt masks follow the target thread across cooperative context
+  # switches. A synchronous Kernel.raise still unwinds normally.
+  def __with_interrupt_mask(mask)
+    masks = (@schedule[:masks] ||= [])
+    masks << mask
+    begin
+      __deliver_interrupt(false)
+      yield
+    ensure
+      masks.pop
+      __deliver_interrupt(false)
+    end
+  end
+
+  def __interrupt_type(args)
+    first = args[0]
+    return RuntimeError if args.empty? || first.is_a?(String)
+    first.is_a?(Class) ? first : first.class
+  end
+
+  def __interrupt_mode(args)
+    masks = @schedule[:masks]
+    return :immediate unless masks && !masks.empty?
+    classes = __interrupt_type(args).ancestors
+    masks.reverse_each do |mask|
+      classes.each do |k|
+        return mask[k] if mask.key?(k)
+      end
+    end
+    :immediate
+  end
+
+  def pending_interrupt?(type = nil)
+    pending = @schedule[:pending]
+    return false unless pending && !pending.empty?
+    return true if type.nil?
+    Kernel.raise TypeError, "class or module required" unless type.is_a?(Module)
+    pending.any? { |args| __interrupt_type(args) <= type }
+  end
+
+  def __deliver_interrupt(blocking)
+    pending = @schedule[:pending]
+    return unless pending && !pending.empty?
+    i = 0
+    while i < pending.size
+      mode = __interrupt_mode(pending[i])
+      if mode == :immediate || (blocking && mode == :on_blocking)
+        args = pending.delete_at(i)
+        Kernel.raise(*args)
+      end
+      i += 1
     end
   end
 
@@ -290,6 +358,7 @@ class Thread
   end
 
   def park(seconds)
+    __deliver_interrupt(true)
     Kernel.raise ArgumentError, "time interval must not be negative" if seconds && seconds < 0
     start = Thread.__clock
     @schedule[:wake_at] = seconds ? start + seconds : nil
@@ -298,6 +367,7 @@ class Thread
       if self.equal?(Thread.main)
         while @schedule[:status] == "sleep" && (!@schedule[:wake_at] || Thread.__clock < @schedule[:wake_at])
           Thread.wait_for(@schedule[:wake_at])
+          __deliver_interrupt(true)
         end
       else
         Fiber.yield
@@ -306,6 +376,7 @@ class Thread
       @schedule[:status] = "run"
       @schedule[:wake_at] = nil
     end
+    __deliver_interrupt(true)
     (Thread.__clock - start).to_i
   end
 
@@ -329,6 +400,7 @@ class Thread
       return nil if deadline && Thread.__clock >= deadline
       if Thread.current.equal?(Thread.main)
         Thread.wait_for(deadline)
+        Thread.current.__deliver_interrupt(true)
       else
         caller = Thread.current
         @joiners << caller
@@ -352,9 +424,14 @@ class Thread
 
   def raise(*args)
     return nil unless alive?
+    mode = __interrupt_mode(args)
+    if mode == :never || (mode == :on_blocking && @schedule[:status] != "sleep")
+      (@schedule[:pending] ||= []) << args
+      return nil
+    end
     return Kernel.raise(*args) if self.equal?(Thread.current)
-    if @schedule[:executing]
-      @schedule[:deferred_raise] = args
+    if @schedule[:executing] || equal?(Thread.main)
+      (@schedule[:pending] ||= []) << args
     else
       step(:raise, args)
     end

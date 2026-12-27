@@ -306,6 +306,17 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
             vm.heap.cells[cell_id(recv)].flag = vm.heap.cells[cell_id(first)].flag
             return recv
         },
+        "sync" | "sync=" if recv is .Object(id) && (id == vm.standard_out || id == vm.standard_err) => {
+            let setting = name == "sync="
+            let expected: u64 = if setting { 1 } else { 0 }
+            if args.len() != expected { return wrong_count(mut vm, args.len(), expected) }
+            if standard_closed(vm, cell_id(recv)) { return problem(mut vm, "IOError", "closed stream") }
+            let err = cell_id(recv) == vm.standard_err
+            // Both original descriptors already write through immediately.
+            if !setting { return boolean(if err { vm.stderr_sync } else { vm.stdout_sync }) }
+            if err { vm.stderr_sync = truth(first) } else { vm.stdout_sync = truth(first) }
+            return first
+        },
         "flush" if class_of(vm, recv) == vm.io_class => { return recv },
         "tty?" | "isatty" if class_of(vm, recv) == vm.io_class => { return .False },
         "trace_var" | "untrace_var" => { return variable_trace(mut vm, name, args, block) },

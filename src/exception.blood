@@ -6,6 +6,13 @@ priv fn initialize_exception(mut vm: Vm, obj: Value, args: [Value]) -> Value nee
     let k = vm.heap.cells[id].klass
     if inherits(vm, k, vm.system_error_class) { return init_system_error(mut vm, obj, k, args) }
     if inherits(vm, k, vm.system_exit_class) { return init_system_exit(mut vm, obj, k, args) }
+    if inherits(vm, k, vm.signal_exception) {
+        let top = vm.roots.len()
+        vm.roots.push(obj)
+        let result = init_signal_exception(mut vm, obj, k, args)
+        vm.roots.truncate(top)
+        return result
+    }
     if inherits(vm, k, vm.name_error) { return init_name_error(mut vm, obj, k, args) }
     if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
     let msg = arg_at(args, 0)

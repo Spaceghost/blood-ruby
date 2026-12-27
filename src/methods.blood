@@ -98,6 +98,9 @@ priv fn visible(vm: Vm, method: Method, caller: Value) -> bool {
 }
 
 priv fn set_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    if name == "module_function" && !vm.classes[k].is_module {
+        return problem(mut vm, "TypeError", "module_function must be called for modules")
+    }
     let vis: Visibility = match name {
         "private" | "private_class_method" => .Private,
         "protected" => .Protected,
