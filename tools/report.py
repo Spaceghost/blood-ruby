@@ -11,6 +11,11 @@ LABELS = ("blood-ruby", "CRuby", "mruby", "ZRuby")
 RESULTS = ROOT / "results"
 
 
+def change(current, previous):
+    percent = 100 * (current / previous - 1)
+    return "0.0%" if abs(percent) < 0.05 else f"{percent:+.1f}%"
+
+
 def table(first, rows, extra=()):
     columns = (first, *LABELS, *extra)
     lines = ["| " + " | ".join(columns) + " |", "|---|" + "---:|" * (len(columns) - 1)]
@@ -83,12 +88,34 @@ def previous_report(cold, batch):
         for data, field, unit in [(cold, "wall_ms", 1), (batch, "wall_ms", batch["repeat"]), (cold, "peak_kib", 1024)]:
             a = median(data["previous"]["samples"][name][field]) / unit
             b = median(data["samples"][name]["blood-ruby"][field]) / unit
-            cells += [f"{a:.3f} → {b:.3f}", f"{(b / a - 1) * 100:+.1f}%"]
+            cells += [f"{a:.3f} → {b:.3f}", change(b, a)]
         text.append("| " + " | ".join(cells) + " |")
     text += ["", f"Previous binary SHA-256 `{old['sha256']}`.", "",
-             "The raw files also contain child CPU milliseconds (user plus system time).",
+             "The raw files include child CPU milliseconds (user plus system time).",
              "Comparing those with wall time helps spot scheduling delays.", ""]
     return "\n".join(text) + "\n"
+
+
+def processor_times(cold, batch):
+    if "previous" not in cold:
+        return ""
+    lines = [
+        "## CPU time",
+        "",
+        "Median user plus system milliseconds per program, excluding time",
+        "waiting to be scheduled. Repeated runs divide by the repetition count.",
+        "The last two columns compare Blood Ruby to its previous release.",
+        "Positive changes mean more CPU time.",
+        "",
+    ]
+    for title, data in [("Single invocation", cold), ("Repeated work", batch)]:
+        rows = []
+        for name, values in data["samples"].items():
+            ms = [median(values[engine]["cpu_ms"]) / data["repeat"] for engine in RUNTIMES]
+            old = median(data["previous"]["samples"][name]["cpu_ms"]) / data["repeat"]
+            rows.append([name, *[f"{v:.3f}" for v in ms], f"{old:.3f}", change(ms[0], old)])
+        lines += [table(title, rows, ("Previous VM", "CPU change")), ""]
+    return "\n".join(lines) + "\n"
 
 
 def main():
@@ -164,7 +191,7 @@ with GNU time. The figures include the interpreter, libraries, code and heap.
 
 {memory(cold)}
 
-## Measurement details
+{processor_times(cold, batch)}## Measurement details
 
 [The harness](../tools/benchmark.py) checks every exit status and all output
 bytes against [fixed expected results](../bench/expected.json), including warm-ups
@@ -177,7 +204,7 @@ Times span process launch through exit as observed by the parent, including
 parsing, output and cleanup. Filesystem caches are warm. Measurements share a
 host with other processes. The results describe these builds and inputs on one
 machine. The [single-run samples](single.json) and [batched samples](batch.json)
-contain wall times for whole processes, memory readings in KiB, seeds and SHA-256
+contain wall and CPU times for whole processes, memory readings in KiB, seeds and SHA-256
 digests of the scripts and executables.
 """
     (RESULTS / "README.md").write_text(report)
