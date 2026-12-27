@@ -1,0 +1,54 @@
+namespace blood_ruby
+
+test "failed substitutions clear last match and successful captures survive" {
+    check_ruby(r##"
+        def try_it(s, re, sub)
+          s.sub!(re,sub)
+        end
+        s="issue_status"
+        12.times { try_it(s, /x(yz)$/, 'z') }
+        p [s, $~]
+        /(a)/ =~ "a"
+        p [s.sub!(/nomatch/,"x"),$~]
+        p [s.sub!(/_(st)(a)/,'-\1,\2'),s,$1,$2,$~.pre_match]
+        p [s.gsub!(/s/,"t"),$&]
+        p ["word".gsub!(/(?=o)/,"-"),$&]
+        p ["πτα".sub!(/(τ)/,"x"),$1]
+        "##, "[\"issue_status\", nil]\n[nil, nil]\n[\"issue-st,atus\", \"issue-st,atus\", \"st\", \"a\", \"issue\"]\n[\"ittue-tt,atut\", \"s\"]\n[\"w-ord\", \"\"]\n[\"πxα\", \"τ\"]\n")?
+}
+
+test "predicates leave match globals alone and reject invalid bytes" {
+    check_ruby(r##"
+        def probe(pat,txt)
+          pat.match?(txt)
+        end
+        /(keep)/ =~ "keep"
+        10.times { probe(/a/, "beta") }
+        p [probe(/a/, "beta"),probe(/\d+/, "beta"),probe(/(?<=k)e/, "kept"),probe(/a/,nil),$1]
+        p [/a/.match?("πabc",1),/a/.match?("πabc",2),$1]
+        s = "\xff".force_encoding("UTF-8")
+        begin
+          probe(/./,s)
+        rescue ArgumentError
+          p :invalid
+        end
+        "##, "[true, false, true, false, \"keep\"]\n[true, false, \"keep\"]\n:invalid\n")?
+}
+
+test "warmed substitutions support callback hash and frozen receivers" {
+    check_ruby(r##"
+        def work(s,r,str)
+          s.gsub!(r,str)
+        end
+        10.times { work("xyz",/missing/,"z") }
+        p work("xyx",/(x)/,'\1\1')
+        p work("abc",/[abc]/,{"a"=>"x","b"=>"y","c"=>"z"})
+        p "abc".sub!(/(b)/) { |v| GC.start; $1.upcase }
+        begin
+         work("abc".freeze,/z/,"z")
+        rescue FrozenError
+         p :frozen
+        end
+        p ["abc".gsub!(/c$/,""),"abc".gsub!("d","e")]
+        "##, "\"xxyxx\"\n\"xyz\"\n\"aBc\"\n:frozen\n[\"ab\", nil]\n")?
+}

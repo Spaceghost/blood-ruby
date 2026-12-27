@@ -204,6 +204,18 @@ priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predic
     if string is .String(s) && wide_encoding(vm.heap.cells[s].encoding) {
         return problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding regexp match")
     }
+    // A predicate at the start of an ordinary string needs neither a
+    // Unicode position conversion nor a frozen MatchData subject.
+    if predicate && from == 0 && string is .String(id) && !vm.heap.cells[id].octets {
+        let slot = vm.heap.cells[cell_id(pattern)].meta
+        if vm.matchers[slot].engine is .Linear(m) {
+            return boolean(regex.find_at(m, vm.heap.cells[id].text, 0).is_some())
+        }
+        let hit = capture_at(vm.matchers[slot], vm.heap.cells[id].text, 0) catch {
+            regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+        }
+        return boolean(hit.is_some())
+    }
     let original = method_text(vm, string)
     let input = match_input(mut vm, string, original)
     if vm.signal.kind != .Normal { return .Nil }
@@ -276,6 +288,21 @@ priv fn expand_replacement(mut out: str, replacement: str, text: str, groups: Ru
 // Track the consumed prefix separately from the search position. After a
 // zero-width match, advance by one scalar without dropping it from the result.
 priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    // A failed destructive replacement returns nil. Search the original
+    // bytes before preparing replacement storage. A hit is consumed once by
+    // the normal loop, which owns captures, interpolation and later matches.
+    let initial: Option<RubyHit> = .None
+    if (name is "sub!" | "gsub!") && args.len() == 2 && args[1] is .String(_) && is_regexp(vm, args[0]) &&
+       !vm.heap.cells[id].frozen && !vm.heap.cells[id].octets && !wide_encoding(vm.heap.cells[id].encoding) {
+        let index = vm.heap.cells[cell_id(args[0])].meta
+        initial = capture_at(vm.matchers[index], vm.heap.cells[id].text, 0) catch {
+            regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+        }
+        if initial.is_none() {
+            vm.last_match = .Nil
+            return .Nil
+        }
+    }
     let original = vm.heap.cells[id].text.clone()
     let input = match_input(mut vm, .String(id), original)
     if vm.signal.kind != .Normal { return .Nil }
@@ -301,8 +328,8 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let replace = arg_at(args, 1)
     let replacement = if split || scan_all || replace is .Hash(_) { "" } else { show_value(vm, replace, false) }
     let out = ""
-    let result = array_value(mut vm.heap, [])
-    vm.roots.push(result)
+    let result = if split || scan_all { array_value(mut vm.heap, []) } else { Value.Nil }
+    if result != .Nil { vm.roots.push(result) }
     let array = cell_id(result)
     let prefix: u64 = 0
     let pos: u64 = 0
@@ -325,6 +352,9 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             }
             let raw = regex.Captures.span(at, at+needle.len())
             found = .Some(RubyHit { raw: .Linear(raw), calls: [] })
+        } else if initial.is_some() {
+            found = initial
+            initial = .None
         } else {
             let index = vm.heap.cells[cell_id(pattern)].meta
             found = capture_at(vm.matchers[index], search, pos) catch {
@@ -357,7 +387,9 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                 vm.roots.push(subject)
             }
             let data = record_match(mut vm, text, hit, subject, pattern)
-            let matched = match_copy(mut vm, cell_id(data), 0)
+            let matched = if scan_all || replace is .Hash(_) || (block != .Nil && args.len() < 2) {
+                match_copy(mut vm, cell_id(data), 0)
+            } else { Value.Nil }
             vm.roots.push(data)
             vm.roots.push(matched)
             if scan_all {
