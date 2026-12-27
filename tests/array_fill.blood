@@ -1,0 +1,65 @@
+namespace blood_ruby
+
+test "array fill accepts lengths bounds and open ranges without copying the filler" {
+    check_ruby(r##"
+        a = [0,1,2]
+        p a.fill(9,1,1).equal?(a), a
+        p a.fill(3, -8, 2)
+        p a.fill(8, 4, 0)
+        p a.fill(1, -1, 3)
+        p a.fill(4, 1...-1)
+        p a.fill(5, 1..)
+        p a.fill(6, ..-2)
+        p a.fill(9, nil, -2)
+        p a.fill(:a, nil, 2)
+        p a.fill(7, 8..1)
+        p a.fill(9, -3, nil)
+        p a.fill(2.0, 3.9) { |i| i * 3 }
+        p a.fill(nil,2) { |i| i - 1 }
+        x = []
+        a.fill(x)
+        p a[0].equal?(a[-1])
+        "##, "true\n[0, 9, 2]\n[3, 3, 2]\n[3, 3, 2, nil]\n[3, 3, 2, 1, 1, 1]\n[3, 4, 4, 4, 4, 1]\n[3, 5, 5, 5, 5, 5]\n[6, 6, 6, 6, 6, 5]\n[6, 6, 6, 6, 6, 5]\n[:a, :a, 6, 6, 6, 5]\n[:a, :a, 6, 6, 6, 5, nil, nil]\n[:a, :a, 6, 6, 6, 9, 9, 9]\n[:a, :a, 6, 9, 12, 9, 9, 9]\n[-1, 0, 6, 9, 12, 9, 9, 9]\ntrue\n")?
+}
+
+test "fill exposes the new length to the block and stops on resize or freeze" {
+    check_ruby(r##"
+        a = [1,2,3]
+        p(a.fill(2, 3) { |i| p a; i * 2 })
+        p(a.fill { |i| p i; a.clear; 42 })
+        p a
+        a = [1,2,3]
+        p(a.fill(1, 3) { |i| break :stop if i == 2; 9 })
+        p a
+        begin
+          a.fill { |i| a.freeze if i == 1; 0 }
+        rescue => e
+          p e.class
+        end
+        p a
+        "##, "[1, 2, 3, nil, nil]\n[1, 2, 4, nil, nil]\n[1, 2, 4, 6, nil]\n[1, 2, 4, 6, 8]\n0\n[]\n[]\n:stop\n[1, 9, 3, nil]\nFrozenError\n[0, 9, 3, nil]\n")?
+}
+
+test "array fill rejects malformed and oversized arguments before making changes" {
+    check_ruby(r##"
+        a = [0,1,2]
+        [[], [1,2,3,4], [9,-4..2], [9,1..2,1], [0,nil,:n], [1,1,2**62], [1,0,2**84]].each do |args|
+          begin
+            a.fill(*args)
+          rescue => e
+            p e.class
+          end
+        end
+        begin
+          a.fill(0, 1, 2) { |i| 9 }
+        rescue => e
+          p e.class
+        end
+        begin
+          a.freeze.fill(0, 0, -1)
+        rescue => e
+          p e.class
+        end
+        p a
+        "##, "ArgumentError\nArgumentError\nRangeError\nTypeError\nTypeError\nArgumentError\nRangeError\nArgumentError\nFrozenError\n[0, 1, 2]\n")?
+}
