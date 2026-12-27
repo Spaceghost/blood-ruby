@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # Build an opt-in native adapter from pinned sources.
-# Usage: tools/build-adapter prism|bcrypt|nokogiri [local-source.gem|libxml2.tar.xz]
+# Usage: tools/build-adapter all|commonmarker|prism|bcrypt|nokogiri [local-source.gem|libxml2.tar.xz]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 if (( $# < 1 || $# > 2 )); then
-  echo "usage: $0 prism|bcrypt|nokogiri [local-source.gem|libxml2.tar.xz]" >&2
+  echo "usage: $0 all|commonmarker|prism|bcrypt|nokogiri [local-source.gem|libxml2.tar.xz]" >&2
   exit 2
 fi
 name=$1
 case "$name" in
+  all|commonmarker)
+    [[ $# == 1 ]] || { echo "$name does not take a local source archive" >&2; exit 2; }
+    if [[ $name == all ]]; then
+      for native in prism bcrypt nokogiri commonmarker; do "$root/tools/build-adapter" "$native"; done
+      echo "Run tools/with-adapters to use the four libraries."
+      exit
+    fi
+    ;;
   prism)
     version=2.3.0
     sha=1a12f07cfc8627ae13036759d3b02347752badaadd596a2e98b88d12f38d3ad3
@@ -21,7 +29,7 @@ case "$name" in
     version=2.15.4
     sha=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
     ;;
-  *) echo "expected prism, bcrypt or nokogiri" >&2; exit 2 ;;
+  *) echo "expected all, commonmarker, prism, bcrypt or nokogiri" >&2; exit 2 ;;
 esac
 case "$(uname -m)" in
   x86_64|aarch64) arch="$(uname -m)" ;;
@@ -31,6 +39,14 @@ out="$root/bin/libblood_ruby_$name.so"
 mkdir -p "$root/bin"
 work="$(mktemp -d "$root/bin/.build-$name.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
+if [[ $name == commonmarker ]]; then
+  project="$root/ext/commonmarker"
+  cargo build --locked --release --manifest-path "$project/Cargo.toml" --target-dir "$project/target"
+  cp "$project/target/release/libblood_ruby_commonmarker.so" "$work/adapter.so"
+  mv -f -- "$work/adapter.so" "$out"
+  printf 'Built %s\n' "$out"
+  exit
+fi
 if [[ $name == nokogiri ]]; then
   archive="libxml2-$version.tar.xz"
   url="https://download.gnome.org/sources/libxml2/2.15/$archive"
@@ -54,7 +70,7 @@ case "$name" in
     tar -xJf "$archive" --no-same-owner
     cd "libxml2-$version"
     export CC="${ZIG:-zig} cc -target $arch-linux-gnu.2.31"
-    export CFLAGS="-O2 -DNDEBUG -fPIC -fvisibility=hidden"
+    export CFLAGS="-O2 -g0 -DNDEBUG -fPIC -fvisibility=hidden"
     ./configure --disable-shared --enable-static --without-python --with-minimum \
       --with-html --with-xpath --with-output --with-iconv
     make -j"${JOBS:-2}" libxml2.la
@@ -69,7 +85,8 @@ case "$name" in
     files=(-I. -I"$root/ext/bcrypt/compat" -D__SKIP_GNU crypt_blowfish.c x86.S crypt_gensalt.c wrapper.c)
     ;;
 esac
-"${ZIG:-zig}" cc -target "$arch-linux-gnu.2.31" -O2 -DNDEBUG=1 -shared -fPIC \
+"${ZIG:-zig}" cc -target "$arch-linux-gnu.2.31" -O2 -g0 -DNDEBUG=1 -shared -fPIC \
+  "-ffile-prefix-map=$root=." -Wl,--strip-debug \
   -fvisibility=hidden -Wl,-Bsymbolic -Wl,-z,defs -lc \
   "$root/ext/$name/adapter.c" "${files[@]}" -o "$work/adapter.so"
 mv -f -- "$work/adapter.so" "$out"

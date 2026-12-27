@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Set paths only for this invocation of the project-local interpreter.
+set -euo pipefail
+bin="$(cd "$(dirname "$0")/.." && pwd -P)/bin"
+if [[ ! -x "$bin/blood-ruby" ]]; then
+  echo "Run make build first." >&2
+  exit 1
+fi
+for lib in prism bcrypt commonmarker nokogiri; do
+  path="$bin/libblood_ruby_$lib.so"
+  if [[ ! -s "$path" ]]; then
+    echo "Missing $path. Run tools/build-adapter all first." >&2
+    exit 1
+  fi
+  export "BLOOD_RUBY_${lib^^}_LIB=$path"
+done
+exec "$bin/blood-ruby" "$@"
