@@ -1,0 +1,94 @@
+{
+  "generated_at": "2026-12-27T20:27:34.726697+00:00",
+  "application": "Redmine 6.1.7",
+  "image": "docker.io/library/ruby@sha256:7ee644f4110175f6cf5da2e0ec1c3187926d000cda906a841d6abf4e70e944a6",
+  "versions": {
+    "cruby": "ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +PRISM [x86_64-linux]",
+    "blood-ruby": "blood-ruby 0.13.0.dev (Blood Ruby interpreter)"
+  },
+  "database": "SQLite",
+  "network": false,
+  "seed": 42,
+  "bundle_without": [
+    "development",
+    "test",
+    "minimagick"
+  ],
+  "test_helper": "mocha 4.0.0",
+  "native_adapters": [
+    "prism",
+    "bcrypt",
+    "commonmarker",
+    "nokogiri"
+  ],
+  "components": [],
+  "inputs_sha256": {
+    "/opt/redmine.tar.gz": "607d24bcbcb44665d3423ec214818150a61167c1d4e1a0d2b5ec020d766a85e3",
+    "db/blood_ruby.sqlite3": "f37d387277a603c458ce35588147f938e825e01cccb87b3c4b0fdc4e3a174219",
+    "Gemfile.lock": "cdd57c88d0b3a1c05e733529de1ef4d9af0cb3e1e5dade434c8d5dd80878789e",
+    "/work/rails/container.sh": "3f7ee7e3619d27796f028804a02afa67da8380e74b337ec10f12a9e959eae474",
+    "/blood-ruby/blood-ruby": "e2a29463a8a9e2c3bb0e90c8559b47e4790e3345ec4355e3c0fbe489bdaaa10e",
+    "/blood-ruby/libblood_ruby_prism.so": "c6c0228258023399be16831bf740059b4e03ffb48bc8d53bfb27430c93e81592",
+    "/blood-ruby/libblood_ruby_bcrypt.so": "74a3fd83ddc3efeceabe5de363605fe38282d443980d49594a1dda378a871de4",
+    "/blood-ruby/libblood_ruby_commonmarker.so": "bd18f0a8e2dd93dd28c8770a00036d0695bee15cf282878a6138ea31aba8c7d7",
+    "/blood-ruby/libblood_ruby_nokogiri.so": "b7f09ee85545041e6269ea28560957c266f5211da525950af71e2335a5328870",
+    "test/functional/account_controller_test.rb": "2b634d29f7285f78f20a472a269de8729996f121cad8262b576321dc2651638a",
+    "test/functional/issues_controller_test.rb": "63b0a8cd38939ae83f6adaa7d7081ce501906e4d9d1cc1217c1d7b6688ba100f",
+    "test/functional/projects_controller_test.rb": "027d47e17f0f8ea6eef5728e008119ce8e6e7e75e7147cd1feee3ab9399bbfb9",
+    "test/unit/issue_test.rb": "3ede4acf9f8cb8dd132bbd781f43ab1749514de80b332fdc38eb255711ed1fd2",
+    "test/unit/project_test.rb": "5ece1b8b58f446bf3acd7324d279d8b5c4a6d13e418bdd5cea59b4230d475205",
+    "test/unit/lib/redmine/pagination_test.rb": "72aeb723f01a7a6739b60ae31375553c1f5fb0c49d3c8d7b4be5aae6c7adf3f8"
+  },
+  "suites": {
+    "AccountControllerTest": {
+      "file": "test/functional/account_controller_test.rb",
+      "tests": 52
+    },
+    "IssuesControllerTest": {
+      "file": "test/functional/issues_controller_test.rb",
+      "tests": 475
+    },
+    "ProjectsControllerTest": {
+      "file": "test/functional/projects_controller_test.rb",
+      "tests": 112
+    },
+    "IssueTest": {
+      "file": "test/unit/issue_test.rb",
+      "tests": 301
+    },
+    "ProjectTest": {
+      "file": "test/unit/project_test.rb",
+      "tests": 106
+    },
+    "Redmine::PaginationTest": {
+      "file": "test/unit/lib/redmine/pagination_test.rb",
+      "tests": 5
+    }
+  },
+  "results": {
+    "cruby": {
+      "tests": 1051,
+      "assertions": 4167,
+      "failures": 0,
+      "errors": 0,
+      "skipped": [
+        "IssuesControllerTest#test_index_grouped_by_created_on_as_pdf",
+        "IssuesControllerTest#test_index_grouped_by_created_on_if_time_zone_is_nil",
+        "IssuesControllerTest#test_index_grouped_by_created_on_if_time_zone_is_utc"
+      ],
+      "cases_sha256": "e9d816f66798d527312d1dc540dd588a9e4ac453b8f05672f4c50565a88f242a"
+    },
+    "blood-ruby": {
+      "tests": 1051,
+      "assertions": 4167,
+      "failures": 0,
+      "errors": 0,
+      "skipped": [
+        "IssuesControllerTest#test_index_grouped_by_created_on_as_pdf",
+        "IssuesControllerTest#test_index_grouped_by_created_on_if_time_zone_is_nil",
+        "IssuesControllerTest#test_index_grouped_by_created_on_if_time_zone_is_utc"
+      ],
+      "cases_sha256": "e9d816f66798d527312d1dc540dd588a9e4ac453b8f05672f4c50565a88f242a"
+    }
+  }
+}

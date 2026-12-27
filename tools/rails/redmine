@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-all}
 case "$mode" in
-  setup|test|probe|quick|extensions|pages|database|measure|report|all) ;;
-  *) echo 'usage: tools/rails/redmine [setup|test|probe|quick|extensions|pages|database|measure|report|all]' >&2; exit 2 ;;
+  setup|test|probe|quick|extensions|vm-test|pages|database|measure|report|all) ;;
+  *) echo 'usage: tools/rails/redmine [setup|test|probe|quick|extensions|vm-test|pages|database|measure|report|all]' >&2; exit 2 ;;
 esac
 cache=${BR_RAILS_HOME:-"$HOME/.cache/blood-ruby"}
 mkdir -p "$cache"
@@ -55,10 +55,10 @@ if [[ $mode == all || $mode == test || $mode == measure ]]; then
 elif [[ $mode == probe || $mode == quick ]]; then
   tools/build-components.sh
 fi
-if [[ $mode == all || $mode == probe || $mode == quick || $mode == database || $mode == extensions || $mode == pages ]]; then
+if [[ $mode == all || $mode == probe || $mode == quick || $mode == database || $mode == extensions || $mode == vm-test || $mode == pages ]]; then
   if [[ ! -x bin/blood-ruby ]]; then BLOOD_CC="$PWD/tools/portable-cc" make build; fi
 fi
-if [[ $mode == pages || $mode == extensions ]]; then
+if [[ $mode == pages || $mode == extensions || $mode == vm-test ]]; then
   for lib in prism bcrypt commonmarker nokogiri; do
     [[ -s bin/libblood_ruby_$lib.so ]] || {
       echo "Build bin/libblood_ruby_$lib.so first. See tools/rails/README.md, Native gem checks." >&2
@@ -73,12 +73,20 @@ container() {
     [[ -f $BR_PREVIOUS && -x $BR_PREVIOUS ]] || { echo "BR_PREVIOUS must be an executable" >&2; exit 1; }
     previous=(-v "$(realpath "$BR_PREVIOUS"):/opt/previous-blood-ruby:ro" -e BR_PREVIOUS=/opt/previous-blood-ruby)
   fi
+  local mounts=(-v "$app:/redmine" -v "$gems:/opt/gems")
+  if [[ $1 == vm-test ]]; then
+    # Each runtime extracts a fresh application in its own container. The
+    # benchmark checkout, fixtures and installed gems remain read-only.
+    mounts=(--tmpfs /redmine:rw,size=1g -v "$app.tar.gz:/opt/redmine.tar.gz:ro"
+            -v "$app/config/database.yml:/opt/database.yml:ro" -v "$snapshot:/opt/test.sqlite3:ro"
+            -v "$gems:/opt/gems:ro" -e BR_TEST_ENGINE="$2")
+  fi
   if [[ $1 == install ]]; then net=(); fi
   "$engine" run --rm --pull=never "${net[@]}" "${previous[@]}" --security-opt=label=disable \
     --security-opt=no-new-privileges --cap-drop=all --pids-limit=256 \
     -e BUNDLE_PATH=/opt/gems -e BUNDLE_WITHOUT=development:minimagick -e BUNDLE_FROZEN=true \
     -e RAILS_ENV=test -e TZ=UTC -e LANG=C.UTF-8 -e BR_CPU="$cpu" -e BR_COMPONENT_VERSION="$component" \
-    -v "$app:/redmine" -v "$gems:/opt/gems" -v "$out:/out" \
+    "${mounts[@]}" -v "$out:/out" \
     -v "$PWD/bin:/blood-ruby:ro" -v "$PWD/pkg/components:/artifacts:ro" \
     -v "$PWD/tools:/work:ro" -w /redmine "$image" bash /work/rails/container.sh "$1"
 }
@@ -88,6 +96,21 @@ if [[ $mode == setup || $mode == all ]]; then
 fi
 if [[ $mode == all ]]; then
   for stage in test probe database measure; do container "$stage"; done
+elif [[ $mode == vm-test ]]; then
+  echo "$sha256  $app.tar.gz" | sha256sum -c -
+  snapshot=$(mktemp "$out/test-db.XXXXXXXX")
+  trap 'rm -f "$snapshot"' EXIT
+  python3 - "$app/db/blood_ruby.sqlite3" "$snapshot" <<'PY'
+from pathlib import Path
+import sqlite3
+import sys
+
+with sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True) as source:
+    with sqlite3.connect(sys.argv[2]) as target:
+        source.backup(target)
+PY
+  for runtime in cruby blood-ruby; do container vm-test "$runtime"; done
+  python3 tools/rails/standalone.py "$out" --image "$image" --snapshot "$snapshot" --source "$app.tar.gz"
 elif [[ $mode != report && $mode != setup ]]; then
   container "$mode"
 fi

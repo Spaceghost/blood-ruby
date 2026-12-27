@@ -16,6 +16,9 @@ native_env=(
   BLOOD_RUBY_COMMONMARKER_LIB=/blood-ruby/libblood_ruby_commonmarker.so
   BLOOD_RUBY_NOKOGIRI_LIB=/blood-ruby/libblood_ruby_nokogiri.so
 )
+files=(test/unit/{issue,project}_test.rb test/unit/lib/redmine/pagination_test.rb
+       test/functional/{account,projects,issues}_controller_test.rb)
+run_tests='ARGV.shift(Integer(ARGV.shift)).each { |file| require File.expand_path(file) }'
 case "$1" in
   install)
     bundle install --jobs 2 --retry 2
@@ -35,16 +38,40 @@ case "$1" in
     ruby_on_core "${adapter[@]}" /work/test-action-view.rb | tee /out/action-view.log
     ruby_on_core "${adapter[@]}" /work/test-interpolation.rb | tee /out/interpolation.log
     ruby_on_core "${adapter[@]}" /work/test-inflector.rb /redmine | tee /out/parity.log
-    files=(test/unit/{issue,project}_test.rb test/unit/lib/redmine/pagination_test.rb
-           test/functional/{account,projects,issues}_controller_test.rb)
     for mode in stock adapter; do
       extra=()
       if [[ $mode == adapter ]]; then extra=("${adapter[@]}" -r/work/rails/activate.rb); fi
-      ruby_on_core -Itest "${extra[@]}" -e 'ARGV.shift(Integer(ARGV.shift)).each { |file| require File.expand_path(file) }' \
+      ruby_on_core -Itest "${extra[@]}" -e "$run_tests" \
         "${#files[@]}" "${files[@]}" --seed 42 --verbose >"/out/$mode.log" 2>&1 ||
         { tail -35 "/out/$mode.log"; exit 1; }
       tail -3 "/out/$mode.log"
     done
+    ;;
+  vm-test)
+    export GEM_HOME=/opt/gems/ruby/3.4.0 GEM_PATH=/opt/gems/ruby/3.4.0
+    export BUNDLE_WITHOUT=development:test:minimagick
+    tar -xzf /opt/redmine.tar.gz --strip-components=1 --no-same-owner
+    cp /opt/database.yml config/database.yml
+    cp /work/rails/Redmine.lock Gemfile.lock
+    cp /opt/test.sqlite3 db/blood_ruby.sqlite3
+    # Both interpreters load the same mocking library, without starting
+    # the optional developer tools bundled in Redmine's test group.
+    mocha="$GEM_HOME/gems/mocha-4.0.0/lib"
+    [[ -f $mocha/mocha.rb ]]
+    cmd=(ruby)
+    if [[ $BR_TEST_ENGINE == blood-ruby ]]; then
+      cmd=(env "${native_env[@]}" /blood-ruby/blood-ruby)
+    fi
+    prefix="/out/vm-tests-$BR_TEST_ENGINE"
+    sha256sum /opt/redmine.tar.gz db/blood_ruby.sqlite3 Gemfile.lock \
+      /work/rails/container.sh /blood-ruby/blood-ruby /blood-ruby/libblood_ruby_{prism,bcrypt,commonmarker,nokogiri}.so \
+      "${files[@]}" >"$prefix.sha256"
+    "${cmd[@]}" -v >"$prefix.version"
+    echo "Testing six original Redmine files with $BR_TEST_ENGINE"
+    taskset -c "$BR_CPU" "${cmd[@]}" -I"$mocha" -Itest -e "$run_tests" \
+      "${#files[@]}" "${files[@]}" --seed 42 --verbose >"$prefix.log" 2>&1 ||
+      { tail -35 "$prefix.log"; exit 1; }
+    tail -3 "$prefix.log"
     ;;
   extensions)
     export GEM_HOME=/opt/gems/ruby/3.4.0 GEM_PATH=/opt/gems/ruby/3.4.0

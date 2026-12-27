@@ -151,6 +151,43 @@ directory. These checks run separately from the Rails page timings.
   in Redmine's Rails session configuration. A fresh key travels over
   the local pipe with each test message.
 
+## Standalone Redmine tests
+
+After `setup` and the [native gem checks](#native-gem-checks), run
+`tools/rails/redmine vm-test` on Linux. This runs the same six original
+files as the component test on two standalone interpreters. CRuby and
+Blood Ruby each start a new offline container. Each gets its own copy of
+the Redmine 6.1.7 archive and the same SQLite snapshot. Filesystem writes
+and fixture changes stay inside the container.
+
+| Redmine test class | Tests |
+|---|---:|
+| IssuesControllerTest | 475 |
+| ProjectsControllerTest | 112 |
+| AccountControllerTest | 52 |
+| IssueTest | 301 |
+| ProjectTest | 106 |
+| Redmine::PaginationTest | 5 |
+
+The [verified result](../../results/redmine-vm.json) records the executable,
+adapter and test file digests. Each interpreter ran 1,051 tests with 4,167
+assertions. The same three time zone grouping tests were skipped on both.
+The report compares the sorted test names, outcomes, skipped test names
+and total assertions, and rejects missing, duplicated or failing tests.
+Full per-test logs stay in the local report directory.
+
+Both runs omit the optional development, test and MiniMagick bundle groups
+and load the pinned Mocha 4.0.0 test helper directly. Blood Ruby uses the
+Linux adapters for Prism, bcrypt, Commonmarker and Nokogiri, its built-in
+map implementation and the system SQLite library. Neither run loads the
+Blood Ruby Active Support or inflector gems. The separate `test` command
+checks those gems inside CRuby.
+
+These are selected model, controller and pagination tests. They exercise
+login, issue editing, permissions, mail rendering, HTML selectors, CSV
+encodings and PDF generation. Concurrency, background services and the
+rest of Redmine's suite remain outside this check.
+
 ## Standalone Redmine pages
 
 After `setup` and the [native gem checks](#native-gem-checks), run

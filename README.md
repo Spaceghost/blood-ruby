@@ -24,7 +24,13 @@ The development CLI now [boots Redmine 6.1.7](tools/rails/README.md#standalone-r
 and renders six anonymous pages through Rails 7.2.4 with the optional Linux
 bridges. The check compares all HTML with CRuby after normalizing only the
 random suffixes on form names. See the [first standalone comparison](results/pages.md)
-for timings and memory. Other routes and authenticated sessions are unverified.
+for timings and memory.
+
+The same standalone CLI also ran [six upstream Redmine test files](tools/rails/README.md#standalone-redmine-tests).
+It matched CRuby on [1,051 tests and 4,167 assertions](results/redmine-vm.json)
+with the same three skips and no failures or errors. The tests exercise
+account access, issue edits, project permissions, mail and exports.
+They cover a subset of the application.
 
 The release results below and the [browser build](https://spacegho.st/blood-ruby#play)
 use [the 0.12.0 release](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
@@ -79,8 +85,9 @@ Use `File.open` for filenames from another person.
 The native executable also supports `-0`, `-s`, `-S`, `-x`, `-C`, encoding and
 warning switches, and a restricted set of options in `RUBYOPT`. Run
 `ruby tools/test-cli.rb` for the supported combinations. On Linux programs
-can use `system`, `spawn`, `Process.wait`, `IO.pipe` and `IO.popen`. Prefer
-array arguments when passing data to a subprocess. A command string with
+can use `system`, `spawn`, `Process.wait`, `IO.pipe`, `IO.popen` and command
+substitution with backticks or `%x{...}`. Prefer array arguments when passing
+data to a subprocess. A command string with
 shell metacharacters may invoke the shell. The browser sandbox has no
 process API.
 
@@ -276,10 +283,12 @@ The bridge handles XML and HTML4 documents and fragments, XPath, node
 edits and serialization. Keeping a node keeps its document alive. Detached
 nodes are retained until the document is collected or the VM exits.
 [The comparison scripts](tools/rails/README.md#native-gem-checks)
-also cover HTML4 scrubbing with Loofah.
+also cover HTML4 scrubbing with Loofah. CSS selectors can use a handler for
+a final custom predicate with a context node and literal string arguments,
+including the `:match` selectors used by Rails DOM tests.
 
 This is a subset of Nokogiri. It omits HTML5, XSLT, SAX, schemas, the
-streaming reader and user-defined XPath functions. Parse diagnostics retain
+streaming reader and general support for user-defined XPath functions. Parse diagnostics retain
 one error. Inputs are limited to 32 MiB per operation. The adapter blocks
 external resource loading, entity declarations, entity substitution and
 huge-document mode. It does not implement every parser flag or DTD API.
@@ -733,13 +742,15 @@ single-invocation tests rose by 3.8% to 7.1% across the ten programs.
 Other processes share the machine, so small differences can reflect
 scheduling noise. [See the paired data](results/README.md).
 
-The reference builds use [CRuby 4.1.0](https://github.com/ruby/ruby/tree/v4_1_0)
+The 0.12 reference builds use [CRuby 4.1.0](https://github.com/ruby/ruby/tree/v4_1_0)
 without YJIT or ZJIT, [mruby 4.1.1](https://github.com/mruby/mruby/tree/4.1.1)
 and [tenderlove's ZRuby from main at cd02b5b](https://github.com/tenderlove/zruby/tree/cd02b5bc71523aca1caf854b6f68cf72350886f4)
 in ReleaseFast mode. The harness does not substitute one runtime for another.
 
 `make runtimes` builds pinned CRuby, mruby and tenderlove's ZRuby in
-`~/.cache/blood-ruby/runtimes`. It downloads and verifies the sources and
+`~/.cache/blood-ruby/runtimes`. On `main`, the ZRuby pin is now
+[0628073](https://github.com/tenderlove/zruby/tree/0628073e4611d142f368de6735d34c2b286a721e).
+The build script downloads and verifies the sources and
 the matching Zig toolchain. See `tools/build-runtimes.sh` for versions.
 For a strict check on one runtime, use
 `python3 tools/bootstrap.py --runtime blood-ruby --require-pass blood-ruby`.
