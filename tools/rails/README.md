@@ -59,18 +59,18 @@ tools/rails/test-activesupport.sh
 ```
 
 Each row below ran twice on CRuby 4.1.0 with seed 42, first on stock
-ActiveSupport and then with all 26 methods enabled. Both configurations
+ActiveSupport and then with all 31 methods enabled. Both configurations
 passed with no skips.
 
 | ActiveSupport | Tests per run | Assertions per run |
 | --- | ---: | ---: |
-| [7.2.4](https://github.com/rails/rails/tree/48e05e6355f9c617758df1ee4f8c3f555d0f3d74/activesupport/test) | 910 | 3,591 |
-| [8.0.5.2](https://github.com/rails/rails/tree/235c597b100321b6bd2d62f8df63707f42b25b2d/activesupport/test) | 913 | 3,593 |
-| [8.1.4.1](https://github.com/rails/rails/tree/3f290b759c8e2ffe7c257951b1255740751355e4/activesupport/test) | 923 | 3,881 |
+| [7.2.4](https://github.com/rails/rails/tree/48e05e6355f9c617758df1ee4f8c3f555d0f3d74/activesupport/test) | 934 | 3,626 |
+| [8.0.5.2](https://github.com/rails/rails/tree/235c597b100321b6bd2d62f8df63707f42b25b2d/activesupport/test) | 937 | 3,628 |
+| [8.1.4.1](https://github.com/rails/rails/tree/3f290b759c8e2ffe7c257951b1255740751355e4/activesupport/test) | 947 | 3,916 |
 
 On JRuby 10.1 and TruffleRuby Community 40.1, run
 `tools/rails/test-activesupport.sh --compare` to compare both configurations
-even when stock Rails fails. In the 0.9.0 checks for each Rails version,
+even when stock Rails fails. In the 0.11.0 checks for each Rails version,
 JRuby had six failures and two errors and TruffleRuby had five failures.
 The failures covered grapheme length and constant lookup on both engines,
 plus timestamps and indifferent hash key transforms on JRuby.
@@ -96,8 +96,8 @@ The default command still requires a clean run.
   It checks the version, result types and exact bytes, including
   the integer quotient that BigDecimal 4 returns from `divmod`. The [installed adapter
   test](vm-adapter.rb) runs with just the two local source gems and seven
-  archives from the locked bundle. It checks 140 observations before, during
-  and after enabling all 25 methods. The script compares stock CRuby with
+  archives from the locked bundle. It checks 185 observations before, during
+  and after enabling all 30 methods. The script compares stock CRuby with
   Blood Ruby byte for byte. A separate check compresses and restores
   11,000 bytes with the actual `ActiveSupport::Gzip` wrapper.
   The parser check also includes the installed gems' `lib` trees, which
@@ -137,7 +137,7 @@ Each group uses one seed for the route shuffles. A balanced Latin square
 gives every selection a turn in each position and after each other selection.
 There are seven timed rounds per process. Each round includes all six pages.
 
-For 0.10.0 we repeated all 16 processes three times after seeing substantial
+For 0.10.0 and 0.11.0 we repeated all 16 processes three times after seeing substantial
 variation between processes. To pool complete rotations, save a copy of
 `results/redmine.json` after each `measure` and `report` pair. Then run
 `python3 tools/rails/report.py --pool first.json second.json third.json`.

@@ -212,8 +212,14 @@ def collect(directory, cpu):
     verify(duplicate_test == "Hash deep_dup matches defaults, identity, key order, mutable copies, GC, hooks and restoration",
            "Missing installed deep_dup comparison")
     query_test = (directory / "query.log").read_text().strip()
-    verify(query_test == "992 query comparisons passed, plus dispatch, GC, selection and custom escaping",
+    verify(query_test == "1040 query comparisons passed, plus dispatch, GC, selection and custom escaping",
            "Missing installed query comparison")
+    transliteration = (directory / "transliteration.log").read_text().splitlines()
+    verify(len(transliteration) == 2 and
+           re.fullmatch(r"[1-9][0-9]* of 69812 direct inputs accelerated, all matched the host", transliteration[0]) and
+           int(transliteration[0].split()[0]) <= 69812 and
+           transliteration[1] == "932 Rails and I18n samples matched in four installation states",
+           "Missing installed transliteration comparison")
     yaml_test = (directory / "yaml-emitter.log").read_text().strip()
     verify(yaml_test == "813 YAML comparisons passed (Psych 5.2.2, stream optimization on)",
            "Missing installed YAML comparison")
@@ -230,6 +236,7 @@ def collect(directory, cpu):
         "parser": probe["parser"], "load": probe["load"], "installed": probe["installed"], "inflections": probe["inflections"],
         "locales": probe["locales"], "decimal": probe["decimal"], "tests": suite, "comparisons": comparison, "yaml_test": yaml_test,
         "deep_test": deep_test, "duplicate_test": duplicate_test, "query_test": query_test,
+        "transliteration_test": transliteration,
         "summary": {"direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
         "samples": {"direct": probe["direct"], "replay": replay, "requests": runs},
     }
@@ -365,6 +372,8 @@ also passed {data['comparisons']:,} comparisons against the original methods.
 [Key checks](../tools/test-deep-keys.rb) · {data['deep_test']}.
 [Copy checks](../tools/test-deep-dup.rb) · {data['duplicate_test']}.
 [Query checks](../tools/test-query.rb) · {data['query_test']}.
+[Transliteration](../tools/test-transliteration.rb) · {data['transliteration_test'][0]}.
+{data['transliteration_test'][1]}.
 
 A separate boot and one request per route recorded real ActiveSupport inputs. We replayed
 them in order, including duplicates, and verified matching input and output hashes.
