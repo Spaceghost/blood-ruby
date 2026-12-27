@@ -157,11 +157,11 @@ def installed_adapter
 
   script = File.join(__dir__, "vm-adapter.rb")
   reference, err, ok = Open3.capture3("timeout", "60", "bundle", "exec", "ruby", script, "stock")
-  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 176
+  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 185
   actual, err, ok = Open3.capture3(env, "timeout", "60", BIN, script, "adapter")
   raise "Blood Ruby adapter failed: #{err}" unless ok.success?
   raise "installed ActiveSupport observations differ" unless reference == actual
-  { methods: 29, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
+  { methods: 30, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
 end
 
 def boot(name, require_path, code, blood_preloads: [])

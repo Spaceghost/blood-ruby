@@ -8,7 +8,7 @@ priv fn require_inflector(mut vm: Vm) -> Value {
     // cannot shadow the component's one-argument blank? function.
     let owner = singleton_owner(mut vm, .Class(mod))
     let methods: Vec<str> = [
-        "same_rules?", "tidy_bytes", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
+        "nfc", "approximate", "same_rules?", "tidy_bytes", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
         "humanize", "titleize", "parameterize", "dasherize", "inflect_number", "truncate",
         "truncate_words", "truncate_bytes", "truncate_with", "truncate_words_with", "truncate_bytes_with",
         "deep_keys", "shallow_keys", "duplicate_hash", "query_pair", "remove", "xml_name", "xml_name_escape", "json_escape", "html_escape_once",
@@ -149,6 +149,45 @@ priv fn duplicate_hash_values(mut vm: Vm, src: u64) -> Value needs { RubyRuntime
     .Hash(dst)
 }
 
+priv fn vm_approximate(mut vm: Vm, id: u64, map: Value, replacement: Value) -> Value {
+    let .Hash(h) = map else { return .Nil }
+    if vm.heap.cells[h].klass != 0 || vm.heap.cells[h].singleton != NO_SLOT ||
+       vm.heap.cells[h].extra != .Nil || vm.heap.cells[h].flag || !(replacement is .String(_)) { return .Nil }
+    let keys = [0u8; 256]
+    let size = non_ascii_chars(vm.heap.cells[id].text, mut keys)
+    if size < 0 { return .Nil }
+    let chars = keys[..size.to_u64()]
+    let .Ok(text) = try std.text.from_utf8_slice(chars) else { return .Nil }
+    let values: Vec<u8> = []
+    let factor: u64 = 1
+    let i: u64 = 0
+    while i < text.len() {
+        let width = std.text.decode_char(text, i).len
+        let key = string_value(mut vm.heap, text[i..i+width].clone())
+        let pos = dict_find(vm.heap, h, key)
+        let value = if pos == NO_SLOT { Value.Nil } else { vm.heap.cells[h].items[pos+1] }
+        let .String(item) = (if truth(value) { value } else { replacement }) else { return .Nil }
+        let part = vm.heap.cells[item]
+        if part.klass != 0 || part.singleton != NO_SLOT || part.octets ||
+           !(part.encoding is .Utf8 | .Ascii | .Binary) || part.text.len() > 8 || !part.text.is_ascii() { return .Nil }
+        for j in 0..part.text.len() {
+            let byte = part.text.byte(j)
+            if byte == 0 { return .Nil }
+            values.push(byte)
+        }
+        values.push(0)
+        factor = std.num.max(factor, (part.text.len()+width-1)/width)
+        i += width
+    }
+    let out: Vec<u8> = []
+    out.resize_u8(vm.heap.cells[id].text.len()*factor, 0)
+    let n = approximate_text(vm.heap.cells[id].text, mut out, chars, values)
+    if n < 0 { return .Nil }
+    out.truncate(n.to_u64())
+    let result = out.into_str() catch { std.Malformed { .. } => { return .Nil } }
+    string_value(mut vm.heap, result)
+}
+
 priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     if name == "query_pair" {
         if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
@@ -181,9 +220,9 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
         return boolean(same_english_rules(vm.heap, args[0], args[1]))
     }
     let n: u64 = match name {
-        "html_escape_once" | "dasherize" | "json_escape" | "underscore" | "blank?" | "squish" | "strip_heredoc" | "xml_name" | "xml_name_escape" => 1,
+        "nfc" | "html_escape_once" | "dasherize" | "json_escape" | "underscore" | "blank?" | "squish" | "strip_heredoc" | "xml_name" | "xml_name_escape" => 1,
         "tidy_bytes" | "truncate" | "remove" | "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
-        "parameterize" | "humanize" | "inflect_number" | "truncate_bytes_with" => 3,
+        "approximate" | "parameterize" | "humanize" | "inflect_number" | "truncate_bytes_with" => 3,
         "indent" | "truncate_with" | "truncate_words_with" => 4,
         _ => { return no_method(mut vm, .Class(k), name) },
     }
@@ -207,11 +246,13 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
         let text = fixed.into_str() catch { std.Malformed { .. } => { return .Nil } }
         return .String(alloc(mut vm.heap, Cell { text }))
     }
-    let copies_ivars = name is "indent" | "remove" | "truncate" | "inflect_number" | "underscore" | "json_escape" | "truncate_bytes" | "squish" | "humanize" | "parameterize" | "truncate_words"
+    let copies_ivars = name is "approximate" | "indent" | "remove" | "truncate" | "inflect_number" | "underscore" | "json_escape" | "truncate_bytes" | "squish" | "humanize" | "parameterize" | "truncate_words"
     if vm.heap.cells[id].klass != 0 || vm.heap.cells[id].singleton != NO_SLOT ||
        vm.heap.cells[id].octets || (copies_ivars && vm.heap.cells[id].fields.len() != 0) {
         return .Nil
     }
+    if (name is "nfc" | "approximate") && vm.heap.cells[id].encoding != .Utf8 { return .Nil }
+    if name == "approximate" { return vm_approximate(mut vm, id, args[1], args[2]) }
     let input = vm.heap.cells[id].text
     if name == "blank?" {
         if vm.heap.cells[id].encoding != .Utf8 && !input.is_ascii() { return .Nil }
@@ -251,6 +292,7 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
     }
     out.resize_u8(capacity, 0)
     let size = match name {
+        "nfc" => latin_nfc(input, mut out),
         "indent" => indent_text(input, mut out, indent, marker, truth(args[3])),
         "xml_name_escape" => xml_name_text(input, mut out),
         "dasherize" => dasherize_text(input, mut out),

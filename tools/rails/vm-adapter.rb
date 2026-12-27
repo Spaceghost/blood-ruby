@@ -38,6 +38,9 @@ def observe
   record :composing, inflector.transliterate("Cafe\u0301 déjà vu")
   record :decomposed, "A\u030Angstro\u0308m · Café".parameterize
   record :locale_letters, "Øresund Straße".parameterize(separator: "_", preserve_case: true)
+  record :accents, inflector.transliterate("Cafe\u0301 déjà vu · 東京")
+  record :mixed_slug, "München — Æsir & Weiß".parameterize
+  record :combining, inflector.transliterate("A\u030A\u0301 и\u0306")
   record :fallback, inflector.transliterate("é語한", "!!")
   record :gb, inflector.transliterate("Crème 語".encode("GB18030")).encode("UTF-8")
   record :hangul, "\u1100\u1161\u11A8".unicode_normalize
@@ -114,9 +117,11 @@ if ARGV[0] == "adapter"
   adapter = BloodRuby::ActiveSupport
   raise "missing adapter" unless adapter.enabled?(:pluralize) && adapter.enabled?(:squish)
   adapter.install!(*adapter::METHODS)
-  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml]).size == 29 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml]).size == 30 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
   raise "missing key override" unless Hash.instance_method(:deep_stringify_keys).owner == adapter::FastKeys
   raise "missing shallow override" unless Hash.instance_method(:stringify_keys).owner == adapter::FastHash
+  raise "missing transliteration override" unless ActiveSupport::Inflector.method(:transliterate).owner == adapter::FastMethods
+  raise "missing transliterator" unless I18n::Backend::Transliterator::HashTransliterator.instance_method(:transliterate).owner == adapter::FastTransliteration
   raise "missing query override" unless Object.instance_method(:to_query).owner == adapter::FastQuery
   raise "missing Unicode override" unless ActiveSupport::Multibyte::Unicode.method(:tidy_bytes).owner == adapter::FastUnicode
   raise "missing string override" unless "".method(:squish).owner == adapter::FastStrings

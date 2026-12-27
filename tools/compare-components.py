@@ -16,6 +16,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 METHODS = ("pluralize", "singularize", "tableize", "classify", "dasherize",
            "underscore", "camelize", "humanize", "titleize", "parameterize",
+           "transliterate_ascii", "transliterate", "transliterate_decomposed", "transliterate_long",
+           "parameterize_unicode", "parameterize_long",
            "truncate", "truncate_separator", "truncate_unicode", "remove", "remove!", "html_escape_once", "truncate_words",
            "truncate_words_omission", "truncate_words_separator", "truncate_words_long",
            "truncate_bytes_no_omission", "truncate_bytes_marker",
@@ -33,6 +35,9 @@ COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize
               "truncate_bytes_marker": ("truncate_bytes",),
               "truncate_bytes_unicode": ("truncate_bytes",), "present?": ("blank?",), "presence": ("blank?",),
               "tidy_bytes_repair": ("tidy_bytes",), "tidy_bytes_unicode": ("tidy_bytes",),
+              "transliterate_ascii": ("transliterate",), "transliterate_decomposed": ("transliterate",),
+              "transliterate_long": ("transliterate",), "parameterize_unicode": ("parameterize", "transliterate"),
+              "parameterize_long": ("parameterize", "transliterate"),
               "tidy_bytes_force": ("tidy_bytes",),
               "to_query_flat": ("to_query",), "to_query_namespace": ("to_query",),
               "html_escape": ("unwrapped_html_escape",), "issue_card": ("parameterize", "truncate_words", "humanize", "camelize", "titleize")}
@@ -226,6 +231,8 @@ def report(args):
                   "", "## Inputs and timing", "",
                   "Model paths, class names, issue subjects, attribute names and multiline fixture records "
                   "come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. "
+                  "We add multilingual place names and labels to 14 ASCII issue subjects. Decomposed cases use NFD, "
+                  "and long cases join six consecutive decomposed subjects. Input preparation is outside the timer. "
                   "For nested keys, we build synthetic issue payloads from those inputs and verify the key types and "
                   "insertion order at every depth. The JSON test encodes the records before timing. The byte test allows 96 bytes per record. "
                   "The tidy_bytes variants use original subjects, an added UTF-8 prefix, or synthetic Windows-1252 "

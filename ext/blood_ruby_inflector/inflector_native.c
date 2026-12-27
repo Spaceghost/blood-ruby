@@ -1,4 +1,4 @@
-/* The algorithms live in src/{inflector,text_filters}.blood. This bridge
+/* The algorithms live in src/{inflector,text_filters,transliteration}.blood. This bridge
  * owns the Ruby type/encoding checks and the disjoint byte buffers. */
 #include <ruby.h>
 #include <ruby/encoding.h>
@@ -9,7 +9,7 @@
 enum operation {
     TIDY_BYTES, INDENT, REMOVE, TRUNCATE_TEXT, DASHERIZE, HTML_ESCAPE_ONCE,
     INFLECT_NUMBER, UNDERSCORE, CAMELIZE, SQUISH, STRIP_HEREDOC,
-    PARAMETERIZE, HUMANIZE, TITLEIZE, TRUNCATE_WORDS, TRUNCATE_BYTES, JSON_ESCAPE, XML_ESCAPE
+    PARAMETERIZE, HUMANIZE, TITLEIZE, TRUNCATE_WORDS, TRUNCATE_BYTES, JSON_ESCAPE, XML_ESCAPE, NFC_LATIN
 };
 
 static int plain_string(VALUE word)
@@ -38,7 +38,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
     int encoding = rb_enc_get_index(word);
     if (!supported(encoding) || (op == PARAMETERIZE && encoding == rb_ascii8bit_encindex()))
         return Qnil;
-    if ((op == TIDY_BYTES || op == INDENT || op == TRUNCATE_BYTES || op == TRUNCATE_TEXT || op == REMOVE || op == HTML_ESCAPE_ONCE) &&
+    if ((op == NFC_LATIN || op == TIDY_BYTES || op == INDENT || op == TRUNCATE_BYTES || op == TRUNCATE_TEXT || op == REMOVE || op == HTML_ESCAPE_ONCE) &&
         encoding != rb_utf8_encindex())
         return Qnil;
     if (op == REMOVE && (!plain_string(pattern) || rb_enc_get_index(pattern) != rb_utf8_encindex() ||
@@ -92,6 +92,7 @@ static VALUE transform_bytes(VALUE word, enum operation op, int64_t option, int 
       case INFLECT_NUMBER: count = bru_inflect_number(input, length, output, capacity, option, extra); break;
       case UNDERSCORE: count = bru_underscore(input, length, output, capacity); break;
       case CAMELIZE: count = bru_camelize(input, length, output, capacity, option); break;
+      case NFC_LATIN: count = bru_nfc(input, length, output, capacity); break;
       case PARAMETERIZE: count = bru_parameterize(input, length, output, capacity, option, extra); break;
       case HUMANIZE: count = bru_humanize(input, length, output, capacity, option, extra); break;
       case TITLEIZE: count = bru_titleize(input, length, output, capacity, option); break;
@@ -218,6 +219,101 @@ static VALUE underscore(VALUE self, VALUE word)
 static VALUE camelize(VALUE self, VALUE word, VALUE upper)
 {
     return transform(word, CAMELIZE, RTEST(upper), 0);
+}
+
+static VALUE nfc(VALUE self, VALUE word)
+{
+    return transform(word, NFC_LATIN, 0, 0);
+}
+
+/* Reuse the immutable UTF-8 spelling of a Latin key. The cache is
+ * bounded to U+0080..U+02FF. Rules and translated values stay live. */
+static VALUE latin_keys;
+
+static VALUE transliteration_key(const uint8_t *src, int width)
+{
+    if (width != 2 || src[0] > 0xcb)
+        return rb_utf8_str_new((const char *)src, width);
+    long slot = (src[0] - 0xc2) * 64 + (src[1] & 63);
+    VALUE key = rb_ary_entry(latin_keys, slot);
+    if (NIL_P(key)) {
+        key = rb_obj_freeze(rb_utf8_str_new((const char *)src, 2));
+        rb_ary_store(latin_keys, slot, key);
+    }
+    return key;
+}
+
+/* Read each live I18n rule once. Only ordinary String entries and a
+ * callback-free Hash are safe to batch. Do not borrow Ruby pointers
+ * across a key allocation, a lookup or an allocation for the result. */
+static VALUE approximate(VALUE self, VALUE word, VALUE rules, VALUE replacement)
+{
+    if (!plain_string(word) || rb_enc_get_index(word) != rb_utf8_encindex() || rb_ivar_count(word) ||
+        !RB_TYPE_P(rules, T_HASH) || RBASIC_CLASS(rules) != rb_cHash ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("[]")) ||
+        !rb_method_basic_definition_p(rb_cString, rb_intern("gsub")) ||
+        !plain_string(replacement) || RSTRING_LEN(word) > LONG_MAX / 4)
+        return Qnil;
+
+    uint8_t keys[256], values[576], scratch[512];
+    long n = RSTRING_LEN(word);
+    int64_t size = bru_non_ascii((const uint8_t *)RSTRING_PTR(word), n, keys, sizeof(keys));
+    if (bru_last_trap_code() || size < 0 || size > (int64_t)sizeof(keys))
+        return Qnil;
+    if (!size)
+        return rb_str_dup(word);
+
+    long used = 0, factor = 1;
+    int checked_default = 0;
+    for (long i = 0; i < size;) {
+        int width = keys[i] < 224 ? 2 : keys[i] < 240 ? 3 : 4;
+        if (i + width > size)
+            return Qnil;
+        VALUE key = transliteration_key(keys + i, width);
+        VALUE value = rb_hash_lookup2(rules, key, Qundef);
+        if (value == Qundef) {
+            if (!checked_default) {
+                if (!rb_method_basic_definition_p(rb_cHash, rb_intern("default")) ||
+                    !rb_method_basic_definition_p(rb_cHash, rb_intern("default_proc")) ||
+                    !NIL_P(rb_funcall(rules, rb_intern("default_proc"), 0)) ||
+                    !NIL_P(rb_funcall(rules, rb_intern("default"), 0)))
+                    return Qnil;
+                checked_default = 1;
+            }
+            value = replacement;
+        } else if (!RTEST(value)) {
+            value = replacement;
+        }
+        if (!plain_string(value) || !supported(rb_enc_get_index(value)) ||
+            RSTRING_LEN(value) > 8 || rb_enc_str_coderange(value) != ENC_CODERANGE_7BIT)
+            return Qnil;
+        long length = RSTRING_LEN(value);
+        if (used + length + 1 > (long)sizeof(values) || memchr(RSTRING_PTR(value), 0, length))
+            return Qnil;
+        memcpy(values + used, RSTRING_PTR(value), length);
+        used += length;
+        values[used++] = 0;
+        long growth = (length + width - 1) / width;
+        if (growth > factor)
+            factor = growth;
+        i += width;
+    }
+
+    long cap = factor * n;
+    VALUE result = cap > (long)sizeof(scratch) ? rb_utf8_str_new(NULL, cap) : Qnil;
+    if (RSTRING_LEN(word) != n)
+        return Qnil;
+    uint8_t *out = NIL_P(result) ? scratch : (uint8_t *)RSTRING_PTR(result);
+    int64_t count = bru_approximate((const uint8_t *)RSTRING_PTR(word), n, out, cap, keys, size, values, used);
+    RB_GC_GUARD(word);
+    RB_GC_GUARD(rules);
+    RB_GC_GUARD(replacement);
+    if (bru_last_trap_code() || count < 0 || count > cap)
+        return Qnil;
+    if (NIL_P(result))
+        return rb_utf8_str_new((const char *)scratch, (long)count);
+    rb_str_set_len(result, (long)count);
+    return result;
 }
 
 static VALUE parameterize(VALUE self, VALUE word, VALUE separator, VALUE preserve_case)
@@ -877,6 +973,10 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "same_rules?", same_rules, 2);
     rb_define_singleton_method(mod, "underscore", underscore, 1);
     rb_define_singleton_method(mod, "camelize", camelize, 2);
+    latin_keys = rb_ary_new();
+    rb_global_variable(&latin_keys);
+    rb_define_singleton_method(mod, "nfc", nfc, 1);
+    rb_define_singleton_method(mod, "approximate", approximate, 3);
     rb_define_singleton_method(mod, "parameterize", parameterize, 3);
     rb_define_singleton_method(mod, "humanize", humanize, 3);
     rb_define_singleton_method(mod, "titleize", titleize, 2);

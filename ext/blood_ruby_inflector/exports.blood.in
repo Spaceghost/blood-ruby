@@ -129,3 +129,17 @@ pub fn main() {}
 pub fn bru_query_pair(key: [u8], mut out: [u8], value: [u8]) -> i64 {
     query_pair_text(key, mut out, value)
 }
+@export("bru_nfc")
+pub fn bru_nfc(input: [u8], mut out: [u8]) -> i64 {
+    latin_nfc(input, mut out)
+}
+
+@export("bru_non_ascii")
+pub fn bru_non_ascii(input: [u8], mut out: [u8]) -> i64 {
+    non_ascii_chars(input, mut out)
+}
+
+@export("bru_approximate")
+pub fn bru_approximate(input: [u8], mut out: [u8], keys: [u8], values: [u8]) -> i64 {
+    approximate_text(input, mut out, keys, values)
+}

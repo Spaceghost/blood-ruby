@@ -1,0 +1,29 @@
+namespace blood_ruby
+
+test "Latin NFC composes once, falls back on reordered marks and leaves starter runs intact" {
+    let buf = [0u8; 128]
+    let n = latin_nfc("Café Ångström / 東京", mut buf)
+    assert n > 0 && std.bytes.to_str(buf[..n.to_u64()])? == "Café Ångström / 東京"
+    assert latin_nfc("á̀", mut buf) == -1
+    assert latin_nfc("Å", mut buf) == -1
+    assert latin_nfc("é", mut buf[..1]) == -1
+    assert latin_nfc([255u8], mut buf) == -1
+}
+
+test "I18n resolves each distinct character once and handles empty replacements and embedded NULs" {
+    let keys = [0u8; 256]
+    let buf = [0u8; 128]
+    let n = non_ascii_chars("Ö☃Ö☃Ü", mut keys)
+    assert n == 7 && std.bytes.to_str(keys[..7])? == "Ö☃Ü"
+    let values = [79u8, 69, 0, 0, 85, 0]
+    let size = approximate_text("Ö☃Ö☃Ü", mut buf, keys[..7], values)
+    assert size == 5 && std.bytes.to_str(buf[..5])? == "OEOEU"
+    assert approximate_text([0u8], mut buf, [], []) == 1 && buf[0] == 0
+    assert approximate_text("Ü", mut buf, "Ö", values[..3]) == -1
+    assert approximate_text("Ö", mut buf, "ÖÖ", values[..4]) == -1
+    assert approximate_text("Ö", mut buf, "Ö", values[..2]) == -1
+    assert approximate_text("Ö", mut buf, "Ö", values) == -1
+    assert approximate_text("Ö", mut buf[..1], "Ö", values[..3]) == -1
+    assert approximate_text("Ö", mut buf, "Ö", [255u8, 0]) == -1
+    assert non_ascii_chars("Ö☃", mut keys[..4]) == -1
+}

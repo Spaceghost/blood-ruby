@@ -25,6 +25,9 @@ module BloodRuby
                  blank? squish squish! indent indent! strip_heredoc truncate truncate_words truncate_bytes remove remove!
                  tidy_bytes xml_name_escape json_escape html_escape_once deep_stringify_keys deep_symbolize_keys]
     HASH_METHODS = defined?(Inflector::HashMethods) ? %i[stringify_keys symbolize_keys deep_dup].freeze : [].freeze
+    METHODS << :transliterate if Inflector.respond_to?(:nfc) && Inflector.respond_to?(:approximate)
+    # Short names cost more to marshal over FFI than to convert in Ruby.
+    FFI_TRANSLITERATION = %w[jruby truffleruby].include?(RUBY_ENGINE)
     METHODS.concat(HASH_METHODS)
     METHODS << :to_query if defined?(Inflector::QueryMethods)
     # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
@@ -48,11 +51,11 @@ module BloodRuby
                  (METHODS - %i[xml_name_escape json_escape html_escape_once]).freeze
                when "truffleruby"
                  # On short model names the FFI call costs more than Rails' camelize.
-                 %i[pluralize singularize underscore humanize titleize
+                 %i[pluralize singularize underscore humanize titleize transliterate
                     squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
                     tidy_bytes xml_name_escape].freeze
                else
-                 %i[pluralize singularize underscore camelize humanize titleize parameterize
+                 %i[pluralize singularize underscore camelize humanize titleize parameterize transliterate
                     blank? squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
                     tidy_bytes xml_name_escape].freeze
                end
@@ -60,6 +63,7 @@ module BloodRuby
     module FastStrings; end
     module FastXML; end
     module FastUnicode; end
+    module FastTransliteration; end
     module FastStream; end
     module FastKeys; end
     module FastHash; end
@@ -149,6 +153,19 @@ module BloodRuby
       end
     end
 
+    # Leave locale selection, backend lookup, Proc rules and custom
+    # transliterators to I18n. Batch only its ordinary Hash lookup.
+    module Approximation
+      def transliterate(string, replacement = nil)
+        return super if FFI_TRANSLITERATION && String === string && string.bytesize < 192
+        klass = ::I18n::Backend::Transliterator::HashTransliterator
+        return super unless instance_of?(klass) && method(:approximations).owner == klass
+        fallback = replacement || ::I18n::Backend::Transliterator::DEFAULT_REPLACEMENT_CHAR
+        result = BloodRuby::Inflector.approximate(string, @approximations, fallback)
+        result || super
+      end
+    end
+
     module Naming
       def dasherize(underscored_word)
         BloodRuby::Inflector.dasherize(underscored_word) || super
@@ -186,10 +203,43 @@ module BloodRuby
         super
       end
 
+      def transliterate(string, replacement = "?", locale: nil)
+        return super unless String === string && string.instance_of?(String) && string.encoding == Encoding::UTF_8
+        return string.dup if string.ascii_only?
+        return super if FFI_TRANSLITERATION && string.bytesize < 192
+
+        clean = ::ActiveSupport::Multibyte::Unicode.tidy_bytes(string.dup)
+        text = BloodRuby::Inflector.nfc(clean) || clean.unicode_normalize(:nfc)
+        result = ::I18n.transliterate(text, replacement: replacement, locale: locale)
+        result.encode!(Encoding::UTF_8, invalid: :replace, undef: :replace) unless result.encoding == Encoding::UTF_8
+        result
+      end
+
       def parameterize(string, separator: "-", preserve_case: false, locale: nil)
-        result = BloodRuby::Inflector.parameterize(string, separator, preserve_case)
-        return result if result
-        super
+        unless String === string && !string.ascii_only?
+          result = BloodRuby::Inflector.parameterize(string, separator, preserve_case)
+          return result || super
+        end
+        return super unless string.instance_of?(String) && string.encoding == Encoding::UTF_8 &&
+          String === separator && separator.instance_of?(String) && separator.encoding == Encoding::UTF_8 &&
+          (separator == "-" || separator == "_" || separator.empty?)
+        return super if FFI_TRANSLITERATION && string.bytesize < 192
+
+        # I18n may call a user Proc and retain its result. Invoke it once
+        # and preserve the identity and frozen state of the returned text.
+        text = transliterate(string, locale: locale)
+        result = BloodRuby::Inflector.parameterize(text, separator, preserve_case)
+        return text.replace(result) if result
+
+        # Custom translations may still contain non-ASCII letters.
+        text.gsub!(/[^a-z0-9\-_]+/i, separator)
+        unless separator.empty?
+          text.squeeze!(separator)
+          text.delete_prefix!(separator)
+          text.delete_suffix!(separator)
+        end
+        text.downcase! unless preserve_case
+        text
       end
 
       def humanize(lower_case_and_underscored_word, capitalize: true, keep_id_suffix: false)
@@ -228,6 +278,15 @@ module BloodRuby
           require "active_support/core_ext/object/to_query"
           methods = methods - [:to_query] unless RUBY_ENGINE == "blood-ruby" || standard_query?
         end
+        translator = nil
+        if methods.include?(:transliterate)
+          if RUBY_ENGINE == "blood-ruby" || rails_transliteration?
+            translator = standard_transliterator
+          else
+            methods = methods - [:transliterate]
+          end
+        end
+        select_methods(translator, FastTransliteration, Approximation, translator ? methods : [])
         English.prepare if methods.intersect?([:pluralize, :singularize])
         require "active_support/multibyte/unicode" if methods.include?(:tidy_bytes)
         require "active_support/core_ext/object/blank" if methods.intersect?([:blank?, :xml_name_escape])
@@ -263,7 +322,7 @@ module BloodRuby
       end
 
       def disable!
-        [FastMethods, FastStrings, FastXML, FastUnicode, FastStream, FastKeys, FastHash, FastArray, FastQuery].each do |mod|
+        [FastMethods, FastStrings, FastXML, FastUnicode, FastTransliteration, FastStream, FastKeys, FastHash, FastArray, FastQuery].each do |mod|
           mod.instance_methods(false).each { |name| mod.remove_method(name) }
         end
         @methods = [].freeze
@@ -293,6 +352,32 @@ module BloodRuby
       end
 
       private
+
+      def rails_transliteration?
+        normalizer = String.instance_method(:unicode_normalize)
+        return false unless normalizer.owner == String
+        return false if RUBY_ENGINE == "ruby" && normalizer.source_location
+        method = ::ActiveSupport::Inflector.method(:transliterate)
+        method = method.super_method if method.owner == FastMethods
+        method && method.owner == ::ActiveSupport::Inflector &&
+          method.source_location&.first&.end_with?("/active_support/inflector/transliterate.rb") &&
+          method.parameters == [[:req, :string], [:opt, :replacement], [:key, :locale]]
+      end
+
+      def standard_transliterator
+        return unless defined?(::I18n::Backend::Transliterator::HashTransliterator) &&
+          defined?(::I18n::Backend::Transliterator::DEFAULT_REPLACEMENT_CHAR)
+        klass = ::I18n::Backend::Transliterator::HashTransliterator
+        return klass if RUBY_ENGINE == "blood-ruby"
+        return unless klass.private_method_defined?(:approximations)
+        [:transliterate, :approximations].each do |name|
+          method = klass.instance_method(name)
+          method = method.super_method if method.owner == FastTransliteration
+          return unless method && method.owner == klass &&
+            method.source_location&.first&.end_with?("/i18n/backend/transliterator.rb")
+        end
+        klass
+      end
 
       def standard_keys?
         %i[deep_transform_keys _deep_transform_keys_in_object deep_stringify_keys deep_symbolize_keys

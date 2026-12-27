@@ -40,6 +40,9 @@ module BloodRuby
       attach_function :bru_xml_escape, transform, :int64
       attach_function :bru_underscore, transform, :int64
       attach_function :bru_camelize, transform + [:uint8], :int64
+      attach_function :bru_nfc, transform, :int64
+      attach_function :bru_non_ascii, transform, :int64
+      attach_function :bru_approximate, transform + input + input, :int64
       attach_function :bru_parameterize, transform + [:uint8, :uint8], :int64
       attach_function :bru_humanize, transform + [:uint8, :uint8], :int64
       attach_function :bru_titleize, transform + [:uint8], :int64
@@ -142,6 +145,35 @@ module BloodRuby
 
       def titleize(word, keep_id)
         transform(word, :bru_titleize, keep_id ? 1 : 0)
+      end
+
+      def nfc(word)
+        transform(word, :bru_nfc)
+      end
+
+      def approximate(word, rules, replacement)
+        s = utf8_snapshot(word)
+        return unless s && rules.instance_of?(Hash) && rules.singleton_methods.empty? &&
+          rules.default_proc.nil? && rules.default.nil? && replacement.instance_of?(String)
+        n = s.bytesize
+        return if n > 0x1fff_ffff
+        keys = with_buffer(:bru_non_ascii, s, n, 256, nil, nil)
+        return unless keys
+        return s if keys.empty?
+
+        values = +"".b
+        factor = 1
+        keys.each_char do |key|
+          entry = rules[key] || replacement
+          return unless entry.instance_of?(String)
+          value = String.new(entry)
+          return unless ENCODINGS.include?(value.encoding) && value.ascii_only? &&
+            value.bytesize <= 8 && !value.include?("\0")
+          values << value << 0
+          growth = (value.bytesize + key.bytesize - 1) / key.bytesize
+          factor = growth if growth > factor
+        end
+        with_buffer(:bru_approximate, s, n, n * factor, keys, values)
       end
 
       def parameterize(word, separator, preserve_case)
@@ -311,7 +343,7 @@ module BloodRuby
         return unless s
         return if operation == :bru_parameterize && s.encoding == Encoding::BINARY
         case operation
-        when :bru_indent, :bru_truncate_bytes, :bru_truncate, :bru_html_escape_once, :bru_remove
+        when :bru_nfc, :bru_indent, :bru_truncate_bytes, :bru_truncate, :bru_html_escape_once, :bru_remove
           return unless s.encoding == Encoding::UTF_8 && s.valid_encoding?
         when :bru_xml_escape, :bru_squish, :bru_strip_heredoc, :bru_truncate_words, :bru_json_escape, :bru_dasherize
           return unless valid_text?(s)
@@ -358,6 +390,9 @@ module BloodRuby
                when :bru_inflect_number then Native.bru_inflect_number(s, n, buffer, capacity, a, b)
                when :bru_underscore then Native.bru_underscore(s, n, buffer, capacity)
                when :bru_camelize then Native.bru_camelize(s, n, buffer, capacity, a)
+               when :bru_nfc then Native.bru_nfc(s, n, buffer, capacity)
+               when :bru_non_ascii then Native.bru_non_ascii(s, n, buffer, capacity)
+               when :bru_approximate then Native.bru_approximate(s, n, buffer, capacity, a, a.bytesize, b, b.bytesize)
                when :bru_parameterize then Native.bru_parameterize(s, n, buffer, capacity, a, b)
                when :bru_humanize then Native.bru_humanize(s, n, buffer, capacity, a, b)
                when :bru_titleize then Native.bru_titleize(s, n, buffer, capacity, a)

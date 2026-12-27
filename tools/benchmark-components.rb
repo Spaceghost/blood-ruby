@@ -57,6 +57,17 @@ flat_strings = subjects.each_with_index.map do |title, i|
   fields.each_with_index.to_h { |field, j| [field, j.zero? ? title : values[(i + j) % values.size]] }
 end
 flat_symbols = flat_strings.map { |row| row.to_h { |name, value| [name.to_sym, value] } }
+# Prefix real issue subjects with multilingual labels and group six
+# consecutive issues for the long cases. All source construction and
+# canonical decomposition happen before any warmup or measurement.
+labels = ["München · Straße", "Zürich / Œuvre", "Kraków – Łódź", "Café déjà vu",
+          "İzmir · 東京", "São Paulo – ação", "Montréal · vélo"]
+multilingual = subjects.each_with_index.map { |s, i| "#{labels[i % labels.length]} · #{s}" }
+decomposed = multilingual.map { |s| s.unicode_normalize(:nfd) }
+digests = multilingual.each_index.map do |i|
+  6.times.map { |j| decomposed[(i + j) % decomposed.size] }.join(" / ")
+end
+raise "missing long UTF-8 inputs" unless digests.all? { |t| t.bytesize >= 192 }
 jobs = {
   "stringify_keys" => [flat_symbols, ->(h) { h.stringify_keys }],
   "symbolize_keys" => [flat_strings, ->(h) { h.symbolize_keys }],
@@ -76,6 +87,12 @@ jobs = {
   "humanize" => [fields, ->(s) { s.humanize }],
   "titleize" => [constants, ->(s) { s.titleize }],
   "parameterize" => [subjects, ->(s) { s.parameterize }],
+  "transliterate_ascii" => [subjects, ->(s) { ActiveSupport::Inflector.transliterate(s) }],
+  "transliterate" => [multilingual, ->(s) { ActiveSupport::Inflector.transliterate(s) }],
+  "transliterate_decomposed" => [decomposed, ->(s) { ActiveSupport::Inflector.transliterate(s) }],
+  "transliterate_long" => [digests, ->(s) { ActiveSupport::Inflector.transliterate(s) }],
+  "parameterize_unicode" => [multilingual, ->(s) { s.parameterize }],
+  "parameterize_long" => [digests, ->(s) { s.parameterize }],
   "truncate" => [subjects, ->(s) { s.truncate(20) }],
   "truncate_separator" => [subjects, ->(s) { s.truncate(20, separator: " ", omission: "…") }],
   "truncate_unicode" => [records.map { |s| "変更 · #{s}" }, ->(s) { s.truncate(80, separator: " ", omission: "…") }],

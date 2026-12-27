@@ -9,6 +9,23 @@ tree = { id: 1, "id" => 2, "items" => [{ :"雪" => leaf }, nil, false] }.freeze
 strings = f.deep_keys(tree, false)
 symbols = f.deep_keys(tree, true)
 checks = [
+  [f.nfc("A\u030Angstro\u0308m / 東京"), "Ångström / 東京"],
+  [f.nfc("Café\0métro \u{1f680}"), "Café\0métro \u{1f680}"],
+  [f.nfc("a\u0301\u0300"), nil],
+  [f.nfc("\u1100\u1161"), nil],
+  [f.nfc("\xff"), nil],
+  [f.nfc("abc".b), nil],
+  [f.approximate("ÀÀ 猫\0é", { "À" => "aa", "猫" => "" }, "?"), "aaaa \0?"],
+  [f.approximate("ë" * 128, { "ë" => "ABCDEFGH" }, ""), "ABCDEFGH" * 128],
+  [f.approximate("aÜé", {}, "+"), "a++"],
+  [f.approximate("ÄÄ", { "Ä" => "Ä" }, ""), nil],
+  [f.approximate("😀", {}, "\0"), nil],
+  [f.approximate("😀", {}, "123456789"), nil],
+  [f.approximate("ä", {}, :none), nil],
+  [f.approximate("🧪", Hash.new { raise "callback" }, ""), nil],
+  [f.approximate("Ω", Hash.new("O"), "?"), nil],
+  [f.approximate("Ö".b, {}, ""), nil],
+  [f.approximate("\xff", {}, ""), nil],
   [f.query_pair("a[雪]", "+ ×~"), "a%5B%E9%9B%AA%5D=%2B+%C3%97~"],
   [f.query_pair("x".b, "\xff\x00".b), "x=%FF%00"],
   [f.query_pair("q", "x".b).encoding, Encoding::UTF_8],
