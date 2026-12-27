@@ -6,6 +6,7 @@ priv fn wait_name(name: str) -> bool {
 }
 
 priv fn buffered_count(vm: Vm, id: u64, state: OpenStream) -> u64 {
+    if state.pushed > 0 { return state.pushed }
     if id == vm.stdin { return vm.input.bytes.len()-(state.position-vm.input.start) }
     let owner = if state.owner == NO_SLOT { id } else { state.owner }
     if vm.pipes.lookup(owner) is .Some(buf) {

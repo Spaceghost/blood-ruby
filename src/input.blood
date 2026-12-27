@@ -35,5 +35,6 @@ priv fn input_bytes(mut buf: InputBuffer, state: OpenStream, limit: u64, mode: I
 }
 
 priv fn input_method(vm: Vm, id: u64, name: str) -> bool {
+    if (id == vm.standard_out || id == vm.standard_err) && (name is "ungetc" | "ungetbyte") { return true }
     (id == vm.stdin || vm.heap.cells[id].channel || vm.heap.cells[id].descriptor) && stream_name(name, true) && !(name is "path" | "to_path" | "lstat" | "chmod" | "flock" | "truncate" | "size") && (id != vm.stdin || name != "stat")
 }

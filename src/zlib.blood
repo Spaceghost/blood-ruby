@@ -401,8 +401,28 @@ module Zlib
     def lineno=(n); check_open; @data.lineno = n; end
     def getbyte; check_open; @data.getbyte; end
     def getc; check_open; @data.getc; end
-    def rewind; check_open; @data.rewind; end
-    def pos; check_open; @data.pos; end
+    def ungetc(char)
+      check_open
+      @original ||= @data.string.dup
+      @data.ungetc(char)
+    end
+    def ungetbyte(byte)
+      check_open
+      @original ||= @data.string.dup
+      @data.ungetbyte(byte)
+    end
+    def rewind
+      check_open
+      if @original
+        @data.string = @original
+        @original = nil
+      end
+      @data.rewind
+    end
+    def pos
+      check_open
+      @original ? @data.pos + @original.bytesize - @data.size : @data.pos
+    end
     alias tell pos
     def eof?; check_open; @data.eof?; end
     alias eof eof?

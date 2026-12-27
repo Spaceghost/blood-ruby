@@ -1,0 +1,41 @@
+namespace blood_ruby
+
+test "StringIO writes through the backing string and counts encoded bytes" {
+    check_ruby(r##"
+        require "stringio"
+        a = +"1234"
+        io = StringIO.new(a)
+        p io.ungetc("aa"), io.string, io.pos
+        io.pos = 1
+        p io.ungetc("é"), io.string, io.pos
+        p io.getc, io.pos, io.getbyte
+        io.ungetbyte(255)
+        p io.string.bytes, io.pos
+        io.pos = 11
+        p io.ungetc(233), io.string.bytes, io.pos
+        p io.ungetbyte(nil), io.ungetc(nil)
+        p io.string.equal?(a)
+        io.close
+        begin
+          io.ungetc("a")
+        rescue => e
+          p e.class
+        end
+        "##, "nil\n\"aa1234\"\n0\nnil\n\"éa1234\"\n0\n\"é\"\n2\n97\n[195, 169, 255, 49, 50, 51, 52]\n2\nnil\n[195, 169, 255, 49, 50, 51, 52, 0, 0, 195, 169]\n9\nnil\nnil\ntrue\nIOError\n")?
+}
+
+test "gzip pushback keeps logical offsets and rewind restores the payload" {
+    check_ruby(r##"
+        require "zlib"
+        require "stringio"
+        raw = "12345abcde"
+        input = StringIO.new(Zlib.gzip(raw))
+        gz = Zlib::GzipReader.new(input, external_encoding: Encoding::UTF_8)
+        p gz.ungetc("ŷ"), gz.pos, gz.getc, gz.pos
+        p gz.read(3), gz.pos
+        p gz.ungetc("xŷž"), gz.pos, gz.read, gz.pos
+        p gz.ungetbyte(65), gz.pos, gz.eof?, gz.read, gz.pos
+        gz.rewind
+        p gz.pos, gz.read
+        "##, "nil\n-2\n\"ŷ\"\n0\n\"123\"\n3\nnil\n-2\n\"xŷž45abcde\"\n10\nnil\n9\nfalse\n\"A\"\n10\n0\n\"12345abcde\"\n")?
+}

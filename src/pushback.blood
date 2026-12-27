@@ -1,0 +1,120 @@
+namespace blood_ruby
+
+// The physical cursor belongs to the descriptor. Each IO can push data
+// ahead of that cursor without seeking, even on a pipe or before byte 0.
+// Pack the stack into the stream cell's otherwise unused bins. The byte
+// count lives in OpenStream so a line scan may peek before committing it.
+priv fn push_buffer(mut cell: Cell, mut state: OpenStream, bytes: [u8]) {
+    let i = bytes.len()
+    while i > 0 {
+        i -= 1
+        let word = state.pushed / 8
+        let shift = (state.pushed % 8) * 8
+        if word == cell.bins.len() { cell.bins.push(0) }
+        let low = cell.bins[word] & ((1u64 << shift) - 1)
+        cell.bins[word] = low | (bytes[i].to_u64() << shift)
+        state.pushed += 1
+    }
+}
+
+priv fn advance_input(mut state: OpenStream, count: u64) {
+    let buffered = std.num.min(count, state.pushed)
+    state.pushed -= buffered
+    state.position += count - buffered
+}
+
+// A character or line read fills the same input buffer as ungetc.
+// readpartial can return its remaining bytes without another syscall.
+priv fn buffered_bytes(mut vm: Vm, id: u64, mut state: OpenStream, limit: u64, mode: InputMode) -> Vec<u8> needs { RubyRuntime } fails { std.sys.IoError } {
+    if state.disk && !state.input && !state.pipe && state.pushed == 0 && limit != 0 {
+        let chunk = read_source(mut vm, id, state, 8192, .Full)?
+        if chunk.is_empty() { return [] }
+        state.position += chunk.len()
+        push_buffer(mut vm.heap.cells[id], mut state, chunk)
+    }
+    read_bytes_at(mut vm, id, state, limit, mode)?
+}
+
+priv fn read_bytes_at(mut vm: Vm, id: u64, state: OpenStream, limit: u64, mode: InputMode) -> Vec<u8> needs { RubyRuntime } fails { std.sys.IoError } {
+    if state.pushed == 0 { return read_source(mut vm, id, state, limit, mode)? }
+    let n = std.num.min(limit, state.pushed)
+    let bytes: Vec<u8> = []
+    for i in 0..n {
+        let index = state.pushed - i - 1
+        let word = vm.heap.cells[id].bins[index / 8]
+        bytes.push(((word >> ((index % 8) * 8)) & 255).to_u8())
+    }
+    // A partial read must not block once any data is available.
+    if n == limit || mode is .Partial | .Nonblock { return bytes }
+    if mode == .Char {
+        if encoded_span(bytes, 0, state.encoding) > 0 { return bytes }
+        if state.encoding == .Utf8 && !record_incomplete(bytes) { return bytes }
+    }
+    let rest = if mode == .Char { InputMode.Partial } else { mode }
+    let tail = read_source(mut vm, id, state, limit-n, rest)?
+    for b in tail { bytes.push(b) }
+    bytes
+}
+
+// StringIO edits the Ruby string itself. A push beyond the beginning
+// prepends the excess, and an earlier seek past the end leaves a gap.
+priv fn push_string(mut vm: Vm, id: u64, mut state: OpenStream, bytes: [u8]) -> Value {
+    let .String(s) = vm.heap.cells[id].extra else { return .Nil }
+    if vm.heap.cells[s].frozen { return problem(mut vm, "IOError", "not modifiable string") }
+    if state.position > 268435456 { return too_large(mut vm) }
+    let start = state.position - std.num.min(state.position, bytes.len())
+    let old = string_bytes(vm.heap.cells[s])
+    let out: Vec<u8> = []
+    for i in 0..start { out.push(if i < old.len() { old[i] } else { 0 }) }
+    for b in bytes { out.push(b) }
+    for i in state.position..old.len() { out.push(old[i]) }
+    let enc = vm.heap.cells[s].encoding
+    replace_bytes(mut vm.heap.cells[s], out, enc)
+    state.position = start
+    remember_stream(mut vm, id, state)
+    .Nil
+}
+
+priv fn push_input(mut vm: Vm, id: u64, byte: bool, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    if id == vm.standard_out || id == vm.standard_err { return problem(mut vm, "IOError", "not opened for reading") }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+    if !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
+    let memory = !state.disk && !state.input && !state.pipe
+    if memory {
+        let .String(s) = vm.heap.cells[id].extra else { return .Nil }
+        if vm.heap.cells[s].frozen { return problem(mut vm, "IOError", "not modifiable string") }
+    }
+    let arg = args[0]
+    if arg == .Nil && (memory || byte) { return .Nil }
+    let bytes: Vec<u8> = []
+    if arg is .Int(_) | .Big(_) {
+        if byte {
+            let n = if arg is .Big(b) { vm.heap.cells[b].large.to_u64_wrapping() } else { int_or(arg, 0).to_u64() }
+            bytes.push((n & 255).to_u8())
+        } else {
+            let n = int_or(arg, -1)
+            bytes = codepoint_bytes(n, state.encoding)
+            if bytes.is_empty() {
+                if memory && state.encoding == .Utf8 && arg is .Int(_) && (n == -1 || n == -2) {
+                    bytes.push((n.to_u64() & 255).to_u8())
+                } else if memory && state.encoding == .Utf8 && n >= 0xd800 && n <= 0xdfff {
+                    pack_codepoint(mut bytes, n.to_u64())
+                }
+                else { return problem(mut vm, "RangeError", "$n out of char range") }
+            }
+        }
+    } else {
+        let .String(s) = implicit_string(mut vm, arg) else { return .Nil }
+        bytes = string_bytes(vm.heap.cells[s])
+        // #to_str is allowed to close, seek or reopen the stream.
+        let .Some(fresh) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+        if !fresh.readable { return problem(mut vm, "IOError", "not opened for reading") }
+        state = fresh
+    }
+    if bytes.is_empty() { return .Nil }
+    if memory { return push_string(mut vm, id, mut state, bytes) }
+    push_buffer(mut vm.heap.cells[id], mut state, bytes)
+    remember_stream(mut vm, id, state)
+    .Nil
+}

@@ -26,6 +26,112 @@ Dir.mktmpdir("blood-ruby-input-") do |dir|
   File.binwrite(File.join(dir, "first"), "alpha\nbeta\n")
   File.binwrite(File.join(dir, "last"), "gamma\ndelta\n")
   File.binwrite(File.join(dir, "empty"), "")
+  # Exercise reads that cross a buffer boundary and replay the same mixed
+  # sequence of buffered and unbuffered operations on each interpreter.
+  compare.call(<<~'RUBY')
+    body = "a"*8191 + "雪\n" + "b"*8192 + "end\n"
+    File.write("large-input", body)
+    File.open("large-input", "r:utf-8") do |f|
+      p f.gets(8192).bytesize, f.gets, f.gets.bytesize, f.eof?
+      f.rewind
+      p f.getbyte
+      f.ungetc("X")
+      p f.readpartial(20000).bytesize, f.readpartial(20000).bytesize
+      f.rewind
+      p f.gets.bytesize
+      begin
+        p f.sysread(3)
+      rescue => e
+        p e.class
+      end
+      f.rewind
+      8191.times { f.getbyte }
+      p f.getc, f.getbyte, f.pos
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    File.write("pushback.txt", "abc\ndefgh\nxy\n")
+    File.open("pushback.txt") do |f|
+      seed = 10243
+      4500.times do
+        seed = (1664525*seed+1013904223) & 0xffffffff
+        m = seed % 19
+        begin
+          v = case m
+              when 0 then f.ungetc("xx\nyz")
+              when 1 then f.ungetbyte("ab")
+              when 2 then f.ungetbyte(65)
+              when 3 then f.pos
+              when 4 then f.tell
+              when 5 then f.flush; :ok
+              when 6 then f.getc
+              when 7 then f.getbyte
+              when 8 then f.read(3)
+              when 9 then f.read(0)
+              when 10 then f.readpartial(7)
+              when 11 then f.gets
+              when 12 then f.gets(3)
+              when 13 then f.eof?
+              when 14 then f.rewind
+              when 15 then f.seek(5, IO::SEEK_SET)
+              when 16 then f.seek(1, IO::SEEK_CUR)
+              when 17 then f.read_nonblock(2)
+              when 18 then f.read
+              end
+          p v
+        rescue => e
+          p e.class
+        end
+      end
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    File.write("pushback.txt", "zero\nsecond line\n")
+    File.open("pushback.txt") do |io|
+      p io.ungetc("0123456789012"), io.pos, io.read(4), io.pos
+      p io.ungetc(233), io.getc, io.pos
+      io.ungetbyte("wxy")
+      p io.readpartial(50), io.pos, io.gets, io.pos, io.gets, io.eof?
+      io.ungetbyte(-1)
+      p io.pos, io.eof?, io.getbyte, io.eof?
+      io.ungetbyte(2**100 + 42)
+      p io.getbyte
+      io.rewind
+      p io.gets
+      io.ungetc("xy")
+      io.seek(0,IO::SEEK_CUR)
+      p io.pos, io.read(3)
+      io.ungetc("a")
+      begin
+        io.sysread(2)
+      rescue => e
+        p e.class
+      end
+      io.rewind
+      p io.read
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    r,w = IO.pipe
+    w.write("test\nend")
+    w.close
+    r.ungetc("abc")
+    p r.readpartial(4), r.gets, r.read
+    r.ungetbyte("z")
+    p r.eof?, r.read_nonblock(12), r.eof?
+    r.close
+    begin
+      STDOUT.ungetc(0)
+    rescue => e
+      p e.class
+    end
+  RUBY
+  compare.call(<<~'RUBY', "abc\ndef\n")
+    STDIN.ungetc("雪")
+    p STDIN.getc, STDIN.gets
+    STDIN.ungetbyte(10)
+    p STDIN.read
+  RUBY
   compare.call('p [STDIN.fileno, STDIN.equal?($stdin), STDIN.eof?, STDIN.read, STDIN.read(1)]')
   compare.call('p [$stdin.getc, STDIN.getc, STDIN.gets(chomp: true), $stdin.read.bytes, $stdin.eof?]',
                "ë猫:bytes\r\n\0\xFF")
