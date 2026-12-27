@@ -1,0 +1,97 @@
+namespace blood_ruby
+
+// A read-only block can be restarted at PC 0. Never admit effects, transfers
+// of control or operations that allocate or invoke Ruby in this evaluator.
+priv fn readonly_block(fun: Function) -> bool {
+    if !fun.is_block || fun.slots > 8 || fun.code.len() > 8 { return false }
+    for ins in fun.code {
+        match ins.op {
+            .Move | .Receiver | .Int | .Float | .Up | .Ivar | .Symbol | .Nil | .True | .False |
+            .Add | .Sub | .Mul | .Mod | .Lt | .Le | .Gt | .Ge | .Eq | .Ne => {},
+            .Call => {
+                if ins.z != 0 || (ins.w & (PASS_BLOCK | SPLAT_ARGS | IMPLICIT_ARGS | SUPER_CALL | YIELD_CALL)) != 0 { return false }
+            },
+            .Finish => { return true },
+            _ => { return false },
+        }
+    }
+    false
+}
+
+priv fn eval_readonly(vm: Vm, f: Frame, fun: Function, args: [Value], count: u64) -> Option<Value> {
+    if vm.signal.kind != .Normal || vm.stress || f.refinements != 0 || vm.integer_overrides || vm.float_overrides ||
+       (!vm.gc_disabled && vm.heap.free.is_empty() && vm.heap.cells.len() >= vm.heap.limit) { return .None }
+    let slots = [Value.Nil; 8]
+    for i in 0..count { slots[i] = args[i] }
+    for ins in fun.code {
+        let x = ins.x
+        let value: Value = match ins.op {
+            .Finish => { return .Some(slots[x]) },
+            .Move => slots[ins.y],
+            .Int => .Int(ins.y.to_i64()),
+            .Float => .Float(std.f64.from_bits(ins.y)),
+            .Receiver => f.receiver,
+            .Up => read_outer(vm, f, ins.y, ins.z),
+            .Ivar => {
+                if vm.code.names[ins.y].starts_with("@@") { return .None }
+                get_field(vm, f.receiver, ins.y)
+            },
+            .Symbol => .Symbol(ins.y),
+            .Nil => .Nil,
+            .True => .True,
+            .False => .False,
+            .Call => {
+                if ins.shape == .Unknown { return .None }
+                let recv = if (ins.w & SELF_CALL) != 0 { f.receiver } else { slots[x] }
+                let slot = (ins.w >> SITE_SHIFT) - 1
+                if vm.call_sites[slot].epoch != vm.method_epoch || vm.call_sites[slot].receiver != call_key(vm, recv) { return .None }
+                match ins.shape {
+                    .Read => {
+                        let .Resolved(m) = vm.call_sites[slot].target else { return .None }
+                        get_field(vm, recv, m.id)
+                    },
+                    .IsNil => boolean(recv == .Nil),
+                    .AsSelf => {
+                        if recv is .String(i) && vm.heap.cells[i].klass != 0 { return .None }
+                        if !(recv is .Symbol(_) | .String(_)) { return .None }
+                        recv
+                    },
+                    _ => { return .None },
+                }
+            },
+            .Add | .Sub | .Mul | .Mod | .Eq | .Ne | .Lt | .Le | .Gt | .Ge => {
+                let left = slots[ins.y]
+                let right = if ins.immediate { Value.Int(ins.z.to_i64()) } else { slots[ins.z] }
+                if left is .Int(a) && right is .Int(b) {
+                    match ins.op {
+                        .Add => .Int(a.checked_add(b) catch { std.Overflow { .. } => { return .None } }),
+                        .Sub => .Int(a.checked_sub(b) catch { std.Overflow { .. } => { return .None } }),
+                        .Mul => .Int(a.checked_mul(b) catch { std.Overflow { .. } => { return .None } }),
+                        .Mod => {
+                            if a < 0 || b <= 0 { return .None }
+                            .Int(a % b)
+                        },
+                        .Lt => boolean(a < b), .Le => boolean(a <= b),
+                        .Gt => boolean(a > b), .Ge => boolean(a >= b),
+                        .Eq => boolean(a == b), .Ne => boolean(a != b),
+                        _ => { return .None },
+                    }
+                } else if left is .Float(a) && right is .Float(b) {
+                    match ins.op {
+                        .Add => .Float(a + b), .Sub => .Float(a - b), .Mul => .Float(a * b),
+                        .Lt => boolean(a < b), .Le => boolean(a <= b),
+                        .Gt => boolean(a > b), .Ge => boolean(a >= b),
+                        .Eq => boolean(a == b), .Ne => boolean(a != b),
+                        _ => { return .None },
+                    }
+                } else if left is .Symbol(a) && right is .Symbol(b) && (ins.op is .Eq | .Ne) {
+                    if vm.symbol_comparison_epoch != vm.method_epoch { return .None }
+                    boolean((a == b) == (ins.op == .Eq))
+                } else { return .None }
+            },
+            _ => { return .None },
+        }
+        slots[x] = value
+    }
+    .None
+}

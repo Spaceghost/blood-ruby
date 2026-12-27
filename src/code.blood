@@ -75,6 +75,7 @@ priv struct Function {
     block: u64 = NO_SLOT
     implicit_it: bool = false
     is_block: bool = false
+    readonly_block: bool = false
     is_class: bool = false
     is_script: bool = false
     wrapper: u64 = 0

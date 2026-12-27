@@ -269,6 +269,7 @@ priv fn invoke_proc(mut vm: Vm, block: Value, args: [Value], given: Value) -> Va
             return problem(mut vm, "SystemStackError", "stack level too deep")
         }
         let count = std.num.min(fun.positional, args.len())
+        if fun.readonly_block && eval_readonly(vm, f, fun, args, count) is .Some(value) { return value }
         vm.regs.reserve(fun.slots)
         for i in 0..count { vm.regs.push(args[i]) }
         for _ in count..fun.slots { vm.regs.push(.Nil) }

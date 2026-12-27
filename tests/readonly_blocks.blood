@@ -1,0 +1,138 @@
+namespace blood_ruby
+
+test "reader guards follow overrides, visibility, singleton and ancestor changes" {
+    check_ruby(r##"
+        class Label
+          attr_reader :name
+          def initialize(name)
+            @name = name
+          end
+        end
+        def matches(people, needle)
+          people.select { |p| p.name == needle }.size
+        end
+        a = Label.new(:staff)
+        b = Label.new(:other)
+        people = [a, b] * 8
+        p matches(people, :staff)
+        def b.name
+          :staff
+        end
+        p matches(people, :staff)
+        class Label
+          def name
+            $reads += 1
+            :changed
+          end
+        end
+        $reads = 0
+        p [matches(people, :staff), $reads]
+        class Label
+          attr_reader :name
+          private :name
+        end
+        begin
+          matches(people, :staff)
+        rescue NoMethodError
+          p :private
+        end
+        class Label
+          public :name
+        end
+        p matches(people, :staff)
+        module AliasName
+          def name
+            :boss
+          end
+        end
+        Label.prepend(AliasName)
+        p matches(people, :staff)
+        "##, "8\n16\n[8, 8]\n:private\n16\n8\n")?
+}
+test "arithmetic blocks resume Ruby dispatch on mixed types, overflow and exceptions" {
+    check_ruby(r##"
+        p [-5, -4, 0, 7, 11].map { |n| n % 3 }
+        p [1, 2.5, 7, 9, 9223372036854775807].map { |n| n + 1 }
+        p [0, 1, 2, 4, -7, 5000000000].map { |n| n * n }
+        p [1, 2, 3].inject(0) { |a,b| a + b }
+        p [-0.0, Float::INFINITY, Float::NAN, -1.5].map { |n| n < 0.0 }
+        p [1.0, -1.25, 0.0].map { |n| n * 4.0 }
+        begin
+          [4, 0].map { |n| 3 % n }
+        rescue ZeroDivisionError
+          p :zero
+        end
+        class CustomNumber
+          def +(other)
+            $calls += 1
+            other * 10
+          end
+        end
+        $calls = 0
+        p [1, 2, CustomNumber.new, 3].map { |x| x + 7 }
+        p $calls
+        "##, "[1, 2, 0, 1, 2]\n[2, 3.5, 8, 10, 9223372036854775808]\n[0, 1, 4, 16, 49, 25000000000000000000]\n6\n[false, false, false, true]\n[4.0, -5.0, 0.0]\n:zero\n[8, 9, 70, 10]\n1\n")?
+}
+test "read-only blocks see current captures, argument binding and collection under stress" {
+    check_ruby(r##"
+        def readers
+          value = :unset
+          [proc { |v| v == value }, proc { |v| value = v }]
+        end
+        check, set = readers
+        set.call(:a)
+        p [:a, :b, :a].map(&check)
+        set.call(:b)
+        p [:a, :b, :a].map(&check)
+        multiple = proc { |x,y| y }
+        p [multiple.call, multiple.call([2,3]), multiple.call(1,2,3)]
+        p [[1,2], [3,4]].map { |x,y| x * y }
+        p [nil, 7, :nil].map { |v| v.nil? }
+        class SmallString < String
+        end
+        p ([SmallString.new("abc")] * 10).map { |s| s.to_s }.last.class
+        l = ->(x) { x * x }
+        begin
+          l.call(1,2)
+        rescue ArgumentError
+          p :arity
+        end
+        GC.stress = true
+        p [1,2,3].map { |x| x + 1 }
+        GC.stress = false
+        "##, "[true, false, true]\n[false, true, false]\n[nil, 3, 2]\n[2, 12]\n[true, false, false]\nString\n:arity\n[2, 3, 4]\n")?
+}
+test "operator guards respect replacement and refinement inside blocks" {
+    check_ruby(r##"
+        def offset(numbers)
+          numbers.map { |n| n + 2 }
+        end
+        numbers = [4,5,6]
+        p offset(numbers)
+        class Integer
+          alias saved_add +
+          def +(other)
+            8
+          end
+        end
+        p offset(numbers)
+        class Integer
+          alias + saved_add
+        end
+        p offset(numbers)
+        module Flip
+          refine Symbol do
+            def ==(other)
+              :refined
+            end
+          end
+        end
+        def ordinary
+          [:a,:b].map { |k| k == :a }
+        end
+        p ordinary
+        using Flip
+        p [:a,:b].map { |k| k == :a }
+        p ordinary
+        "##, "[6, 7, 8]\n[8, 8, 8]\n[6, 7, 8]\n[true, false]\n[:refined, :refined]\n[true, false]\n")?
+}
