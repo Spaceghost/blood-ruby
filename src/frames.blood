@@ -266,13 +266,12 @@ priv fn invoke_proc(mut vm: Vm, block: Value, args: [Value], given: Value) -> Va
     if block is .Symbol(sym) { return symbol_call(mut vm, sym, args, given) }
     let .Proc(id) = block else { return problem(mut vm, "LocalJumpError", "no block given") }
     if vm.heap.cells[id].callback != .Ruby { return callback(mut vm, id, args, given) }
-    let f = proc_frame(vm, id, given, 0)
-    let fun = vm.code.functions[f.fun]
+    let fun = vm.code.functions[vm.heap.cells[id].meta]
     // Direct block yields already have stable arguments on the native stack.
     // Do not stage a second copy at the end of the register stack. Anything
     // needing destructuring, keyword conversion or lambda binding stays on
     // the full path. The ordinary Frame still owns captures and control flow.
-    if !f.lambda && fun.is_block && fun.required == fun.positional && fun.post == 0 &&
+    if !vm.heap.cells[id].flag && fun.is_block && fun.required == fun.positional && fun.post == 0 &&
        fun.rest == NO_SLOT && fun.keyword_rest == NO_SLOT && fun.keywords.is_empty() && fun.block == NO_SLOT &&
        !(args.len() == 1 && fun.unpack && args[0] is .Array(_)) &&
        !(args.len() > 0 && args[args.len()-1] is .Hash(h) && vm.heap.cells[h].keywords) {
@@ -282,8 +281,9 @@ priv fn invoke_proc(mut vm: Vm, block: Value, args: [Value], given: Value) -> Va
             return problem(mut vm, "SystemStackError", "stack level too deep")
         }
         let count = std.num.min(fun.positional, args.len())
-        if fun.leaf && f.refinements == 0 &&
-           eval_readonly(vm, fun, f.receiver, f.outer, args, 0, count) is .Some(value) { return value }
+        if fun.leaf && vm.heap.cells[id].refinements == 0 &&
+           eval_readonly(vm, fun, vm.heap.cells[id].items[1], vm.heap.cells[id].items[0], args, 0, count) is .Some(value) { return value }
+        let f = proc_frame(vm, id, given, 0)
         vm.regs.reserve(fun.slots)
         for i in 0..count { vm.regs.push(args[i]) }
         for _ in count..fun.slots { vm.regs.push(.Nil) }
@@ -295,6 +295,7 @@ priv fn invoke_proc(mut vm: Vm, block: Value, args: [Value], given: Value) -> Va
         vm.regs.truncate(base)
         return result
     }
+    let f = proc_frame(vm, id, given, 0)
     call_frame(mut vm, f, args)
 }
 
