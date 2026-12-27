@@ -99,6 +99,21 @@ priv fn expanded_feature(path: str) -> str needs { std.sys.Fs } {
     std.path.normalize(std.path.join(cwd, path))
 }
 
+// A clean relative name can only match entries ending with that path.
+// Restrict the scan to this single require. Both Ruby arrays are mutable.
+priv fn possible_features(vm: Vm, file: str) -> Vec<str> {
+    let matches: Vec<str> = []
+    if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+        let suffix = "/$file"
+        for v in vm.heap.cells[id].items {
+            if v is .String(i) && vm.heap.cells[i].text.ends_with(suffix) {
+                matches.push(vm.heap.cells[i].text.clone())
+            }
+        }
+    }
+    matches
+}
+
 priv fn listed_feature(vm: Vm, file: str) -> bool {
     if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
         for v in vm.heap.cells[id].items {
@@ -126,11 +141,27 @@ priv fn find_feature(mut vm: Vm, feature: str, relative: bool, reload: bool) -> 
         let paths = vm.heap.cells[id].items.clone()
         for value in paths { vm.roots.push(value) }
         let found: Option<str> = .None
+        let simple = !file.contains("..") && !file.is_empty() && file == std.path.normalize(file)
+        // A later to_path callback can mutate either array or raise.
+        // Keep the original order of conversions and errors in that case.
+        for v in paths {
+            let .String(i) = v else { simple = false; break }
+            if vm.heap.cells[i].text.contains("\0") { simple = false; break }
+        }
+        let matches = if simple && !reload { possible_features(vm, file) } else { [] }
         for v in paths {
             let .Some(dir) = path_text(mut vm, v) else { return .None }
+            // Most directories contain no such file. Avoid resolving
+            // every component of each directory in a long gem path.
+            let fresh = simple && matches.is_empty() && !dir.is_empty() && !dir.contains("..")
+            if fresh {
+                if found.is_some() { continue }
+                if !(std.sys.Fs.exists(std.path.join(dir, file)) ?? false) { continue }
+            }
             let base = std.path.resolve(dir) ?? expanded_feature(dir)
             let path = std.path.normalize(std.path.join(base, file))
-            if !reload && listed_feature(vm, path) { return .Some(path) }
+            if fresh { return .Some(path) }
+            if !reload && (if simple { matches.contains(path) } else { listed_feature(vm, path) }) { return .Some(path) }
             if found.is_none() && (std.sys.Fs.exists(path) ?? false) {
                 if reload { return .Some(path) }
                 found = .Some(path)

@@ -65,6 +65,24 @@ Dir.mktmpdir("blood-cli-") do |dir|
     [["-EUTF-8:ISO-8859-1", "-e", encodings], "", "-U"]
   ])
 
+  Dir.mkdir("#{dir}/other")
+  File.symlink("lib", "#{dir}/alias")
+  File.write("#{dir}/lib/selected.rb", 'puts :first')
+  File.write("#{dir}/other/selected.rb", 'puts :second')
+  cases << [["-e", <<~'RUBY']]
+    $LOAD_PATH.replace(%w[missing alias])
+    p require("selected")
+    p File.basename(File.dirname($LOADED_FEATURES.last))
+    $LOAD_PATH.unshift("other")
+    p require("selected.rb")
+    $LOADED_FEATURES.delete_if { |s| s.end_with?("/selected.rb") }
+    GC.start
+    p require("selected")
+    p load("selected.rb")
+    $LOAD_PATH.replace([File.expand_path("lib")])
+    p require("selected")
+  RUBY
+
   failed = 0
   cases.each do |args, input, options|
     env = { "PATH" => "#{dir}:/usr/bin:/bin", "HOME" => dir, "LANG" => "C.UTF-8" }
