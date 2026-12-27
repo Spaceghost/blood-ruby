@@ -33,6 +33,7 @@ priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Val
         for k in chain {
             let key = qualified(vm, k, text)
             if vm.features.autoloads.lookup(key) is .Some(path) {
+                if key == "Gem" && path == STARTUP_GEMS { return .Nil }
                 if autoload_active(mut vm, path) { return .Nil }
                 return string_value(mut vm.heap, path)
             }
@@ -44,6 +45,7 @@ priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Val
     let .Some(path) = path_text(mut vm, args[1]) else { return .Nil }
     if path.is_empty() { return problem(mut vm, "ArgumentError", "empty file name") }
     let key = qualified(vm, owner, text)
+    if pending_gems(vm, key) { return .Nil }
     if !vm.constants.contains(key) || vm.features.autoloads.contains(key) {
         vm.features.autoloads.insert(key.clone(), path)
         vm.constants.insert(key, .Nil)
@@ -64,6 +66,10 @@ priv fn resolve_autoload(mut vm: Vm, key: str, value: Value) -> Value needs { Ru
 // Reopening a class or module also runs its autoload. If the file loads
 // successfully without defining the name, a declaration can still create it.
 priv fn trigger_autoload(mut vm: Vm, key: str) needs { RubyRuntime } {
+    if pending_gems(vm, key) {
+        let _ = require_gem_api(mut vm)
+        return
+    }
     let .Some(path) = vm.features.autoloads.remove(key) else { return }
     // Remove the placeholder before loading. A circular reference must not
     // re-enter the feature or silently return a nil value for a missing name.

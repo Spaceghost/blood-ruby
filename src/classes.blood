@@ -535,6 +535,12 @@ priv fn constant_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value n
         vm.constants.insert(key, v)
         return v
     }
+    // The default Gem is observable as an existing module, even when
+    // its first use is to remove the constant and save the old value.
+    if name == "remove_const" && pending_gems(vm, key) {
+        let _ = require_gem_api(mut vm)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
     if vm.constants.lookup(key) is .Some(v) {
         if name == "remove_const" {
             let _ = vm.features.autoloads.remove(key)

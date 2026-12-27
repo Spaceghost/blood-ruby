@@ -66,6 +66,12 @@ priv fn install_paths(mut vm: Vm, paths: SearchPaths) {
     vm.globals.insert(quote, loaded)
     vm.features = Features { load_path: id, loaded: loaded_id, gems: paths.gems.clone(),
         auto_gems: paths.options.gems, frozen: paths.options.frozen }
+    if vm.features.auto_gems && !paths.options.eager_gems {
+        // Keep Gem visible at startup without compiling the RubyGems API
+        // on every short CLI invocation. Constant reads resolve it once.
+        vm.features.autoloads.insert("Gem", STARTUP_GEMS.clone())
+        vm.constants.insert("Gem", .Nil)
+    }
     install_options(mut vm, paths.options)
 }
 
@@ -362,8 +368,12 @@ end
     if !reload {
         let _ = vm.features.loading.remove(file)
         if vm.signal.kind == .Normal && vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
+            let adapt = file.ends_with("/concurrent/map.rb") && needs_map_adapter(vm.features.catalog, file)
             let value = string_value(mut vm.heap, file)
             vm.heap.cells[id].items.push(value)
+            if adapt && !(env_string(mut vm, "BLOOD_RUBY_CONCURRENT_MAP") is .Some("0")) {
+                let _ = require_concurrent_map(mut vm)
+            }
         }
     }
     .True

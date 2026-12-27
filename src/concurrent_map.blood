@@ -1,13 +1,28 @@
 namespace blood_ruby
 
-// Optional adapter for concurrent-ruby's synchronized fallback. Its stock
+// The fallback shipped by concurrent-ruby 1.3.8 needs the adjustment
+// below. Only select the actual file from the activated gem. A vendored
+// copy, an earlier load path entry or a newer version keeps its own code.
+priv fn needs_map_adapter(catalog: GemCatalog, file: str) -> bool {
+    if !(catalog.active.lookup("concurrent-ruby") is .Some("1.3.8")) { return false }
+    for root in catalog.roots {
+        if root.name == "concurrent-ruby" && root.variant == "1.3.8" {
+            for path in root.paths {
+                if std.path.join(path, "concurrent/map.rb") == file { return true }
+            }
+        }
+    }
+    false
+}
+
+// Adapter for concurrent-ruby's synchronized fallback. Its stock
 // #[] holds a non-reentrant mutex while Hash calls the default proc. Rails
 // defaults can call compute_if_absent on that same map. Leave writes and
 // the missing-key lookup under the library's lock and run user code outside.
 priv fn require_concurrent_map(mut vm: Vm) -> Value needs { RubyRuntime } {
     require_embedded(mut vm, "blood_ruby/concurrent_map.rb", r##"
 # frozen_string_literal: true
-require "concurrent/map"
+require "concurrent/map" unless defined?(Concurrent::Collection::MapImplementation)
 module BloodRuby
   module SynchronizedMapRead
     MISSING = Object.new.freeze

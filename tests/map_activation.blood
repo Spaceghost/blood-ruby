@@ -1,0 +1,67 @@
+namespace blood_ruby
+
+test "map compatibility is restricted to the exact path from the activated version" {
+    let dir = "/gems/concurrent-ruby-1.3.8/lib/concurrent-ruby"
+    let file = "$dir/concurrent/map.rb"
+    let catalog = GemCatalog {}
+    catalog.roots.push(GemRoot {
+        name: "concurrent-ruby", version: "1.3.8", platform: "ruby", variant: "1.3.8", home: 0, paths: [dir.clone()],
+    })
+    assert !needs_map_adapter(catalog, file)
+    catalog.active.insert("concurrent-ruby", "1.3.8")
+    assert needs_map_adapter(catalog, file)
+    assert !needs_map_adapter(catalog, "/app/vendor/concurrent/map.rb")
+    assert !needs_map_adapter(catalog, "$dir/other/concurrent/map.rb")
+    catalog.active.insert("concurrent-ruby", "1.3.9")
+    assert !needs_map_adapter(catalog, file)
+}
+
+test "automatic and explicit map adapters run once and honor stored false and nil" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        let root = "home/gems/concurrent-ruby-1.3.8/lib/concurrent-ruby"
+        std.sys.Fs.make_dir_all("home/specifications")?
+        std.sys.Fs.make_dir_all("$root/concurrent")?
+        std.sys.write_text("home/specifications/concurrent-ruby-1.3.8.gemspec", "# coding: utf-8\n# stub: concurrent-ruby 1.3.8 ruby lib/concurrent-ruby\n")?
+        std.sys.write_text("$root/concurrent/map.rb", r##"
+            module Concurrent
+              module Collection
+                class SynchronizedMapBackend
+                  def initialize(&block)
+                    @values = { a: false, b: nil }
+                    @default_proc = block
+                  end
+                  def get_or_default(key, missing)
+                    @values.fetch(key, missing)
+                  end
+                  def [](key)
+                    :original
+                  end
+                  def []=(key, value)
+                    @values[key] = value
+                  end
+                end
+                MapImplementation = SynchronizedMapBackend
+              end
+              class Map < Collection::MapImplementation
+              end
+            end
+        "##)?
+        let code = r##"
+          require "concurrent/map"
+          calls = 0
+          cache = Concurrent::Map.new { |m,k| calls += 1; m[k] = 42 }
+          p [cache[:a], cache[:b], cache[:c], cache[:c], calls]
+          p require("concurrent/map")
+          p $LOADED_FEATURES.count("blood_ruby/concurrent_map.rb")
+        "##
+        let paths = SearchPaths { gems: ["home"] }
+        let expected = "[false, nil, 42, 42, 1]\nfalse\n1\n"
+        let automatic = drive(["-e", code.clone()], paths)
+        assert automatic.err == ""
+        assert automatic.out == expected
+        let optout = SearchPaths { gems: ["home"], env: [("BLOOD_RUBY_CONCURRENT_MAP", "0")] }
+        let plain = drive(["-e", code.clone()], optout)
+        assert plain.out == "[:original, :original, :original, :original, 0]\nfalse\n0\n"
+        assert drive(["-rblood_ruby/concurrent_map", "-e", code.clone()], optout).out == expected
+    }
+}

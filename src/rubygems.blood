@@ -36,7 +36,18 @@ priv fn gem_runtime(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyR
     array_value(mut vm.heap, values)
 }
 
+priv const STARTUP_GEMS: str = "<internal:rubygems>"
+
+priv fn pending_gems(vm: Vm, key: str) -> bool {
+    key == "Gem" && vm.features.autoloads.lookup(key) == .Some(STARTUP_GEMS)
+}
+
 priv fn require_gem_api(mut vm: Vm) -> Value needs { RubyRuntime } {
+    let startup = pending_gems(vm, "Gem")
+    if startup {
+        let _ = vm.features.autoloads.remove("Gem")
+        let _ = vm.constants.remove("Gem")
+    }
     vm.features.auto_gems = true
     let result = require_embedded(mut vm, "rubygems.rb", r##"
 # frozen_string_literal: true
@@ -206,5 +217,5 @@ end
             }
         }
     }
-    result
+    if startup && result == .True { .False } else { result }
 }
