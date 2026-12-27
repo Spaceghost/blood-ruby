@@ -18,6 +18,43 @@ ink = "   ·.:░▒▓██"
   end
   puts row
 end`,
+  cuts: `require "csv"
+require "erb"
+
+# Each block represents a quarter carat.
+lots = CSV.parse(<<~CSV, headers: true)
+  cut,carats
+  Rose,4.25
+  Oval,2.75
+  Brilliant,5.50
+  Cushion,3.00
+CSV
+
+stamp = ERB.new("<%= cut %>  ◆  <%= mass %>")
+lots.each do |lot|
+  cut = lot["cut"].ljust(9)
+  ct = lot["carats"].to_f
+  mass = format("%4.2f ct", ct)
+  puts stamp.result(binding)
+  puts "▰" * (ct * 4).to_i
+end`,
+  wire: `require "uri"
+require "base64"
+
+# A label from a Windows-1252 archive.
+raw = [0x93, 0x52, 0x75, 0x62, 0x79, 0x94]
+label = raw.pack("C*")
+label.force_encoding("Windows-1252")
+name = label.encode("UTF-8")
+
+query = URI.encode_www_form(gem: name, lot: 7)
+url = URI("https://spacegho.st/blood-ruby")
+url.query = query
+
+puts name
+puts Base64.strict_encode64(label)
+puts url
+p URI.decode_www_form(url.query)`,
   patterns: `# Sort a parcel of stones by weight.
 parcel = { origin: "Mogok", stones: [
   [:ruby, 42], [:garnet, 7], [:ruby, 19]

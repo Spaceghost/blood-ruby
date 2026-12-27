@@ -30,7 +30,7 @@ try {
     return value
   }
   await result()
-  const cases = {facets:'◆ RUBY',julia:'·:█████████▒▓▓▓▒█████████:·',patterns:'Shipment from Mogok\n◆ Reserve · 42 ct\n◇ Garnet · 7 ct\n◇ Ruby · 19 ct',packet:'16 bytes\n52554259002a8f6a3ff4000000000000\nUlVCWQAqj2o/9AAAAAAAAA==\nLot 2026 · RUBY × 42\n52.5 carats',gzip:'CRC32 4b4c9b1b\nVerified 1800 entries',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
+  const cases = {cuts:'Brilliant  ◆  5.50 ct\n▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰',wire:'“Ruby”\nk1J1YnmU\nhttps://spacegho.st/blood-ruby?gem=%E2%80%9CRuby%E2%80%9D&lot=7',facets:'◆ RUBY',julia:'·:█████████▒▓▓▓▒█████████:·',patterns:'Shipment from Mogok\n◆ Reserve · 42 ct\n◇ Garnet · 7 ct\n◇ Ruby · 19 ct',packet:'16 bytes\n52554259002a8f6a3ff4000000000000\nUlVCWQAqj2o/9AAAAAAAAA==\nLot 2026 · RUBY × 42\n52.5 carats',gzip:'CRC32 4b4c9b1b\nVerified 1800 entries',closures:'7\n14\n21',inheritance:'a gemstone cut in Blood',primes:'[2, 3, 5, 7, 11',scanner:'◆ 3 bytes, 1 character\nRUBY × 42\nGARNET × 19\nSPINEL × 7\n68 stones',invoice:'Stones: $29.99\nTax: $2.47\nTotal: $32.46'}
   for (const [id, part] of Object.entries(cases)) {
     await page.click('[data-example="'+id+'"]')
     const output = await result()
@@ -234,6 +234,32 @@ try {
     assert.equal(await page.locator('#rail-values progress').count(),2*expectedRows)
     assert.equal(await page.getAttribute('[data-rails="'+metric+'"]','aria-pressed'),'true')
     assert(!/NaN|undefined/.test(await page.innerText('#rails')))
+    assert.equal(await page.isVisible('#rail-configs'),metric==='pages')
+    if (metric==='pages') {
+      const {requests} = progress.summary
+      assert.equal(await page.textContent('#rail-stock-time'),requests.stock.six_pages_ms.toFixed(2)+' ms')
+      for (const key of ['yaml','text','adapter']) {
+        const button = page.locator('[data-config="'+key+'"]')
+        await button.click()
+        const ms = requests[key].six_pages_ms
+        const delta = (ms/requests.stock.six_pages_ms-1)*100
+        assert.equal(await button.getAttribute('aria-pressed'),'true')
+        assert.equal(await button.locator('span').textContent(),ms.toFixed(2)+' ms')
+        assert.equal(await page.textContent('#rail-figure'),(delta>0?'+':'')+delta.toFixed(1)+'%')
+        assert.equal(await page.textContent('#rail-values tr:last-child td:last-child'),ms.toFixed(2))
+        const note = await page.textContent('#rail-note')
+        assert(note.includes('to '+requests[key].yaml.stringio_requires+'.'))
+        assert(note.includes(requests[key].process_medians_ms.length*7+' requests per route'))
+        for (const {six_pages_ms: times} of progress.request_cycles || []) {
+          const delta = (times[key]/times.stock-1)*100
+          assert((await page.textContent('#rail-caption')).includes(delta.toFixed(1)+'%'))
+        }
+        for (const width of [320,720,1440]) {
+          await page.setViewportSize({width,height:800})
+          assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,key+' overflow at '+width)
+        }
+      }
+    }
     if (metric==='warm') assert.equal(await page.textContent('#rail-figure'),progress.summary.direct.diff['blood-ruby'].call_us.toFixed(2))
     for (const width of [320,375,720,940,1440]) {
       await page.setViewportSize({width,height:800})

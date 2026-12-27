@@ -84,7 +84,7 @@ def replay_summary(replays):
     return rows
 
 
-def request_summary(runs):
+def request_summary(runs, cycles=1):
     first = runs["stock"][0]
     keys = list(first["signatures"])
     verify(len(keys) == 6 and all(s[0] == 200 for s in first["signatures"].values()), "Missing HTTP 200")
@@ -97,8 +97,9 @@ def request_summary(runs):
     trace = first["yaml"]
     verify(trace["dumps"] > 0 and len(trace["sha256"]) == 64, "Missing YAML trace")
     for mode, blocks in runs.items():
-        verify(len(blocks) == len(REQUEST_ORDER), "Missing process")
-        for index, block in enumerate(blocks):
+        verify(len(blocks) == len(REQUEST_ORDER) * cycles, "Missing process")
+        for i, block in enumerate(blocks):
+            index = i % len(REQUEST_ORDER)
             verify(block["slot"] == REQUEST_ORDER[index].index(mode) and
                    block["seed"] == 27182 + index, "Unbalanced request order")
             verify(block["enabled"] == selections[mode], f"Wrong active methods for {mode}")
@@ -128,6 +129,49 @@ def request_summary(runs):
             },
         }
     return results
+
+
+def pool_requests(reports):
+    """Pool repeated complete measurements, keeping every process sample."""
+    verify(len(reports) >= 2, "Need at least two complete measurements")
+    first = reports[0]
+    requests = {key: [] for key in first["samples"]["requests"]}
+    cycles = []
+    seen = set()
+    for data in reports:
+        for key in ("cpu", "cpu_model", "sha256", "gems", "lock_sha256", "versions"):
+            verify(data[key] == first[key], f"Cannot pool different {key}")
+        runs = data["samples"]["requests"]
+        digest = sha256(json.dumps(runs, sort_keys=True).encode()).hexdigest()
+        verify(digest not in seen, "Duplicate request measurement")
+        seen.add(digest)
+        values = request_summary(runs)
+        verify(values == data["summary"]["requests"], "Request summary does not match samples")
+        cycles.append({"utc": data["utc"], "six_pages_ms": {k: v["six_pages_ms"] for k, v in values.items()}})
+        for key in requests:
+            requests[key].extend(runs[key])
+    # These runs repeat only the request experiment. Keep the original
+    # interpreter probe and method replay separate from the pooled timings.
+    pooled = request_summary(requests, cycles=len(cycles))
+    return {**first, "utc": reports[-1]["utc"], "runtime_commit": reports[-1]["runtime_commit"],
+            "request_cycles": cycles, "summary": {**first["summary"], "requests": pooled},
+            "samples": {**first["samples"], "requests": requests,
+                        "additional_replays": [r["samples"]["replay"] for r in reports[1:]]}}
+
+
+def cycle_table(data):
+    if "request_cycles" not in data:
+        return ""
+    lines = ["", "Six-page medians for each complete rotation, in milliseconds.",
+             "All rotations contribute equally to the pooled timings above.", "",
+             "| Run (UTC) | Stock | No YAML patch | YAML only | Full adapter | Change vs stock |",
+             "|---|---:|---:|---:|---:|---:|"]
+    for cycle in data["request_cycles"]:
+        ms = cycle["six_pages_ms"]
+        change = 100 * (ms["adapter"] / ms["stock"] - 1)
+        lines.append(f"| {cycle['utc']} | {ms['stock']:.2f} | {ms['text']:.2f} | "
+                     f"{ms['yaml']:.2f} | {ms['adapter']:.2f} | {change:+.1f}% |")
+    return "\n".join(lines) + "\n"
 
 
 def collect(directory, cpu):
@@ -230,10 +274,12 @@ def markdown(data):
         f"{r['stock']['allocations']:.2f} → {r['adapter']['allocations']:.2f} |"
         for k, r in summary["replay"].items())
     stock, adapter = [summary["requests"][m] for m in MODES]
+    processes = len(stock["process_medians_ms"])
+    observations = processes * ROUNDS
     pages = "\n".join(
         f"| `{path}` | {r['ms']:.2f} | {adapter['pages'][path]['ms']:.2f} |"
         for path, r in stock["pages"].items())
-    names = {"stock": "Stock", "text": "Text and naming only", "yaml": "YAML only", "adapter": "Full adapter"}
+    names = {"stock": "Stock", "text": "Adapter without YAML", "yaml": "YAML only", "adapter": "Full adapter"}
     modes = "\n".join(
         f"| {names[mode]} | {run['boot_ms']:.2f} | {run['six_pages_ms']:.2f} | "
         f"{', '.join(f'{n:.2f}' for n in run['process_medians_ms'])} | {run['yaml']['stringio_requires']} |"
@@ -324,8 +370,9 @@ The table shows medians of seven samples with at least 20,000 operations per sam
 
 ## End-to-end requests on CRuby
 
-Each of 16 processes boots the unmodified app and warms all six routes. The four
-configurations rotate through every position once and follow every other mode once.
+Each of {processes * 4} processes boots the unmodified app and warms all six routes. In each
+16-process rotation, every configuration runs in each position once and follows
+every other configuration once.
 Within each group of four, the route order uses the same seven seeded shuffles.
 All responses passed status, page title and HTML tag sequence checks. The check
 allows dynamic form tokens, cookies and timestamps to differ.
@@ -333,8 +380,8 @@ allows dynamic form tokens, cookies and timestamps to differ.
 | Configuration | Boot ms | Six pages ms | Individual process medians ms | StringIO requires |
 |---|---:|---:|---|---:|
 {modes}
-
-The final column comes from an extra untimed round per process. Active Record
+{cycle_table(data)}
+The StringIO column comes from an extra untimed round per process. Active Record
 made **{stock['yaml']['dumps']} YAML writes** per round. All streams matched on
 bytes, encoding and frozen state. The text configuration uses the defaults with
 `yaml` disabled. The YAML-only configuration changes just the last stream write
@@ -351,8 +398,8 @@ extra lookup depends on the host, bundle and filesystem.
 {pages}
 | **Six-page round** | **{stock['six_pages_ms']:.2f}** | **{adapter['six_pages_ms']:.2f}** |
 
-Each path has 28 timed observations per configuration. The final row takes the median of
-the 28 round totals. {notes} A faster individual method may account for very little
+Each path has {observations} timed observations per configuration. The final row takes the median of
+the {observations} round totals. {notes} A faster individual method may account for very little
 of a request. This is a local, single-client experiment in the Rails test environment.
 
 ### Shared skips
@@ -365,9 +412,15 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("directory", type=Path, nargs="?")
     cli.add_argument("--cpu", type=int)
+    cli.add_argument("--pool", nargs="+", type=Path, help="Combine complete Redmine JSON request measurements")
     opt = cli.parse_args()
     raw = RESULTS / "redmine.json"
-    if opt.directory:
+    if opt.pool:
+        if opt.directory or opt.cpu is not None:
+            cli.error("--pool accepts only saved reports")
+        report = pool_requests([read(path) for path in opt.pool])
+        raw.write_text(json.dumps(report, indent=2) + "\n")
+    elif opt.directory:
         report = collect(opt.directory, opt.cpu)
         raw.write_text(json.dumps(report, indent=2) + "\n")
     else:

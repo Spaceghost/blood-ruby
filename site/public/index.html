@@ -62,7 +62,7 @@
 <main id="top">
   <section class="hero" aria-labelledby="title">
     <div class="hero-text">
-      <div class="micro edition"><span class="ink">v0.9.0</span> Experimental interpreter</div>
+      <div class="micro edition"><span class="ink">v0.10.0</span> Experimental interpreter</div>
       <h1 id="title" aria-label="blood-ruby">blood<span>-ruby</span></h1>
       <p class="line">A Ruby interpreter written in <a href="https://blood-lang.org">Blood</a>.</p>
       <p class="intro">Run scripts and pure Ruby gems on Linux. Try the same bytecode VM in your browser.</p>
@@ -93,6 +93,8 @@
     <div class="tabs" aria-label="Example programs">
       <button data-example="facets" aria-pressed="true">Facets</button>
       <button data-example="julia" aria-pressed="false">Julia set</button>
+      <button data-example="cuts" aria-pressed="false">Cut list</button>
+      <button data-example="wire" aria-pressed="false">Wire</button>
       <button data-example="patterns" aria-pressed="false">Patterns</button>
       <button data-example="packet" aria-pressed="false">Packet</button>
       <button data-example="gzip" aria-pressed="false">Gzip</button>
@@ -313,8 +315,8 @@ end</textarea>
         <button id="assay-copy" class="text-link" hidden>Copy Gemfile block</button>
       </div>
       <pre tabindex="0" aria-label="Bundler example"><code id="assay-source"><span class="kw">source</span> <span class="str">"https://spacegho.st/blood-ruby/"</span> <span class="kw">do</span>
-  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.8.0"</span>, require: <span class="kw">false</span>
-  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.8.0"</span>
+  gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.9.0"</span>, require: <span class="kw">false</span>
+  gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.9.0"</span>
 <span class="kw">end</span></code></pre>
     </div>
     <div class="links">
@@ -349,6 +351,12 @@ end</textarea>
         <button data-rails="pages" aria-pressed="false">Pages</button>
         <button data-rails="fresh" aria-pressed="false">Fresh VM</button>
         <button data-rails="warm" aria-pressed="false">Warm VM</button>
+      </div>
+      <div id="rail-configs" role="group" aria-label="Compare six-page times against stock CRuby" hidden>
+        <div class="rail-stock">Stock CRuby <span id="rail-stock-time"></span></div>
+        <button data-config="text" aria-pressed="false">No YAML patch<span></span></button>
+        <button data-config="yaml" aria-pressed="false">YAML only<span></span></button>
+        <button data-config="adapter" aria-pressed="true">Full adapter<span></span></button>
       </div>
       <div class="rail-sheet" aria-live="polite">
         <div class="rail-highlight">
@@ -454,9 +462,9 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
     </div>
     <details>
       <summary>What runs today?</summary>
-      <p>The VM runs methods, blocks, classes, modules, closures, exceptions, regular expressions, large integers, exact rationals, complex numbers and pattern matching. Try the Scanner example to see <code>StringScanner</code> and named captures in action. <code>MatchData</code> can report both character and byte offsets. The parser, compiler, VM and garbage collector are written in Blood.</p>
+      <p>The VM runs methods, blocks, classes, modules, closures, exceptions, regular expressions, large integers, exact rationals, complex numbers and pattern matching. The <a class="text-link" href="?example=cuts#play">Cut list</a> example feeds CSV into ERB. <a class="text-link" href="?example=wire#play">Wire</a> decodes a Windows-1252 label and builds a URL. <code>MatchData</code> can report both character and byte offsets. The parser, compiler, VM and garbage collector are written in Blood.</p>
       <p id="bootstrap-summary"></p>
-      <p>Try <code>File.open</code>, <code>Dir.glob</code>, <code>StringIO</code> and fibers. Experimental threads run cooperatively. Socket support covers addresses only. General CRuby extensions and much of the standard library remain unsupported. The browser uses a private in-memory filesystem.</p>
+      <p>Try <code>File.open</code>, <code>Dir.glob</code>, <code>StringIO</code> and fibers. Experimental threads run cooperatively. Socket support covers addresses only. The build includes 21 Ruby libraries you can require offline. Some methods and most CRuby native extensions remain unsupported. The browser uses a private in-memory filesystem.</p>
     </details>
     <details>
       <summary>Install a gem on blood-ruby</summary>
@@ -468,10 +476,10 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
       <summary>Install the ActiveSupport gems</summary>
       <p>Add the <a href="#activesupport">Gemfile block</a> for automatic platform selection. For an offline install, download the adapter and one inflector package. The Linux and Java builds target x86-64 Linux with glibc. TruffleRuby uses the source gem.</p>
       <div class="links">
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.8.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.8.0-java.gem">JRuby on Linux ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.8.0.gem">Source gem ↓</a>
-        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.8.0.gem">ActiveSupport adapter .gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.9.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.9.0-java.gem">JRuby on Linux ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.9.0.gem">Source gem ↓</a>
+        <a class="text-link" download href="/blood-ruby/files/blood-ruby-activesupport-0.9.0.gem">ActiveSupport adapter .gem ↓</a>
         <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/docs/components.md">Install and opt in ↗</a>
       </div>
     </details>

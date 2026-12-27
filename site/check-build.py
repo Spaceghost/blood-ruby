@@ -4,6 +4,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -68,6 +69,18 @@ for name, sha in spec["harness"].items():
     check(digest((root / "tools/rubyspec" / name).read_bytes()) == sha, f"RubySpec harness {name}")
 rails = results("redmine")
 check(rails["sha256"] == digest(binary), "Redmine interpreter")
+rail_report = runpy.run_path(str(root / "tools/rails/report.py"))
+request_summary = rail_report["request_summary"]
+cycles = rails.get("request_cycles", [])
+requests = rails["samples"]["requests"]
+check(request_summary(requests, cycles=len(cycles) or 1) == rails["summary"]["requests"],
+      "Redmine timing summaries")
+size = len(rail_report["REQUEST_ORDER"])
+for i, cycle in enumerate(cycles):
+    rotation = {key: rows[i*size:(i+1)*size] for key, rows in requests.items()}
+    times = {key: row["six_pages_ms"] for key, row in request_summary(rotation).items()}
+    check(times == cycle["six_pages_ms"], f"Redmine rotation {i+1}")
+check(rail_report["markdown"](rails) == (root / "results/redmine.md").read_text(), "Redmine report")
 check(all(rails["load"][probe]["match"] for probe in ("gzip", "concurrent_map", "rouge")),
       "Rails gzip, concurrent map or Rouge probe")
 deps = rails["parser"]["installed_gems"]

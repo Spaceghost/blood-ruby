@@ -137,6 +137,16 @@ Each group uses one seed for the route shuffles. A balanced Latin square
 gives every selection a turn in each position and after each other selection.
 There are seven timed rounds per process. Each round includes all six pages.
 
+For 0.10.0 we repeated all 16 processes three times after seeing substantial
+variation between processes. To pool complete rotations, save a copy of
+`results/redmine.json` after each `measure` and `report` pair. Then run
+`python3 tools/rails/report.py --pool first.json second.json third.json`.
+The report checks the executable, packages, machine, fixture set and each
+rotation’s order, timings and outputs. It rejects duplicate samples. The
+published median uses all 84 six-page rounds per configuration. Individual
+rotation medians and the original samples stay in the report. The separate
+method table uses the first replay. Later replays stay in the JSON.
+
 In the pinned CRuby 3.4.13 image, Psych 5.2.2 searches for `stringio` for
 each YAML write. The `yaml` selection moves that lookup to installation and
 uses Psych's emitter for the final stream. Every process checks a separate

@@ -1,7 +1,7 @@
 """Test the four-way Redmine comparison without running Rails."""
 
 import unittest
-from report import REQUEST_ORDER, ROUNDS, request_summary
+from report import REQUEST_ORDER, ROUNDS, request_summary, pool_requests
 
 
 def fixtures():
@@ -29,6 +29,30 @@ class RequestTests(unittest.TestCase):
         row = request_summary(self.runs)["stock"]
         self.assertEqual(row["six_pages_ms"], 15)
         self.assertEqual(row["process_medians_ms"], [6, 12, 18, 24])
+
+    def test_pool_validates_every_rotation_and_uses_all_rounds(self):
+        def report(value):
+            runs = fixtures()
+            for mode in runs.values():
+                for block in mode:
+                    for page in block["samples"].values():
+                        page["ns"] = [value * 1_000_000] * ROUNDS
+            return dict(utc=str(value), cpu=3, cpu_model="test", sha256="build", gems={}, versions={},
+                        lock_sha256="lock", runtime_commit="source", summary={"requests": request_summary(runs)},
+                        samples={"requests": runs, "replay": {}})
+
+        a, b = report(1), report(3)
+        pooled = pool_requests([a, b])
+        self.assertEqual(pooled["summary"]["requests"]["stock"]["six_pages_ms"], 12)
+        self.assertEqual(len(pooled["samples"]["requests"]["adapter"]), 8)
+        self.assertEqual(pooled["request_cycles"][1]["six_pages_ms"]["yaml"], 18)
+        self.assertEqual(len(a["samples"]["requests"]["text"]), 4)
+        for invalid in (a, dict(b, gems={"gem": "other"}), dict(b, cpu=4), dict(b, summary=a["summary"])):
+            with self.assertRaises(ValueError):
+                pool_requests([a, invalid])
+        b["samples"]["requests"]["text"][0]["seed"] += 1
+        with self.assertRaises(ValueError):
+            pool_requests([a, b])
 
     def test_no_crossed_modes_or_missing_observations(self):
         for key, value in (("slot", -1), ("seed", 1), ("psych", "5.3.1"),

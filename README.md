@@ -39,6 +39,42 @@ This uses Blood's LLVM compiler and links against Zig's older glibc sysroot.
 bin/blood-ruby -I lib -r json -e 'p JSON.parse(File.read("results/single.json"))["runs"]'
 ```
 
+### Bundled standard libraries
+
+[Cut list](https://spacegho.st/blood-ruby?example=cuts#play) reads CSV and
+renders a Unicode chart with ERB. [Wire format](https://spacegho.st/blood-ruby?example=wire#play)
+decodes a Windows-1252 label, puts it in a URL and round-trips the
+payload through Base64. The same libraries work in the native CLI.
+
+```sh
+printf 'Rose,4.25\nOval,2.75\n' | bin/blood-ruby -rcsv -e '
+  ARGF.each_line do |line|
+    cut, carats = CSV.parse_line(line)
+    printf "%-10s %6.2f ct\n", cut, carats.to_f
+  end'
+```
+
+Both builds carry 82 Ruby source files from [21 pinned gems](tools/stdlib-gems.sha256).
+The loader searches local paths and installed gems first, then inflates
+individual bundled files on demand. A bundled file’s `require_relative`
+stays inside its own source tree. The [licenses](notices/StandardLibrary-LICENSES.txt)
+and generated table are checked in. An ordinary build needs no host Ruby.
+Loading a network library such as `net/http` does not enable live connections.
+
+To reproduce the table, run `ruby tools/stdlib.rb --check`. Add `--offline`
+to use only cached archives. Each archive is checked against the manifest
+before reading the Ruby sources. These commands compare the built interpreter
+with your local Ruby.
+
+```sh
+ruby tools/test-input.rb
+ruby tools/test-format.rb
+ruby tools/test-single-byte.rb
+ruby tools/test-dump.rb
+```
+
+### Gem installation
+
 The native CLI searches directories from `-I` and `RUBYLIB`. Use
 `require_relative` for a sibling file, `require` to load a feature once
 and `load` to run a file again. The native package manager installs pure Ruby
@@ -183,26 +219,29 @@ through your Gemfile or enable individual methods in an initializer.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.8.0", require: false
-  gem "blood-ruby-activesupport", "0.8.0"
+  gem "blood-ruby-inflector", "0.9.0", require: false
+  gem "blood-ruby-activesupport", "0.9.0"
 end
 ```
 
-The adapter enables 24 methods on CRuby 3.2 and newer, including
-`pluralize`, `singularize`, `titleize`, `parameterize`, `squish`, `remove`
-and `truncate_bytes`. The [defaults](docs/components.md) vary by runtime.
-Linux x86-64 packages for CRuby and JRuby
-include compiled code. TruffleRuby builds from source. The interpreter
-also provides `require "blood_ruby/inflector"` directly.
+The adapter enables 26 methods on CRuby 3.2 and newer, including
+`pluralize`, `singularize`, `titleize`, `parameterize`, `squish`,
+`truncate_bytes`, `deep_stringify_keys` and `deep_symbolize_keys`.
+The [defaults](docs/components.md) vary by runtime. CRuby with Psych
+5.2.2 also uses a guarded optimization for writing YAML streams.
+The Linux x86-64 packages for CRuby and JRuby include compiled code.
+TruffleRuby builds from source. Blood Ruby provides
+`require "blood_ruby/inflector"` directly.
 
 On ActiveSupport 8.1.4.1, a five-call workload built from Redmine issue data
-ran **14.09×** faster on CRuby 4.1.0, **2.39×** on JRuby 10.1.3.1 and
-**3.07×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
-Escaping Unicode XML names ran 6.15×, 1.84× and 1.25× faster respectively.
-The ASCII XML workload on JRuby measured 0.68×. Repairing invalid bytes
-with `tidy_bytes` ran 11.75×, 4.42× and 1.69× faster, while the same method
-on already valid Unicode input measured 1.21×, 0.54× and 0.26×. Measure
-your mix of inputs when selecting methods.
+ran **12.96×** faster on CRuby 4.1.0, **2.43×** on JRuby 10.1.3.1 and
+**2.25×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
+On CRuby the nested key workloads ran **4.88×** faster for string keys
+and **4.06×** for symbol keys. The JVM defaults leave these calls with Rails.
+
+On JRuby, `tidy_bytes` ran 4.61× faster on valid Unicode and 3.40× faster
+on invalid input. On TruffleRuby, the same workloads measured 1.03× and
+0.85×. Test your own mix of inputs before choosing methods.
 
 ```ruby
 "app/models/issue.rb".truncate_words(2, separator: "/", omission: "…")
@@ -211,13 +250,21 @@ your mix of inputs when selecting methods.
 # => "更新 "
 ```
 
-On the Redmine call trace, `pluralize` and `singularize` ran 6.19× and
-6.90× faster on CRuby 3.4.13. XML name escaping measured 3.33×. The
-[six-page measurement](results/redmine.md) was **1.9% slower** with the
-adapter. Across 28 rounds, the median rose from 245.17 to 249.71 ms.
-Earlier [0.8.0](results/redmine-pages-v0.8.0.json) and
-[0.7.0 measurements](results/redmine-pages-v0.7.0.json) also showed no
-consistent improvement in overall page time.
+On Redmine 6.1.7 with CRuby 3.4.13, the median time for a six-page
+round fell **12.5%**, from 287.74 ms to 251.84 ms. The full adapter
+took less time in all three runs (16.5%, 11.3% and 13.9% less).
+The [request report](results/redmine.md) pools all 84 rounds per
+configuration, with 48 separate processes in balanced order. Each
+configuration returned the expected page structure. All 51 YAML streams
+in the extra check matched in every process.
+
+The adapter with the YAML change off took 326.11 ms, **13.3% longer**
+than stock. YAML alone took 274.23 ms. Individual processes varied
+widely, so these differences do not isolate the cost of a single method.
+The guarded YAML change applies specifically to Psych 5.2.2. The
+[0.9.0 measurements](results/redmine-pages-v0.9.0.json) predate that
+change and showed no consistent overall gain. On the separate Redmine
+method replay, `pluralize` ran 6.12× faster and `singularize` ran 6.70× faster.
 
 [Compare the three hosts](results/components.md) · [Install just one method](docs/components.md#enable-one-method)
 
@@ -230,10 +277,11 @@ tests three questions.
 
 - Can the interpreter compile and execute real Ruby libraries? It runs
   Redmine's permission mapper and diff/patch code, plus ActiveSupport
-  text filters, grouping, concerns and the standalone Rails inflector.
+  text filters, nested keys, grouping, concerns and the standalone Rails inflector.
   It checks 13 inflections on 256 model names with and without the adapter.
-  The adapter made Blood Ruby’s warm four-call inflector workload 2.05×
-  faster and text filtering 5.26× faster. Blood Ruby matched CRuby on
+  The adapter made Blood Ruby’s warm four-call inflector workload 2.00×
+  faster, text filtering 5.30× faster and nested key conversion 5.58× faster.
+  Blood Ruby matched CRuby on
   71,223 scalar values across all 50 locale files, and on decimal operations
   using BigDecimal 4.1.4 in both the locked bundle and a clean gem home.
   The interpreter compiles all 348 Redmine, 281 ActiveSupport and 151
@@ -303,24 +351,29 @@ python3 tools/rubyspec/examples.py --from-run /tmp/blood-ruby-spec
 The [file explorer](https://spacegho.st/blood-ruby#rubyspec) can filter for
 [newly complete files](https://spacegho.st/blood-ruby?change=finished#rubyspec)
 or [more matching passes](https://spacegho.st/blood-ruby?change=gain#rubyspec)
-since 0.8.0. Expand **Compare examples** to see each engine’s verdict
+since 0.9.0. Expand **Compare examples** to see each engine’s verdict
 and expectation count. Share the current selection, including
 [examples without a shared pass](https://spacegho.st/blood-ruby?spec=language/lambda_spec.rb&examples=unmatched#rubyspec),
 or download [all example rows](results/rubyspec-examples.json).
 For an example-by-example regression check, save both runs with `--out`
 and use [`tools/rubyspec/compare --strict`](tools/rubyspec/README.md#compare-local-builds).
 
-In the 0.9.0 run, **19,425 examples** passed on both engines with equal
-expectation counts. Blood Ruby recorded 19,606 passes, 2,130 failures,
-7,483 errors and 171 skips. It finished 3,039 of 3,798 files. The other
-759 stopped outside an example. No process crashed or timed out.
+In the 0.10.0 run, **22,359 examples** passed on both engines with equal
+expectation counts. Blood Ruby recorded 22,547 passes, 2,125 failures,
+6,706 errors and 332 skips. It finished 3,641 of 3,798 files. The other
+157 stopped outside an example. No process crashed or timed out.
 
-The [0.8.0 baseline](results/rubyspec-v0.8.0.md) used the same harness
-and had 18,424 matching passes. This build completed 19 more files and
-gained 1,001 passing examples. The strict comparison reports +1,003 and
-−2 because it counts changed expectations on both sides. `Module#constants`
-and `Symbol.all_symbols` both made more assertions and passed in both runs.
-No passing example stopped passing and no complete file became incomplete.
+Against the [0.9.0 baseline](results/rubyspec-v0.9.0.md), this build
+finished 602 more files and gained 2,941 passing examples. No example
+stopped passing and no complete file became incomplete. The strict check
+reports +2,966 and −25 because 25 passing examples each made more
+assertions. These cover encoding names and aliases, paths, constants and
+symbols. The comparator reports both counts separately.
+
+The [printf family](https://spacegho.st/blood-ruby?find=printf#rubyspec)
+covers named and numbered arguments, padding, radix conversion and
+decimal and hexadecimal floats. The [IO copy tests](https://spacegho.st/blood-ruby?spec=core/io/copy_stream_spec.rb#rubyspec)
+exercise offsets, partial writes, ownership and error handling.
 
 Both engines matched on all 116 examples in
 [pattern_matching_spec.rb](https://spacegho.st/blood-ruby?spec=language/pattern_matching_spec.rb&examples=all#rubyspec),
@@ -384,11 +437,11 @@ integer to the same string each iteration. Every run checks every byte
 after timing. The optimized builds ran in pairs on one CPU. These are
 medians of five processes per size, excluding startup and verification.
 
-| Output bytes | 0.8.0 | 0.9.0 |
+| Output bytes | 0.9.0 | 0.10.0 |
 | ---: | ---: | ---: |
-| 5,000 | 0.1949 ms | 0.1963 ms |
-| 10,000 | 0.3740 ms | 0.3758 ms |
-| 20,000 | 0.7442 ms | 0.7888 ms |
+| 5,000 | 0.1961 ms | 0.2031 ms |
+| 10,000 | 0.4008 ms | 0.3866 ms |
+| 20,000 | 0.7607 ms | 0.7986 ms |
 
 Both versions append in place when they can preserve the encoding. Doubling
 the output took roughly twice as long. The [0.6.0 to 0.7.0 comparison](results/append-v0.7.0.json)
@@ -396,7 +449,7 @@ shows the original change to this loop. See the [Redmine report](results/redmine
 for complete Rails requests.
 
 ```sh
-python3 tools/compare-append.py /path/to/v0.8.0/blood-ruby bin/blood-ruby
+python3 tools/compare-append.py /path/to/v0.9.0/blood-ruby bin/blood-ruby
 ```
 
 [Raw timings and executable hashes](results/append.json)
