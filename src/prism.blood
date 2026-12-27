@@ -1,0 +1,198 @@
+namespace blood_ruby
+
+priv fn require_prism_backend(mut vm: Vm, path: str) -> Value needs { RubyRuntime } {
+    let (status, version) = adapter_text(1, path, "")
+    if status != 0 || version != "2.3.0" {
+        return problem(mut vm, "LoadError", "cannot load the Prism 2.3.0 adapter from BLOOD_RUBY_PRISM_LIB")
+    }
+    adapter_method(mut vm, "BloodRuby::Prism", "__serialize")
+    require_embedded(mut vm, "prism/ffi.rb", prism_backend())
+}
+
+priv fn prism_serialize(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a Prism request") }
+    let .Some(path) = env_string(mut vm, "BLOOD_RUBY_PRISM_LIB") else {
+        return problem(mut vm, "LoadError", "missing BLOOD_RUBY_PRISM_LIB")
+    }
+    let input = string_bytes(vm.heap.cells[id])
+    let (status, bytes) = HostFiles.adapter(1, path, input)
+    if status >= 10 && status <= 14 {
+        let detail = encoded_value(mut vm.heap, bytes, .Binary)
+        return array_value(mut vm.heap, [.Int((status - 10).to_i64()), detail])
+    }
+    if status == 1 { return problem(mut vm, "ArgumentError", "invalid Prism request") }
+    if status != 0 { return problem(mut vm, "RuntimeError", "Prism backend unavailable") }
+    encoded_value(mut vm.heap, bytes, .Binary)
+}
+
+priv fn prism_backend() -> str {
+    r##"
+# frozen_string_literal: true
+module Prism
+  VERSION = "2.3.0".freeze
+  AST_VERSION = 18
+
+  # Request headers are the native-endian option record consumed by
+  # Prism 2.3.0, prefixed with a selector. The adapter validates this
+  # record independently before libprism sees any Ruby-controlled bytes.
+  module BloodOptions
+    def self.typed(value, klass)
+      raise TypeError, "expected #{klass}, got #{value.class}" unless klass === value
+      value
+    end
+
+    def self.version(value)
+      return 2 if value.nil? || value == "nearest" || value == "current"
+      case typed(value, String)
+      when "latest" then 0
+      when /\A3\.3(?:\.\d+)?\z/ then 1
+      when /\A3\.4(?:\.\d+)?\z/ then 2
+      when /\A(?:3\.5|4\.0)(?:\.\d+)?\z/ then 3
+      when /\A4\.1(?:\.\d+)?\z/ then 4
+      else raise ArgumentError, "invalid version: #{value}"
+      end
+    end
+
+    def self.scopes(groups)
+      typed(groups, Array)
+      bytes = [groups.size].pack("L")
+      groups.each do |group|
+        mask = 0
+        if group.is_a?(Scope)
+          typed(group.forwarding, Array).each do |arg|
+            flag = { :* => 1, :** => 2, :& => 4, :"..." => 8 }[typed(arg, Symbol)]
+            raise ArgumentError, "invalid forwarding value: #{arg}" unless flag
+            mask |= flag
+          end
+          group = group.locals
+        end
+        bytes << [typed(group, Array).size, mask].pack("LC")
+        group.each do |local|
+          name = typed(local, Symbol).to_s.b
+          bytes << [name.bytesize, name].pack("La*")
+        end
+      end
+      bytes
+    end
+
+    def self.header(op, filepath: nil, encoding: nil, line: nil, version: nil, command_line: nil,
+                    frozen_string_literal: nil, main_script: false, partial_script: false,
+                    freeze: false, attach_comments: false, scopes: nil)
+      path = filepath.nil? ? "".b : typed(filepath, String).b
+      enc = "".b
+      if encoding
+        found = Encoding.find(encoding)
+        raise ArgumentError, "invalid source encoding" unless found && found.ascii_compatible?
+        enc = found.name.b
+      end
+      line = 1 if line.nil?
+      line = line.to_int if !line.is_a?(Integer) && line.respond_to?(:to_int, true)
+      typed(line, Integer)
+      raise RangeError, "line number out of range" if line < -2147483648 || line > 2147483647
+      literal = frozen_string_literal.nil? ? 0 : (frozen_string_literal ? 1 : -1)
+      mask = 0
+      unless command_line.nil?
+        typed(command_line, String).each_char do |ch|
+          bit = "aelnpx".index(ch)
+          raise ArgumentError, "invalid command_line option: #{ch}" unless bit
+          mask |= 1 << bit
+        end
+      end
+      fields = [op, path.bytesize, path, line, enc.bytesize, enc, literal, mask,
+                self.version(version), encoding.equal?(false) ? 1 : 0, main_script ? 1 : 0,
+                partial_script ? 1 : 0, freeze ? 1 : 0, attach_comments ? 1 : 0]
+      record = fields.pack("CLa*lLa*cC7")
+      record << (scopes.nil? ? [0].pack("L") : self.scopes(scopes))
+    end
+
+    def self.format(value)
+      case value
+      when nil then nil
+      when true
+        return 5 unless $stderr.respond_to?(:tty?) && $stderr.tty?
+        ENV["NO_COLOR"].to_s.empty? ? 7 : 6
+      when :plain then 5
+      when :style then 6
+      when :color then 7
+      when Symbol then raise ArgumentError, "invalid raise_error value: #{value}"
+      else raise TypeError, "expected Symbol"
+      end
+    end
+  end
+  private_constant :BloodOptions
+
+  class << self
+    def dump(source, **options)
+      blood_request(0, source, **options)
+    end
+
+    def parse(source, **options)
+      bytes = blood_request(0, source, **options)
+      Serialize.load_parse(source, bytes, !!options[:freeze])
+    end
+
+    def lex(source, **options)
+      bytes = blood_request(1, source, **options)
+      Serialize.load_lex(source, bytes, !!options[:freeze])
+    end
+
+    def parse_lex(source, **options)
+      bytes = blood_request(2, source, **options)
+      Serialize.load_parse_lex(source, bytes, !!options[:freeze])
+    end
+
+    def parse_comments(source, **options)
+      bytes = blood_request(3, source, **options)
+      Serialize.load_parse_comments(source, bytes, !!options[:freeze])
+    end
+
+    def parse_success?(source, **options)
+      blood_request(4, source, **options).getbyte(0) == 1
+    end
+
+    def parse_failure?(source, **options)
+      !parse_success?(source, **options)
+    end
+
+    { parse_file: :parse, lex_file: :lex, parse_lex_file: :parse_lex, dump_file: :dump,
+      parse_file_comments: :parse_comments, parse_file_success?: :parse_success?,
+      parse_file_failure?: :parse_failure? }.each do |entry, operation|
+      define_method(entry) do |file, **options|
+        path = File.path(file)
+        public_send(operation, File.binread(path), **options.merge(filepath: path))
+      end
+    end
+
+    private
+
+    def blood_request(op, source, raise_error: nil, **options)
+      format = BloodOptions.format(raise_error)
+      record = BloodOptions.header(op, **options)
+      record << BloodOptions.typed(source, String).b
+      data = BloodRuby::Prism.__serialize(record)
+      return data unless format
+      record.setbyte(0, format)
+      error = BloodRuby::Prism.__serialize(record)
+      return data unless error.is_a?(Array)
+      level, detail = error
+      encoding, _, message = detail.partition("\0")
+      type = [SyntaxError, ArgumentError, LoadError, SystemStackError, Encoding::CompatibilityError][level]
+      exception = type.new(message.force_encoding(encoding))
+      exception.instance_variable_set(:@path, options[:filepath]) if level.zero?
+      raise exception
+    end
+  end
+
+  class StringQuery
+    [:local?, :constant?, :method_name?, :keyword?].each_with_index do |query, index|
+      define_singleton_method(query) do |text, version: nil|
+        name = BloodOptions.typed(text, String)
+        request = BloodOptions.header(index + 8, encoding: name.encoding, version: version)
+        BloodRuby::Prism.__serialize(request << name.b).getbyte(0) == 1
+      end
+    end
+  end
+end
+"##
+}

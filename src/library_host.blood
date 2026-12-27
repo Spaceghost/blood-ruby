@@ -1,0 +1,33 @@
+namespace blood_ruby
+
+@derive(Copy)
+@repr(C)
+priv struct LibraryReply {
+    data: u64 = 0
+    size: u64 = 0
+    status: i32 = -1
+}
+
+priv fn adapter_native(id: i32, path: str, input: [u8]) -> (i32, Vec<u8>) needs { PosixFiles } {
+    let reply = LibraryReply {}
+    PosixFiles.adapter(id, path, input, mut reply)
+    if reply.size == 0 { return (reply.status, []) }
+    let bytes: Vec<u8> = Vec.filled(reply.size, 0)
+    PosixFiles.adapter_copy(reply, mut bytes[0..reply.size])
+    (reply.status, bytes)
+}
+
+priv fn adapter_text(id: i32, path: str, input: str) -> (i32, str) needs { HostFiles } {
+    let (status, bytes) = HostFiles.adapter(id, path, input)
+    let .Ok(text) = (try std.text.from_utf8_slice(bytes)) else { return (-2, "") }
+    (status, text)
+}
+
+priv fn adapter_method(mut vm: Vm, name: str, method: str) needs { RubyRuntime } {
+    if vm.constants.lookup("BloodRuby").is_none() { let _ = create_class(mut vm, "BloodRuby", 0, true) }
+    if vm.constants.lookup(name).is_none() {
+        let k = create_class(mut vm, name, 0, true)
+        let owner = singleton_owner(mut vm, .Class(k))
+        native_methods(mut vm, owner, method, .Public)
+    }
+}

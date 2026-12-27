@@ -104,6 +104,44 @@ if [[ ${1:-} == --online ]]; then
         raise unless doc.to_html == "<p>Hello <strong>world</strong></p>\n"
       '
     fi
+    "$exe" gem install prism -v 2.3.0
+    "$exe" gem install bcrypt -v 3.1.22
+    BLOOD_RUBY_PRISM_LIB= BLOOD_RUBY_BCRYPT_LIB= offline -e '
+      %w[prism bcrypt].each do |name|
+        begin
+          require name
+          abort "unexpected native adapter for #{name}"
+        rescue LoadError => e
+          raise unless e.path == (name == "prism" ? "ffi" : "bcrypt_ext")
+        end
+      end
+    '
+    if [[ -n ${BLOOD_RUBY_PRISM_LIB:-} ]]; then
+      offline -e '
+        require "ripper"
+        input = "x = 42"
+        result = Prism.parse(input)
+        GC.start
+        raise unless result.success? && result.value.locals == [:x]
+        raise unless Ripper.sexp(input)[0] == :program
+        raise if require("prism")
+        begin
+          BloodRuby::Prism.__serialize("short")
+          abort "malformed Prism request accepted"
+        rescue ArgumentError
+        end
+      '
+    fi
+    if [[ -n ${BLOOD_RUBY_BCRYPT_LIB:-} ]]; then
+      offline "$PWD/tools/rails/password.rb" > "$tmp/bcrypt"
+      offline -e '
+        require "bcrypt"
+        raise unless BloodRuby::BCrypt.__request("short").nil?
+        example = BCrypt::Password.create("test sample", cost: 4)
+        GC.start
+        raise unless example.is_password?("test sample") && !example.is_password?("other")
+      '
+    fi
     "$exe" gem install sqlite3 -v 2.5.0
     offline "$PWD/tools/rails/sqlite.rb" > "$tmp/sqlite"
     BLOOD_RUBY_SQLITE=0 offline -e '

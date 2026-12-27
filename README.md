@@ -64,6 +64,10 @@ the field separator. This example prints the two names in uppercase.
 printf 'Rose,4.25\nOval,2.75\n' | bin/blood-ruby -lanF, -e 'print $F.first.upcase'
 ```
 
+As in [Ruby 3.4](https://docs.ruby-lang.org/en/3.4/Kernel.html#method-i-open),
+`Kernel.open` can run a command when its argument starts with a pipe.
+Use `File.open` for filenames from another person.
+
 The native executable also supports `-0`, `-s`, `-S`, `-x`, `-C`, encoding and
 warning switches, and a restricted set of options in `RUBYOPT`. Run
 `ruby tools/test-cli.rb` for the supported combinations. On Linux programs
@@ -208,6 +212,40 @@ construction, mutation and external theme directories remain unsupported.
 The [comparison](tools/rails/markdown.rb) exercises the renderer with
 Redmine's Markdown options. Rendering alone does not perform Redmine's
 separate HTML sanitization step.
+
+### Prism and bcrypt on Linux
+
+On the development branch, the CLI can load Prism 2.3.0 and bcrypt 3.1.22
+through two optional libraries. Use Zig to build them once. Each build checks
+the SHA-256 of the source gem before extracting it. Pass an existing source
+`.gem` as the second argument to build offline.
+
+```sh
+tools/build-adapter prism
+tools/build-adapter bcrypt
+export BLOOD_RUBY_PRISM_LIB="$PWD/bin/libblood_ruby_prism.so"
+export BLOOD_RUBY_BCRYPT_LIB="$PWD/bin/libblood_ruby_bcrypt.so"
+bin/blood-ruby gem install prism -v 2.3.0
+bin/blood-ruby gem install bcrypt -v 3.1.22
+bin/blood-ruby -rprism -e 'p Prism.parse("x = 42").value.locals'
+bin/blood-ruby -rbcrypt -e 'p BCrypt::Password.create("example").is_password?("example")'
+```
+
+Use absolute paths to libraries you trust. Blood Ruby loads each bridge
+only for the matching installed gem. Keep the variables unset to disable
+these bridges. Neither bridge is available in the browser.
+
+* Prism's C parser feeds the gem's own Ruby deserializer. The bridge
+  supports parsing, tokenizing, comments, syntax checks and dumps for
+  strings and files. With this option enabled, `require "ripper"` can
+  use `Prism::Translation::Ripper`. Its lexer states can differ from
+  CRuby's native Ripper. Profiling and streaming input are unsupported.
+* bcrypt uses the library shipped in the source gem. The gem's Ruby code
+  handles cost selection, salts and password checks. Use its normal
+  `BCrypt::Password` API.
+* [Run the offline comparisons](tools/rails/README.md#native-gem-checks)
+  against the same gems under CRuby. The application check includes
+  Rails' source annotation extractor.
 
 ### Files and standard libraries
 

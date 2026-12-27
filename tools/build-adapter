@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Build an opt-in native adapter from a pinned RubyGems source package.
+# Usage: tools/build-adapter prism|bcrypt [local-source.gem]
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+if (( $# < 1 || $# > 2 )); then
+  echo "usage: $0 prism|bcrypt [local-source.gem]" >&2
+  exit 2
+fi
+name=$1
+case "$name" in
+  prism)
+    version=2.3.0
+    sha=1a12f07cfc8627ae13036759d3b02347752badaadd596a2e98b88d12f38d3ad3
+    ;;
+  bcrypt)
+    version=3.1.22
+    sha=1f0072e88c2d705d94aff7f2c5cb02eb3f1ec4b8368671e19112527489f29032
+    ;;
+  *) echo "expected prism or bcrypt" >&2; exit 2 ;;
+esac
+out="$root/bin/libblood_ruby_$name.so"
+mkdir -p "$root/bin"
+work="$(mktemp -d "$root/bin/.build-$name.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+gem="$name-$version.gem"
+if [[ -n ${2:-} ]]; then
+  cp -- "$2" "$work/$gem"
+else
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+    "https://rubygems.org/gems/$gem" -o "$work/$gem"
+fi
+cd "$work"
+echo "$sha  $gem" | sha256sum -c -
+tar -xOf "$gem" data.tar.gz | tar -xzf - --no-same-owner
+case "$name" in
+  prism)
+    files=(-Iinclude src/*.c)
+    ;;
+  bcrypt)
+    cd ext/mri
+    files=(-I. -I"$root/ext/bcrypt/compat" -D__SKIP_GNU crypt_blowfish.c x86.S crypt_gensalt.c wrapper.c)
+    ;;
+esac
+case "$(uname -m)" in
+  x86_64|aarch64) arch="$(uname -m)" ;;
+  *) echo "unsupported architecture" >&2; exit 2 ;;
+esac
+"${ZIG:-zig}" cc -target "$arch-linux-gnu.2.31" -O2 -DNDEBUG=1 -shared -fPIC \
+  -fvisibility=hidden -Wl,-Bsymbolic -Wl,-z,defs -lc "${files[@]}" \
+  "$root/ext/$name/adapter.c" -o "$work/adapter.so"
+mv -f -- "$work/adapter.so" "$out"
+printf 'Built %s\n' "$out"

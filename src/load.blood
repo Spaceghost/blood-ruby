@@ -292,18 +292,35 @@ end
         if !home.starts_with("/") { return problem(mut vm, "ArgumentError", "non-absolute home") }
         search = "$home${feature[1..]}"
     }
+    if relative && !reload && feature == "prism/ffi" &&
+       active_wrapper(vm, "prism", "2.3.0", "prism.rb") &&
+       env_string(mut vm, "BLOOD_RUBY_PRISM_LIB") is .Some(path) && path.starts_with("/") {
+        return require_prism_backend(mut vm, path)
+    }
     let internal: Option<str> = if relative && !reload { internal_relative(vm, feature) } else { .None }
     let found: Option<str> = if internal is .Some(_) { .None } else { find_feature(mut vm, search, relative, reload) }
     let .Some(file) = found else {
         if vm.signal.kind != .Normal { return .Nil }
         if !relative && !reload && listed_feature(vm, feature) { return .False }
+        if !reload && !relative && (feature is "ripper" | "ripper.rb") &&
+           env_string(mut vm, "BLOOD_RUBY_PRISM_LIB") is .Some(path) && path.starts_with("/") {
+            return require_embedded(mut vm, "ripper.rb", r##"
+require "prism"
+Ripper = Prism::Translation::Ripper
+"##)
+        }
+        if !reload && !relative && feature == "bcrypt_ext" &&
+           active_wrapper(vm, "bcrypt", "3.1.22", "bcrypt.rb") &&
+           env_string(mut vm, "BLOOD_RUBY_BCRYPT_LIB") is .Some(path) && path.starts_with("/") {
+            return require_bcrypt(mut vm, path)
+        }
         if !reload && !relative && feature == "commonmarker/commonmarker" &&
-           active_wrapper(vm.features, "commonmarker", "2.3.2", "commonmarker.rb") &&
+           active_wrapper(vm, "commonmarker", "2.3.2", "commonmarker/extension.rb") &&
            env_string(mut vm, "BLOOD_RUBY_COMMONMARKER_LIB") is .Some(path) && path.starts_with("/") {
             return require_commonmarker(mut vm, path)
         }
         if !reload && !relative && feature == "sqlite3/sqlite3_native" &&
-           active_wrapper(vm.features, "sqlite3", "2.5.0", "sqlite3.rb") &&
+           active_wrapper(vm, "sqlite3", "2.5.0", "sqlite3.rb") &&
            env_string(mut vm, "BLOOD_RUBY_SQLITE") != .Some("0") { return require_sqlite(mut vm) }
         if !reload && !relative && (feature is "etc" | "etc.rb" | "etc.so") && std.os.target() is .Linux {
             return require_etc(mut vm)
@@ -532,13 +549,23 @@ priv fn init_rbconfig(mut vm: Vm) {
 
 // Only supply the native entry point while the corresponding installed
 // gem is loading. Earlier Ruby implementations on $LOAD_PATH take priority.
-priv fn active_wrapper(features: Features, gem: str, version: str, entry: str) -> bool {
-    let .Some(variant) = features.catalog.active.lookup(gem) else { return false }
-    for root in features.catalog.roots {
-        if root.name != gem || root.variant != variant || root.version != version { continue }
-        for dir in root.paths {
-            if features.loading.contains(std.path.join(dir, entry)) { return true }
+priv fn active_wrapper(vm: Vm, gem: str, version: str, entry: str) -> bool {
+    let .Some(variant) = vm.features.catalog.active.lookup(gem) else { return false }
+    // A loader like Zeitwerk can wrap Kernel.require. Skip its method
+    // frames, but never skip past another file being evaluated.
+    let i = vm.frames.len()
+    while i > 0 {
+        i -= 1
+        let fun = vm.frames[i].fun
+        let caller = vm.code.names[vm.code.functions[fun].file]
+        if !vm.features.loading.contains(caller) { continue }
+        for root in vm.features.catalog.roots {
+            if root.name != gem || root.variant != variant || root.version != version { continue }
+            for dir in root.paths {
+                if caller == std.path.join(dir, entry) { return true }
+            }
         }
+        return false
     }
     false
 }

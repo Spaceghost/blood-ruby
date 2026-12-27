@@ -1,0 +1,43 @@
+namespace blood_ruby
+
+priv fn require_bcrypt(mut vm: Vm, path: str) -> Value needs { RubyRuntime } {
+    let (status, version) = adapter_text(2, path, "")
+    if status != 0 || version != "bcrypt/3.1.22" {
+        return problem(mut vm, "LoadError", "cannot load the bcrypt 3.1.22 adapter from BLOOD_RUBY_BCRYPT_LIB")
+    }
+    adapter_method(mut vm, "BloodRuby::BCrypt", "__request")
+    require_embedded(mut vm, "bcrypt_ext.rb", r##"
+module BCrypt
+  class Engine
+    def self.__bc_salt(prefix, cost, bytes)
+      raise ArgumentError, "invalid bcrypt salt parameters" unless prefix == "$2a$" && bytes.bytesize == 16
+      return nil unless (4..31).cover?(cost)
+      BloodRuby::BCrypt.__request([1, cost].pack("CC") << bytes.b)
+    end
+
+    def self.__bc_crypt(key, salt)
+      return nil if key.nil? || salt.nil?
+      key = String.new(key).b
+      salt = String.new(salt).b
+      raise ArgumentError, "string contains null byte" if key.include?("\0") || salt.include?("\0")
+      return nil if key.bytesize > 72
+      BloodRuby::BCrypt.__request([2, key.bytesize].pack("CC") << key << salt)
+    end
+  end
+end
+"##)
+}
+
+priv fn bcrypt_request(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a bcrypt request") }
+    let .Some(path) = env_string(mut vm, "BLOOD_RUBY_BCRYPT_LIB") else {
+        return problem(mut vm, "LoadError", "missing BLOOD_RUBY_BCRYPT_LIB")
+    }
+    let input = string_bytes(vm.heap.cells[id])
+    if input.is_empty() { return problem(mut vm, "ArgumentError", "empty bcrypt request") }
+    let (status, bytes) = HostFiles.adapter(2, path, input)
+    if status == 1 || status == 2 { return .Nil }
+    if status != 0 { return problem(mut vm, "RuntimeError", "bcrypt backend unavailable") }
+    encoded_value(mut vm.heap, bytes, .Binary)
+}

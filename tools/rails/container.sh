@@ -40,6 +40,27 @@ case "$1" in
       tail -3 "/out/$mode.log"
     done
     ;;
+  extensions)
+    export GEM_HOME=/opt/gems/ruby/3.4.0 GEM_PATH=/opt/gems/ruby/3.4.0
+    export BLOOD_RUBY_PRISM_LIB=/blood-ruby/libblood_ruby_prism.so
+    export BLOOD_RUBY_BCRYPT_LIB=/blood-ruby/libblood_ruby_bcrypt.so
+    export BLOOD_RUBY_COMMONMARKER_LIB=/blood-ruby/libblood_ruby_commonmarker.so
+    br=/blood-ruby/blood-ruby
+    for test in markdown parser password; do
+      file=/work/rails/$test.rb
+      taskset -c "$BR_CPU" ruby "$file" >"/out/$test.cruby"
+      taskset -c "$BR_CPU" "$br" "$file" >"/out/$test.blood-ruby"
+      diff -u "/out/$test.cruby" "/out/$test.blood-ruby"
+      echo "Matched $test on $(wc -l <"/out/$test.cruby") lines."
+    done
+    # Check the two implementations against each other, keeping the
+    # generated values in the pipes and out of logs and reports.
+    create='print BCrypt::Password.create("test fixture", cost: 4)'
+    verify='abort unless BCrypt::Password.new(STDIN.read).is_password?("test fixture")'
+    ruby -rbcrypt -e "$create" | "$br" -rbcrypt -e "$verify"
+    "$br" -rbcrypt -e "$create" | ruby -rbcrypt -e "$verify"
+    echo "Both runtimes verified the other runtime’s bcrypt test value."
+    ;;
   database)
     export VM_GEMS=/opt/gems/ruby/3.4.0
     taskset -c "$BR_CPU" ruby --disable-gems /work/rails/probe.rb --database
