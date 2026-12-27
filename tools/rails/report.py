@@ -49,6 +49,45 @@ def tests(log):
                 cases_sha256=sha256("\n".join(verified).encode()).hexdigest())
 
 
+def controller_summary(run):
+    modes = ["ruby", "blood-ruby"]
+    verify(run["warm_order"] == [modes, modes[::-1], modes[::-1], modes],
+           "Unbalanced controller process order")
+    verify(run["processes"].keys() == set(modes) and run["rounds"] >= 3 and run["iterations"] == 128
+           and run["warmup"] == 16, "Incomplete controller run")
+    verify(run["blood_preloads"] == ["rubygems", "monitor", "blood_ruby/concurrent_map"],
+           "Unexpected controller preloads")
+    verify(json.loads(run["output"]) == [200, "application/json; charset=utf-8", '{"id":42,"status":"open"}'],
+           "Unexpected controller response")
+    result = {}
+    for mode, batches in run["processes"].items():
+        verify(len(batches) == 4 and all(len(samples) == run["rounds"] for samples in batches)
+               and all(isinstance(t, int) and t > 0 for samples in batches for t in samples),
+               "Incomplete controller timing")
+        result[mode] = {"call_us": median(t for samples in batches for t in samples) / run["iterations"] / 1000}
+    return result
+
+
+def controller_report(data):
+    if not (row := data["summary"].get("controller")):
+        return ""
+    sample = data["samples"]["controller"]
+    return f"""### One Rails JSON request
+
+A fresh Rack environment goes through [ActionController::Metal](../tools/rails/controller.rb).
+The controller reads a nested query and returns HTTP 200 with `{{"id":42,"status":"open"}}`.
+Each timed call checks the status, content type and response body. CRuby took
+**{row["ruby"]["call_us"]:.2f} µs** per request and Blood Ruby took **{row["blood-ruby"]["call_us"]:.2f} µs**.
+Blood Ruby preloads RubyGems, Monitor and its concurrent map adapter. Neither runtime uses
+the ActiveSupport accelerator. This endpoint has no templates, database or Redmine boot.
+
+Each runtime starts four times, alternating which runs first in each pair. Each process
+warms up for {sample["warmup"]} requests, then times {sample["rounds"]} groups of
+{sample["iterations"]}. The table for 0.11 below covers only tasks that run on both versions.
+
+"""
+
+
 def direct_summary(probe):
     rows = {}
     if probe.get("previous"):
@@ -243,7 +282,7 @@ def collect(directory, cpu):
     suite = {mode: tests(directory / f"{mode}.log") for mode in MODES}
     verify(suite["stock"] == suite["adapter"], "Stock and adapter tests or skips differ")
     probe = read(directory / "probe.json")
-    for name in ("gzip", "concurrent_map", "rouge"):
+    for name in ("active_support", "rails_stack", "inflector", "gzip", "concurrent_map", "rouge"):
         verify(probe["load"][name]["match"], f"Failed Rails load probe {name}")
     verify(probe["decimal"]["rows"] == 11 and len(probe["decimal"]["output_sha256"]) == 64,
            "Incomplete BigDecimal comparison")
@@ -295,8 +334,8 @@ def collect(directory, cpu):
         "locales": probe["locales"], "decimal": probe["decimal"], "tests": suite, "comparisons": comparison, "yaml_test": yaml_test,
         "deep_test": deep_test, "duplicate_test": duplicate_test, "query_test": query_test,
         "transliteration_test": transliteration, "interpolation_test": interpolation, "action_view_test": action_view,
-        "summary": {"attributes": attribute_summary(attributes), "direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
-        "samples": {"attributes": attributes, "direct": probe["direct"], "replay": replay, "requests": runs},
+        "summary": {"controller": controller_summary(probe["controller"]), "attributes": attribute_summary(attributes), "direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
+        "samples": {"controller": probe["controller"], "attributes": attributes, "direct": probe["direct"], "replay": replay, "requests": runs},
     }
 
 
@@ -346,7 +385,8 @@ def markdown(data):
     corpora = {"activesupport": "Active Support", "railties": "Railties", "redmine": "Redmine",
                "installed_gems": "Installed gem libraries"}
     scan = "\n".join(f"| {corpora.get(k, k)} | {v['blood_ruby']} / {v['ruby']} | {len(v['non_ruby'])} |" for k, v in data["parser"].items())
-    names = {"redmine": "Redmine, stock", "redmine_map": "Redmine, map adapter",
+    names = {"active_support": "ActiveSupport, all core extensions", "rails_stack": "Rails with the map adapter",
+             "redmine": "Redmine, stock", "redmine_map": "Redmine, map adapter",
              "concurrent_map": "Concurrent::Map, map adapter", "gzip": "ActiveSupport::Gzip",
              "inflector": "ActiveSupport::Inflector", "rouge": "Rouge Ruby to HTML"}
     boot = "\n".join(f"- **{names.get(k, k)}** " + ("returned the reference output." if item["match"] else
@@ -391,7 +431,13 @@ Tests use the app's own fixtures and run offline without a web server or externa
 
 {boot}
 
-The second boot explicitly loads `blood_ruby/concurrent_map` after the application's
+The [ActiveSupport check](../tools/rails/support.rb) requires `active_support/all` directly.
+It checks nested hashes, date arithmetic, escaping and JSON conversion.
+The [Rails check](../tools/rails/stack.rb) preloads RubyGems, Monitor and the map adapter.
+It validates a model, caches a value, observes a notification, converts dates across
+daylight saving time, parses a nested query and casts values with Active Record.
+
+The second Redmine boot explicitly loads `blood_ruby/concurrent_map` after the application's
 boot file. It moves the default callback outside concurrent-ruby's non-reentrant lock.
 The separate map check covers stored false and nil values, a missing key and a repeated
 lookup. The gzip check runs Rails' wrapper on 11,000 bytes including UTF-8 and NUL,
@@ -430,7 +476,7 @@ We discard the first run and report the median of nine subsequent runs in altern
 Warm times are medians of 36 samples from four processes, divided by loop count.
 Each process warms up with ten calls. Only the loop runs inside the monotonic timer.
 
-{vm_comparison(data)}### Installed gems on Blood Ruby
+{controller_report(data)}{vm_comparison(data)}### Installed gems on Blood Ruby
 
 This experiment installs the same source packages in a fresh Blood Ruby gem directory.
 The interpreter supplies the compiled Blood methods and loads the Ruby wrappers.

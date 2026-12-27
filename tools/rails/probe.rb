@@ -95,6 +95,36 @@ def direct(name, loops)
   results
 end
 
+# 0.11 cannot load this Rails stack. Keep these two runners separate from
+# the direct comparisons, and expose the VM's extra requires in the report.
+def controller
+  flags = %w[rubygems monitor blood_ruby/concurrent_map]
+  runners = {
+    "ruby" => %w[bundle exec ruby],
+    "blood-ruby" => [BIN, *flags.map { |path| "-r#{path}" }]
+  }
+  keys = runners.keys
+  orders = [keys, keys.reverse, keys.reverse, keys]
+  count = 128
+  result = { iterations: count, rounds: ROUNDS, warm_order: orders, blood_preloads: flags,
+             warmup: 16, processes: {}, output: nil }
+  orders.each do |order|
+    order.each do |key|
+      argv = [*runners.fetch(key), "-rrails", File.join(__dir__, "controller.rb"), ROUNDS.to_s, count.to_s]
+      out, err, status = Open3.capture3(GEMS, "timeout", "120", *argv)
+      raise "#{key} controller failed: #{err}" unless status.success?
+      lines = out.lines
+      answer = lines.shift&.strip
+      result[:output] ||= answer
+      raise "#{key} controller output mismatch" unless answer && !answer.empty? && answer == result[:output]
+      samples = lines.map { |line| Integer(line, 10) }
+      raise "incomplete controller samples" unless samples.size == ROUNDS && samples.all?(&:positive?)
+      (result[:processes][key] ||= []) << samples
+    end
+  end
+  result
+end
+
 def inflections
   names = Dir["app/models/**/*.rb"].map { |s| s.delete_prefix("app/models/").delete_suffix(".rb") }
   names += Dir["test/fixtures/*.yml"].map { |s| File.basename(s, ".yml") }
@@ -200,6 +230,9 @@ unless ARGV.include?("--quick")
     result[:parser][key] = item
     puts "#{key} parsed #{item[:blood_ruby]}/#{item[:ruby]}, #{item[:non_ruby].size} reference exclusions"
   end
+  result[:load][:active_support] = boot("ActiveSupport", "active_support/all", File.read(File.join(__dir__, "support.rb")))
+  result[:load][:rails_stack] = boot("Rails", "rails", File.read(File.join(__dir__, "stack.rb")),
+                                    blood_preloads: %w[rubygems monitor blood_ruby/concurrent_map])
   result[:load][:redmine] = boot("Redmine", "./config/environment", "puts Rails.version")
   # Keep the unmodified app as the primary result. This second attempt
   # changes only the synchronized fallback in the Blood Ruby process.
@@ -244,5 +277,7 @@ puts "#{result[:inflections][:comparisons]} direct inflector results match with 
   result[:direct][name] = data
   puts "#{name} verified across #{ROUNDS} fresh and #{ROUNDS * data[:warm_order].size} warm samples per runtime"
 end
+result[:controller] = controller
+puts "Rails controller verified across #{4 * ROUNDS} warm samples per runtime"
 destination = ARGV.include?("--quick") ? "/out/quick.json" : "/out/probe.json"
 File.write(destination, JSON.pretty_generate(result))

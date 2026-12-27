@@ -127,6 +127,25 @@ The default command still requires a clean run.
   The parser check also includes the installed gems' `lib` trees, which
   overlap the Rails source counts. A separate execution check compares
   Rouge's version and generated HTML for a Ruby method with a Unicode comment.
+  [support.rb](support.rb) requires `active_support/all` without preloads. It
+  exercises nested hashes, durations, leap days, JSON, ERB and query strings.
+  [stack.rb](stack.rb) checks Rails model validation, inflections, caching,
+  notifications, Pacific time in winter and summer, Rack query parameters
+  and Active Record type casts. For this second check Blood Ruby preloads
+  RubyGems, Monitor and `blood_ruby/concurrent_map`. The driver compares
+  output byte for byte with the pinned bundle running under CRuby.
+
+  [controller.rb](controller.rb) measures a small Rails JSON endpoint. It
+  sends a fresh Rack environment through `ActionController::Metal`, reads a
+  nested query, drains and closes the response, and verifies the exact
+  HTTP status, content type and JSON bytes on every request. The timed
+  section includes these checks. The two runtimes start in alternating
+  order over four pairs of processes. Each process warms up for 16 requests
+  and times nine groups of 128. Blood Ruby uses the same three preloads as
+  the Rails check. Neither engine uses the ActiveSupport accelerator.
+  This example makes no database queries, renders no templates and does
+  not boot Redmine. The 0.11 binary cannot load this Rails stack.
+
   The stock app boot uses the installed bundle. A second process preloads
   `blood_ruby/concurrent_map` after `./config/boot` to work around
   concurrent-ruby's non-reentrant synchronized backend. The adapter performs
