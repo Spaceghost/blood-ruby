@@ -382,3 +382,50 @@ test "mark and sweep follows aliases and releases unrooted cycles" {
     assert h.free.len() == 1
     assert alloc(mut h, Cell {}) == i
 }
+// Internal FIFO cells use meta for the head offset. Clear consumed roots
+// immediately and move the remaining tail only after consuming at least
+// half a long queue. Neither ordinary Ruby arrays nor Procs use this path.
+priv fn take_pending(mut heap: Heap, id: u64) -> Value {
+    let head = heap.cells[id].meta
+    let length = heap.cells[id].items.len()
+    // An interrupted waiter can remove the last outstanding entry.
+    if head >= length {
+        heap.cells[id].items.clear()
+        heap.cells[id].meta = 0
+        return .Nil
+    }
+    let item = heap.cells[id].items[head]
+    let next = head + 1
+    if next == length {
+        heap.cells[id].items.clear()
+        heap.cells[id].meta = 0
+    } else if next >= 32 && next >= length - next {
+        let remainder = heap.cells[id].items.slice(next, length)
+        heap.cells[id].items = remainder
+        heap.cells[id].meta = 0
+    } else {
+        heap.cells[id].items[head] = .Nil
+        heap.cells[id].meta = next
+    }
+    item
+}
+
+test "internal queues drain in order and release consumed items" {
+    let heap = Heap {}
+    let id = alloc(mut heap, Cell {})
+    for i in 0..128 { heap.cells[id].items.push(.Int(i.to_i64())) }
+    for i in 0..64 {
+        assert take_pending(mut heap, id) == .Int(i.to_i64())
+        if i == 0 { assert heap.cells[id].items[0] == .Nil }
+    }
+    assert heap.cells[id].items.len() == 64
+    heap.cells[id].items.push(.Int(128))
+    for i in 64..129 { assert take_pending(mut heap, id) == .Int(i.to_i64()) }
+    assert heap.cells[id].items.is_empty()
+    assert heap.cells[id].meta == 0
+    heap.cells[id].items = [.Int(1), .Int(2)]
+    assert take_pending(mut heap, id) == .Int(1)
+    heap.cells[id].items.truncate(1)
+    assert take_pending(mut heap, id) == .Nil
+    assert heap.cells[id].items.is_empty()
+}

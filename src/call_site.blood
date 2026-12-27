@@ -9,7 +9,6 @@ priv const SITE_SHIFT: u64 = 8
 @derive(Copy)
 priv enum CallTarget { Resolved(Method), Builtin, Hidden }
 
-@derive(Copy)
 priv struct CallSite {
     epoch: u64
     receiver: u64

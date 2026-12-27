@@ -11,7 +11,8 @@ priv fn mutex_wake(mut vm: Vm, id: u64) needs { RubyRuntime } {
     let top = vm.roots.len()
     vm.roots.push(.Object(id))
     while !vm.heap.cells[q].items.is_empty() && vm.signal.kind == .Normal {
-        let first = vm.heap.cells[q].items.remove(0) ?? .Nil
+        let first = take_pending(mut vm.heap, q)
+        if first == .Nil { break }
         vm.roots.push(first)
         if truth(send_named(mut vm, first, "alive?", [])) {
             let _ = send_named(mut vm, first, "wakeup", [])

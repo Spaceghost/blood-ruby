@@ -239,7 +239,7 @@ priv fn pull_lazy(mut vm: Vm, cursor: u64, id: u64) -> Value needs { RubyRuntime
     let stage = cell_id(vm.heap.cells[cursor].items[STAGE])
     let pending = cell_id(vm.heap.cells[stage].items[0])
     while vm.signal.kind == .Normal {
-        if !vm.heap.cells[pending].items.is_empty() { return vm.heap.cells[pending].items.remove(0) ?? .Nil }
+        if !vm.heap.cells[pending].items.is_empty() { return take_pending(mut vm.heap, pending) }
         if vm.heap.cells[cursor].items[NESTED] is .Object(nested) {
             let next = pull_next(mut vm, nested)
             if next != .Nil || vm.signal.kind != .Normal { return next }
