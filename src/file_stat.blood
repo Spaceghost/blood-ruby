@@ -23,6 +23,7 @@ priv extern service PosixFiles {
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
     fn umask(mode: u32) -> u32 = "umask"
     fn sysconf(key: i32) -> i64 = "sysconf"
+    fn usage(who: i32, @ptr mut buf: [i64]) -> i32 fails { std.os.Errno } = "getrusage"
     fn entropy(mut buffer: [u8]) -> i32 fails { std.os.Errno } = "getentropy"
 }
 
@@ -44,6 +45,7 @@ priv service HostFiles {
     fn chdir(path: str) fails { std.sys.IoError }
     fn chmod(path: str, descriptor: Option<i32>, mode: u32) fails { std.sys.IoError }
     fn umask(mode: u32) -> Option<u32>
+    fn cpu_times() -> Vec<f64>
     fn sysconf(key: i32) -> Option<i64>
     fn entropy(n: u64) -> Vec<u8> fails { std.sys.IoError }
     fn stat(path: str, follow: bool) -> Option<FileMetadata> fails { std.sys.IoError }
@@ -173,6 +175,20 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, std.sys.ProcSys, PosixF
         let _ = std.sys.Stdio.read_in(mut data)?
         data.view_of().to_vec()
     }
+    fn cpu_times() -> Vec<f64> {
+        let times: Vec<f64> = []
+        if !(std.os.target() is .Linux) { return times }
+        // Linux's 64-bit rusage starts with two timeval pairs followed by
+        // fourteen counters. Read self (0) and reaped children (-1).
+        let targets: Vec<i32> = [0, -1]
+        for who in targets {
+            let buf: Vec<i64> = Vec.filled(18, 0)
+            let _ = PosixFiles.usage(who, mut buf[0..18]) catch { std.os.Errno { .. } => return [] }
+            times.push(buf[0].to_f64() + buf[1].to_f64() / 1000000.0)
+            times.push(buf[2].to_f64() + buf[3].to_f64() / 1000000.0)
+        }
+        times
+    }
     fn sysconf(key: i32) -> Option<i64> {
         if !(std.os.target() is .Linux) { return .None }
         let value = PosixFiles.sysconf(key)
@@ -259,6 +275,7 @@ pub layer HostFiles.Memory: HostFiles {
     fn chdir(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn chmod(path: str, _descriptor: Option<i32>, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn umask(_mode: u32) -> Option<u32> { .None }
+    fn cpu_times() -> Vec<f64> { [] }
     fn sysconf(_key: i32) -> Option<i64> { .None }
     fn entropy(_n: u64) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "getentropy") }
     fn stat(_path: str, _follow: bool) -> Option<FileMetadata> fails { std.sys.IoError } { .None }

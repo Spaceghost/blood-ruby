@@ -89,6 +89,21 @@ priv fn in_range(mut vm: Vm, range: u64, v: Value) -> bool needs { RubyRuntime }
 }
 
 priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    if op == .Mul && a is .Array(id) && !(b is .Int(_)) {
+        let sep = if b is .String(_) { b } else { conversion(mut vm, b, "to_str") ?? Value.Nil }
+        if vm.signal.kind != .Normal { return .Nil }
+        if sep is .String(s) {
+            let path: Vec<u64> = []
+            let text = ""
+            if !join_array(vm, id, vm.heap.cells[s].text, mut path, mut text) { return problem(mut vm, "ArgumentError", "recursive array join") }
+            return string_value(mut vm.heap, text)
+        }
+        if sep != .Nil { return problem(mut vm, "TypeError", "to_str must return a String") }
+        let count = implicit_int(mut vm, b)
+        if vm.signal.kind != .Normal { return .Nil }
+        if count is .Big(_) { return problem(mut vm, "RangeError", "integer too big to convert to long") }
+        return binary(mut vm, op, a, count)
+    }
     if op == .Add && a is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.enum_class) {
         return new_composite(mut vm, vm.chain_class, [a, b])
     }

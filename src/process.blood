@@ -37,7 +37,31 @@ priv fn process_field(field: str, radix: u8) -> Option<i64> needs { std.sys.Fs }
     .None
 }
 
+priv fn init_process_times(mut vm: Vm, methods: u64) {
+    native_methods(mut vm, methods, "times", .Public)
+    let parent = vm.struct_class
+    let k = create_class(mut vm, "Process::Tms", parent, false)
+    let fields: Vec<str> = ["utime", "stime", "cutime", "cstime"]
+    for text in fields {
+        let key = symbol_id(mut vm, text)
+        let field = symbol_id(mut vm, "@$text")
+        let writer = symbol_id(mut vm, "$text=")
+        vm.classes[k].members.push(Member { name: key, field })
+        write_method(mut vm, k, key, Method { kind: .Reader, owner: k, id: field })
+        write_method(mut vm, k, writer, Method { kind: .Writer, owner: k, id: field })
+    }
+}
+
 priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "times" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let t = HostFiles.cpu_times()
+        if t.len() != 4 { return problem(mut vm, "NotImplementedError", "Process.times is unavailable") }
+        let .Some(.Class(klass)) = vm.constants.lookup("Process::Tms") else { return problem(mut vm, "NameError", "uninitialized constant Process::Tms") }
+        let obj = Value.Object(alloc(mut vm.heap, Cell { klass }))
+        let _ = struct_initialize(mut vm, obj, [.Float(t[0]), .Float(t[1]), .Float(t[2]), .Float(t[3])])
+        return obj
+    }
     if vm.status_class != NO_SLOT {
         if name == "kill" { return signal_children(mut vm, args) }
         if name == "last_status" {

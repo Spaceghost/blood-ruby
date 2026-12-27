@@ -1,0 +1,34 @@
+namespace blood_ruby
+
+test "name lookup reports the missing component, receiver and method arguments" {
+    check_ruby(r##"
+        class ChildLookup
+          def self.fetch
+            NoSuchPart
+          end
+        end
+        [proc { ChildLookup.fetch }, proc { Object.const_get("ChildLookup::NoSuchPart") }, proc { ChildLookup.const_get(:MissingChild) }].each do |attempt|
+          begin
+            attempt.call
+          rescue NameError => error
+            GC.start
+            p [error.class, error.receiver, error.name, error.instance_variables]
+          end
+        end
+        begin
+          nil.no_such_call(3, "hello")
+        rescue NoMethodError => error
+          GC.start
+          p [error.name, error.receiver, error.args, error.private_call?, error.instance_variables]
+        end
+        e = NameError.new("oops", "label", receiver: nil)
+        p [e.message, e.name, e.receiver]
+        e = NoMethodError.new("oops", :label, [1], true)
+        p [e.name, e.args, e.private_call?]
+        begin
+          e.receiver
+        rescue => ex
+          p ex.class
+        end
+        "##, "[NameError, ChildLookup, :NoSuchPart, []]\n[NameError, ChildLookup, :NoSuchPart, []]\n[NameError, ChildLookup, :MissingChild, []]\n[:no_such_call, nil, [3, \"hello\"], false, []]\n[\"oops\", \"label\", nil]\n[:label, [1], true]\nArgumentError\n")?
+}

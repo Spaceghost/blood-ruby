@@ -1,0 +1,59 @@
+namespace blood_ruby
+
+test "Array multiplication accepts a separator and Rails freezes column names by symbol" {
+    check_ruby(r##"
+        class Separator
+          def to_str
+            "_and_"
+          end
+          def to_int
+            10
+          end
+        end
+        class Twice
+          def to_str
+            nil
+          end
+          def to_int
+            2
+          end
+        end
+        cols = [:title, ["version", :id]]
+        p cols * "_", cols.public_send(:*, Separator.new), [1, 2] * Twice.new, [42] * 2.9
+        p ["", "a", nil] * "/", [] * "sep"
+        p [1].respond_to?(:*)
+        recursive = []
+        recursive << recursive
+        begin
+          recursive * "-"
+        rescue => e
+          p e.class
+        end
+        begin
+          [1] * :separator
+        rescue => e
+          p e.class
+        end
+        s = +"abc"
+        f = s.public_send(:-@)
+        p [s.equal?(s.send(:+@)), s.frozen?, f.frozen?, f.equal?(f.send(:-@)), f.send(:+@).frozen?]
+        p ["id", "author"].map(&:-@).map(&:frozen?)
+        p [s.respond_to?(:-@), f.respond_to?(:+@)]
+        "##, "\"title_version_id\"\n\"title_and_version_and_id\"\n[1, 2, 1, 2]\n[42, 42]\n\"/a/\"\n\"\"\ntrue\nArgumentError\nTypeError\n[true, false, true, true, false]\n[true, true]\n[true, true]\n")?
+}
+test "Set tracks object identity across duplicate, deletion and clear" {
+    check_ruby(r##"
+        require "set"
+        one = +"duplicate"
+        other = one.dup
+        set = Set.new
+        p [set.compare_by_identity?, set.compare_by_identity.equal?(set)]
+        set << one << other << one
+        copy = set.dup
+        set.delete(one)
+        p [set.size, set.include?(one), set.include?(other), set.include?(one.dup)]
+        p [copy.size, copy.compare_by_identity?, copy.include?(one), copy.include?(other)]
+        p [Set[one, other].size, Set[one].compare_by_identity?]
+        p Set.new.compare_by_identity.clear.compare_by_identity?
+        "##, "[false, true]\n[1, false, true, false]\n[2, true, true, true]\n[1, false]\ntrue\n")?
+}

@@ -18,7 +18,7 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     if path.contains("::") && (try name.rfind("::")) is .Ok(at_colon) {
         let outer = name[..at_colon].clone()
         if !(vm.constants.lookup(outer) is .Some(.Class(_))) {
-            return problem(mut vm, "NameError", "uninitialized constant $outer")
+            return missing_constant(mut vm, 0, outer, true)
         }
     }
     let parent_id: u64 = if parent is .Class(k) { k } else { 0 }
@@ -113,7 +113,8 @@ priv fn get_constant(mut vm: Vm, owner: u64, fun: u64, pc: u64, ins: Instruction
     if vm.code.symbols.lookup("const_missing") is .Some(sym) && lookup_method(vm, owner, sym, true) is .Some(m) {
         return invoke_method(mut vm, m, .Class(owner), [.Symbol(ins.y)], .Nil)
     }
-    problem(mut vm, "NameError", "uninitialized constant $name")
+    let label = name.clone()
+    missing_constant(mut vm, owner, label, true)
 }
 
 // Splat conversion uses to_a. A nil conversion keeps the original object,
@@ -344,6 +345,7 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 vm.global_aliases.insert(y, target)
                 vm.regs[x] = .Nil
             },
+            .NamedCapture => vm.regs[x] = match_group(vm, vm.last_match, .Symbol(y)),
             .Global => {
                 y = global_slot(vm, y)
                 if !vm.argf_loaded && vm.code.names[y] == "$$<" { ensure_argf(mut vm) }
@@ -571,7 +573,7 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 pc = y
             },
             .Transfer => {
-                vm.signal = Signal { kind: .Jump, target: y, dest: z, value: vm.regs[x] }
+                vm.signal = Signal { kind: if ins.w == 1 { .Retry } else { .Jump }, target: y, dest: z, value: vm.regs[x] }
             },
             .If => { if truth(vm.regs[x]) { pc = y } },
             .Unless => { if !truth(vm.regs[x]) { pc = y } },

@@ -418,6 +418,7 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
         expect(mut p, "end")?
         return id
     }
+    if accept(mut p, "retry") { return add_node(mut p, Node { k: .Retry, line }) }
     if accept(mut p, "redo") { return add_node(mut p, Node { k: .Redo, line }) }
     if at(p, "return") || at(p, "break") || at(p, "next") {
         let k: Form = if at(p, "return") { .Return } else if at(p, "break") { .Break } else { .Next }

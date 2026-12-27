@@ -1,0 +1,28 @@
+namespace blood_ruby
+
+test "only literal regexp matches on the left write their named captures" {
+    check_ruby(r##"
+        def table; :method; end
+        def parse(str)
+          before = defined?(table)
+          position = /\A(?<table>(?:\w+\.)?\w+)\.(?<column>\w+)\z/ =~ str
+          p [before, position, table, column, defined?(column)]
+        end
+        parse("issue_statuses.name")
+        parse("no match")
+        part = :old
+        ["a", "b", "-"].each do |s|
+          p [/(?<part>a)|(?<part>b)/ =~ s, part]
+        end
+        p part
+        name = "example"
+        p [/(?'tag'foo)/ =~ "hi foo", tag]
+        p [/((?<attr>a))?/ =~ "z", attr]
+        p ["foo" =~ /(?<right>foo)/, defined?(right)]
+        p [/(?<negative>a)/ !~ "a", defined?(negative)]
+        pattern = /(?<ref>.)/
+        p [pattern =~ "x", defined?(ref)]
+        p [/(?<dynamic>#{name})/ =~ name, defined?(dynamic)]
+        p [/(?# hello )(?<skip>x)/ =~ "x", skip]
+        "##, "[\"method\", 0, \"issue_statuses\", \"name\", \"local-variable\"]\n[\"method\", nil, nil, nil, \"local-variable\"]\n[0, \"a\"]\n[0, \"b\"]\n[nil, nil]\nnil\n[3, \"foo\"]\n[0, nil]\n[0, nil]\n[false, nil]\n[0, nil]\n[0, nil]\n[0, \"x\"]\n")?
+}

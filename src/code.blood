@@ -12,7 +12,7 @@ priv enum Op {
     Jump, Transfer, Unless, If, IfNil, HasArg, HasKeyword, Call, Proc, AtEnd, Define, OpenClass,
     Return, Break, Next, Redo, Finish, Protect, Rescue, RescueMatch, ClearError, Reraise,
     PatternArray, PatternHash, PatternKey, PatternSize, PatternFail, WindowItem, WindowRest,
-    Ensure, EndEnsure
+    Ensure, EndEnsure, NamedCapture
 }
 
 @derive(Copy, Show)
@@ -117,6 +117,7 @@ priv struct Builder {
     declarations: Map<str, u64> = Map.new()
     parents: Vec<Vec<str>> = []
     loops: Vec<Loop> = []
+    retry_pc: u64 = NO_SLOT
     can_escape: bool = false
     implicit: u64 = 0
     implicit_it: bool = false
@@ -199,6 +200,12 @@ priv fn gather(mut b: Builder, nodes: Vec<Node>, id: u64, depth: u64) fails { Sy
         },
         .For => declare_pattern(mut b, nodes, n.c, false),
         .Rescue => declare(mut b, nodes[n.b]),
+        .Binary if n.text == "=~" && !n.list.is_empty() => {
+            gather(mut b, nodes, n.a, depth + 1)?
+            gather(mut b, nodes, n.b, depth + 1)?
+            for capture in n.list { declare(mut b, nodes[capture]) }
+            return
+        },
         _ => (),
     }
     gather(mut b, nodes, n.a, depth + 1)?

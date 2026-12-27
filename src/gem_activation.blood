@@ -300,3 +300,14 @@ test "activate the Ruby layer of matching platform gems from installed stubs" {
         assert installed_root("home", "marker-2d-1.4.0-$target", 0) is .None
     }
 }
+test "Gem path reads the VM search roots and keeps the default directory separate" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        let paths = SearchPaths { gems: ["custom", "shared"], env: [("HOME", "/home/test"), ("XDG_DATA_HOME", "/data")] }
+        let run = drive(["-e", r##"
+            Gem.path.first.replace("ignored")
+            p Gem.path, Gem.dir, Gem.default_dir
+        "##], paths)
+        assert run.status == 0
+        assert run.out == "[\"custom\", \"shared\"]\n\"custom\"\n\"/data/blood-ruby/gems\"\n"
+    }
+}

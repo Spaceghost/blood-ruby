@@ -3,6 +3,12 @@ namespace blood_ruby
 // Use the installer comparison rules, including arbitrarily wide numbers,
 // for the public API used by applications and their gem dependencies.
 priv fn gem_runtime(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "path" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let dirs: Vec<Value> = []
+        for home in vm.features.gems { dirs.push(string_value(mut vm.heap, home.clone())) }
+        return array_value(mut vm.heap, dirs)
+    }
     if name == "__active_specs" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         let rows: Vec<Value> = []
@@ -52,6 +58,18 @@ priv fn require_gem_api(mut vm: Vm) -> Value needs { RubyRuntime } {
     let result = require_embedded(mut vm, "rubygems.rb", r##"
 # frozen_string_literal: true
 module Gem
+  def self.dir
+    path.first || default_dir
+  end
+
+  def self.default_dir
+    data = ENV["XDG_DATA_HOME"]
+    return File.join(data, "blood-ruby/gems") if data && data.start_with?("/")
+    root = ENV["HOME"]
+    return "" if !root || root.empty?
+    File.join(root, ".local/share/blood-ruby/gems")
+  end
+
   class Version
     include Comparable
     VERSION_PATTERN = '[0-9]+(?:\.[0-9A-Za-z]+)*(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?'
@@ -209,7 +227,7 @@ end
 "##)
     if result == .True && vm.constants.lookup("Gem") is .Some(.Class(k)) {
         let owner = singleton_owner(mut vm, .Class(k))
-        native_methods(mut vm, owner, "__compare_versions __version_segments __active_specs", .Public)
+        native_methods(mut vm, owner, "__compare_versions __version_segments __active_specs path", .Public)
         if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
             for part in ["version", "requirement"] {
                 let entry = string_value(mut vm.heap, "rubygems/$part.rb")

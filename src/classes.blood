@@ -164,6 +164,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
     if vm.classes[k].attached != .Nil { return problem(mut vm, "TypeError", "can't create instance of singleton class") }
     if inherits(vm, k, vm.system_exit_class) { return system_exit(mut vm, k, args) }
     if inherits(vm, k, vm.exception_class) {
+        if inherits(vm, k, vm.name_error) { return init_name_error(mut vm, k, args) }
         let text = if args.len() == 0 { name.clone() } else { show_value(vm, args[0], false) }
         return .Object(alloc(mut vm.heap, Cell { klass: k, text }))
     }
@@ -444,7 +445,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         return file_transfer(mut vm, k, name, args, block)
     }
     if k == vm.file_class { return file_method(mut vm, k, name, args) }
-    if (name is "__compare_versions" | "__version_segments" | "__active_specs") && vm.classes[k].name == "Gem" {
+    if (name is "__compare_versions" | "__version_segments" | "__active_specs" | "path") && vm.classes[k].name == "Gem" {
         return gem_runtime(mut vm, name, args)
     }
     if name == "ruby" && vm.classes[k].name == "RbConfig" {
@@ -550,7 +551,7 @@ priv fn constant_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value n
         }
         return resolve_autoload(mut vm, key, v)
     }
-    problem(mut vm, "NameError", "uninitialized constant $key")
+    missing_constant(mut vm, k, simple_name, arg_at(args, 0) is .Symbol(_))
 }
 
 priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {

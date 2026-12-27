@@ -7,7 +7,7 @@ priv enum Form {
     Nil, True, False, Receiver, Int, Float, Rational, Imaginary, String, Octets, Symbol, Interpolate, Regexp,
     Name, Defined, Ivar, Global, GlobalAlias, Const, Array, Hash, Pair, Range, Send, SafeSend,
     Unary, Binary, Assign, Parallel, Seq, If, While, For, Case, When,
-    Return, Break, Next, Redo, Def, Class, Module, Block, Param, Yield, Super,
+    Return, Break, Next, Redo, Retry, Def, Class, Module, Block, Param, Yield, Super,
     Begin, Rescue, Splat, KwSplat, BlockArg, AtEnd,
     PatternCase, Capture, Pinned, Alternatives, MatchAs, ArrayPattern, FindPattern, HashPattern
 }
@@ -552,7 +552,7 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
         let bp = precedence(p)
         if p.depth == p.block_default && at(p, "|") { break }
         if bp == 0 || (bp < min_bp && !(bp == 4 && (p.nodes[left].k is .Name | .Ivar | .Global | .Const | .Send))) { break }
-        if p.nodes[left].k is .Return | .Next | .Break | .Redo {
+        if p.nodes[left].k is .Return | .Next | .Break | .Redo | .Retry {
             fail syntax(p.nodes[left], "void value expression")
         }
         let line = here(p)
@@ -574,7 +574,10 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
                             add_node(mut p, Node { k: .Nil, line })
                         } else { expression(mut p, next_bp, allow_do)? }
             let k: Form = if bp == 4 { .Assign } else if bp == 6 { .Range } else { .Binary }
-            left = add_node(mut p, Node { k, line, text, a: left, b: right })
+            let list = if text == "=~" && p.nodes[left].k == .Regexp {
+                capture_locals(mut p, left, line)
+            } else { [] }
+            left = add_node(mut p, Node { k, line, text, a: left, b: right, list })
         }
     }
     // An undelimited command argument stops before rescue. In
@@ -590,4 +593,27 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
     if min_bp == 0 { left = modifier(mut p, left)? }
     p.depth -= 1
     left
+}
+// Only a literal regexp to the left of =~ introduces named locals. Add
+// them after parsing the RHS, so an earlier bare call keeps its meaning.
+priv fn capture_locals(mut p: Parser, left: u64, line: u64) -> Vec<u64> {
+    let pattern = p.nodes[left].a
+    if !(p.nodes[pattern].k is .String | .Octets) { return [] }
+    let text = p.nodes[pattern].text
+    if !text.contains("(?<") && !text.contains("(?'") { return [] }
+    let names: Vec<str> = []
+    if named_pattern(text, p.nodes[left].text.contains("x"), mut names).is_none() { return [] }
+    let locals: Vec<u64> = []
+    let seen: Map<str, bool> = Map.new()
+    for name in names {
+        if name.is_empty() || is_const(name) || !letter(name.byte(0)) || seen.contains(name) { continue }
+        let valid = for i in 1..name.len() {
+            if !ident(name.byte(i)) { break false }
+        } else { true }
+        if valid {
+            seen.insert(name.clone(), true)
+            locals.push(add_node(mut p, Node { k: .Name, line, text: name.clone() }))
+        }
+    }
+    locals
 }

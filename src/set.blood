@@ -31,8 +31,19 @@ class Set
     klass.new(self, *args, &block)
   end
 
+  def compare_by_identity
+    raise FrozenError, "can't modify frozen Set" if frozen?
+    @members.compare_by_identity
+    self
+  end
+
+  def compare_by_identity?
+    @members.compare_by_identity?
+  end
+
   def dup
-    self.class.new(self)
+    return self.class.new(self) unless compare_by_identity?
+    self.class.new.compare_by_identity.merge(self)
   end
 
   def each

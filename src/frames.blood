@@ -189,6 +189,15 @@ priv fn unwind(mut vm: Vm, f: Frame) -> u64 {
         let i = vm.handlers.len() - 1
         let h = vm.handlers[i]
         if h.frame != f.serial { break }
+        // Retry runs nested ensures on the way out. Reuse the matching
+        // handler so its own ensure runs once after the last attempt.
+        if vm.signal.kind == .Retry && vm.signal.target == h.start_pc {
+            vm.handlers[i].rescuable = true
+            vm.handlers[i].saved = Signal {}
+            vm.exception = h.previous
+            vm.signal = Signal {}
+            return h.start_pc
+        }
         if vm.signal.kind == .Jump && vm.signal.target >= h.start_pc && vm.signal.target < h.end_pc { break }
         if h.ensuring {
             leave_handler(mut vm)
@@ -387,6 +396,10 @@ priv fn call_builtin(mut vm: Vm, recv: Value, sym: u64, args: [Value], block: Va
             let forwarded: Vec<Value> = [.Symbol(sym)]
             for arg in args { forwarded.push(arg) }
             out = invoke_method(mut vm, m, recv, forwarded, block)
+        } else if !args.is_empty() && vm.signal.value is .Object(err) && vm.heap.cells[err].extra is .Array(data) {
+            if vm.heap.cells[data].items[1] is .Array(values) {
+                for arg in args { vm.heap.cells[values].items.push(arg) }
+            }
         }
     }
     vm.roots.truncate(top)

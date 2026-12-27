@@ -60,7 +60,7 @@ priv fn resolve_autoload(mut vm: Vm, key: str, value: Value) -> Value needs { Ru
     trigger_autoload(mut vm, key)
     if vm.signal.kind != .Normal { return .Nil }
     if vm.constants.lookup(key) is .Some(loaded) { return loaded }
-    problem(mut vm, "NameError", "uninitialized constant $key")
+    missing_constant(mut vm, 0, key, true)
 }
 
 // Reopening a class or module also runs its autoload. If the file loads

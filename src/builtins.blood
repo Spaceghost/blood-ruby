@@ -206,6 +206,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         return .Symbol(called)
     }
     if name == "caller" || name == "caller_locations" { return caller_trace(mut vm, args, name == "caller_locations") }
+    if recv is .String(_) && (name is "-@" | "+@") {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        return unary_op(mut vm, if name == "-@" { .Neg } else { .Pos }, recv)
+    }
     if args.is_empty() && (numeric(recv) || recv is .Complex(_)) && (name is "-@" | "+@" | "~" | "!") {
         let unary: Op = match name { "-@" => .Neg, "+@" => .Pos, "~" => .Invert, _ => .Not }
         if unary == .Neg && custom_complex(vm.heap, recv) { return complex_negate(mut vm, recv) }

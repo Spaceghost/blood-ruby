@@ -1,0 +1,62 @@
+namespace blood_ruby
+
+test "retry restarts the protected body, unwinds inner ensures and restores the exception" {
+    check_ruby(r##"
+        def visit(log)
+          count = 0
+          begin
+            count += 1
+            log << [:try, count, $!&.message]
+            raise ArgumentError, "one" if count == 1
+            raise "two" if count == 2
+          rescue ArgumentError => error
+            log << [:first, error.message]
+            retry
+          rescue RuntimeError
+            log << [:second, $!.message]
+            begin
+              retry if count < 4
+            ensure
+              log << :inner
+            end
+          else
+            log << :ok
+            :value
+          ensure
+            log << [:done, $!&.message]
+          end
+        end
+        log = []
+        begin
+          raise "outer"
+        rescue
+          p visit(log), $!.message
+        end
+        p log
+        n = 0
+        def fallback(n)
+          n[0] += 1
+          raise if n[0] < 3
+          n[0]
+        rescue
+          retry
+        end
+        p fallback([0])
+        while n < 2
+          begin
+            n += 1
+            raise
+          rescue
+            retry if n == 1
+            break
+          end
+        end
+        p n
+        "##, ":value\n\"outer\"\n[[:try, 1, \"outer\"], [:first, \"one\"], [:try, 2, \"outer\"], [:second, \"two\"], :inner, [:try, 3, \"outer\"], :ok, [:done, \"outer\"]]\n3\n2\n")?
+}
+test "retry must be in the rescue clause of its own lexical frame" {
+    for text in ["retry", "begin; retry; rescue; end", "begin; 1; ensure; retry; end",
+                 "begin; rescue; 1.times { retry }; end", "begin; rescue; def f; retry; end; end"] {
+        assert (try compile(text, "-e")).is_err()
+    }
+}

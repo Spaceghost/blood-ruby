@@ -226,6 +226,14 @@ priv fn gen_binary(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node,
         patch(mut b, skip)
     } else {
         gen_arithmetic(mut b, mut prog, nodes, n, n.text, dst, dst)?
+        if n.text == "=~" && !n.list.is_empty() {
+            reserve_slots(mut b, dst + 2)
+            for id in n.list {
+                let key = intern(mut prog, nodes[id].text)
+                simple(mut b, .NamedCapture, dst + 1, key, n.line)
+                write_var(mut b, mut prog, nodes[id], dst + 1)?
+            }
+        }
     }
 }
 
@@ -366,6 +374,7 @@ priv fn gen_case(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, d
     for pc in exits { patch(mut b, pc) }
 }
 priv fn gen_protected(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: Node, dst: u64) fails { Syntax } {
+    let outer_retry = b.retry_pc
     let mark = branch(mut b, .Protect, dst, n.line)
     generate(mut b, mut prog, nodes, n.a, dst)?
     // Exceptions in the else clause must bypass this rescue list.
@@ -397,7 +406,9 @@ priv fn gen_protected(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: No
         for hit in hits { patch(mut b, hit) }
         if arm.b != 0 { write_var(mut b, mut prog, nodes[arm.b], dst)? }
         simple(mut b, .ClearError, dst, 0, arm.line)
+        b.retry_pc = mark + 1
         generate(mut b, mut prog, nodes, arm.a, dst)?
+        b.retry_pc = outer_retry
         ends.push(branch(mut b, .Jump, 0, arm.line))
         patch(mut b, skip)
     }
@@ -407,7 +418,11 @@ priv fn gen_protected(mut b: Builder, mut prog: Program, nodes: Vec<Node>, n: No
     let ensure_pc = b.fun.code.len()
     b.fun.code[mark].z = ensure_pc
     simple(mut b, .Ensure, dst, 0, n.line)
-    if n.c != 0 { generate(mut b, mut prog, nodes, n.c, dst + 1)? }
+    if n.c != 0 {
+        b.retry_pc = NO_SLOT
+        generate(mut b, mut prog, nodes, n.c, dst + 1)?
+        b.retry_pc = outer_retry
+    }
     simple(mut b, .EndEnsure, dst, 0, n.line)
     let end_pc = b.fun.code.len()
     b.fun.code[mark].w = end_pc
@@ -610,6 +625,11 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
                 route = b.fun.class_exits.len()
             }
             emit(mut b, .OpenClass, dst, fun, scope, route, ln)
+        },
+        .Retry => {
+            if b.retry_pc == NO_SLOT { fail syntax(n, "Invalid retry") }
+            let target = b.retry_pc
+            emit(mut b, .Transfer, dst, target, NO_SLOT, 1, ln)
         },
         .Return | .Next | .Break | .Redo => gen_transfer(mut b, mut prog, nodes, n, dst)?,
         .Begin => gen_protected(mut b, mut prog, nodes, n, dst)?,

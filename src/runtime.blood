@@ -44,7 +44,7 @@ priv struct Klass {
 }
 
 @derive(Copy, Eq)
-priv enum Flow { Normal, Return, Break, Next, Raise, Exit, Throw, IterationEnd, Jump, OuterBreak, OuterNext, OuterRedo, Suspend, Cancel }
+priv enum Flow { Normal, Return, Break, Next, Raise, Exit, Throw, IterationEnd, Jump, Retry, OuterBreak, OuterNext, OuterRedo, Suspend, Cancel }
 
 @derive(Copy)
 priv struct Signal {
@@ -117,6 +117,8 @@ priv struct Vm {
     refinement_modules: Vec<u64> = []
     refinement_scopes: Vec<Vec<u64>> = []
     exception_class: u64 = 0
+    name_error: u64 = NO_SLOT
+    no_method_error: u64 = NO_SLOT
     load_error_class: u64 = 0
     system_exit_class: u64 = 0
     comparable: u64 = 0
@@ -284,7 +286,15 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
             _ => "StandardError",
         }
         let parent = if vm.constants.lookup(base) is .Some(.Class(i)) { i } else { std_error }
-        let _ = create_class(mut vm, name, parent, false)
+        let cls = create_class(mut vm, name, parent, false)
+        if name == "NameError" {
+            vm.name_error = cls
+            native_methods(mut vm, cls, "name receiver", .Public)
+        }
+        if name == "NoMethodError" {
+            vm.no_method_error = cls
+            native_methods(mut vm, cls, "args private_call?", .Public)
+        }
     }
     if vm.constants.lookup("IndexError") is .Some(.Class(index)) { vm.stop_class = create_class(mut vm, "StopIteration", index, false) }
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
@@ -364,6 +374,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     // The playground exposes only the deterministic clocks backed by its fixed time.
     let process_api = if std.os.target() is .Wasm { "clock_gettime" } else { "clock_gettime pid ppid uid euid gid egid" }
     native_methods(mut vm, process_methods, process_api, .Public)
+    if std.os.target() is .Linux { init_process_times(mut vm, process_methods) }
     if !(std.os.target() is .Wasm) {
         native_methods(mut vm, process_methods, "wait wait2 waitpid waitpid2 waitall last_status spawn kill", .Public)
         vm.status_class = create_class(mut vm, "Process::Status", 0, false)
@@ -592,6 +603,9 @@ priv fn no_method(mut vm: Vm, recv: Value, name: str) -> Value {
     let sym = vm.code.symbols.lookup(name) ?? NO_SLOT
     let result = problem(mut vm, "NoMethodError", "undefined method '$name' for $target")
     vm.signal.missing = sym
+    let args = array_value(mut vm.heap, [])
+    let key = if sym != NO_SLOT { Value.Symbol(sym) } else { string_value(mut vm.heap, name.clone()) }
+    name_details(mut vm.heap, vm.signal.value, key, args, false, .Some(recv))
     result
 }
 

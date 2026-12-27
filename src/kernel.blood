@@ -435,6 +435,12 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             let field = symbol_id(mut vm, "@path")
             .Some(get_field(vm, recv, field))
         },
+        "name" | "receiver" if recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.name_error) => {
+            .Some(name_attribute(mut vm, cell_id(recv), name, args))
+        },
+        "args" | "private_call?" if recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.no_method_error) => {
+            .Some(name_attribute(mut vm, cell_id(recv), name, args))
+        },
         "backtrace" | "backtrace_locations" | "cause" | "set_backtrace" if recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.exception_class) => {
             if name == "set_backtrace" {
                 if args.len() != 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }

@@ -1,0 +1,68 @@
+namespace blood_ruby
+
+// Keep diagnostic state out of instance_variables and visible to the GC.
+// The absence of a receiver differs from a nil receiver.
+priv fn name_details(mut heap: Heap, error: Value, name: Value, args: Value, private_call: bool, receiver: Option<Value>) {
+    let .Object(id) = error else { return }
+    let fields: Vec<Value> = [name, args, boolean(private_call)]
+    if receiver is .Some(value) { fields.push(value) }
+    let extra = array_value(mut heap, fields)
+    heap.cells[id].extra = extra
+}
+
+priv fn init_name_error(mut vm: Vm, k: u64, args: [Value]) -> Value {
+    let length = args.len()
+    let receiver: Option<Value> = .None
+    if length > 0 && args[length-1] is .Hash(opts) && vm.heap.cells[opts].keywords {
+        length -= 1
+        let key = symbol_id(mut vm, "receiver")
+        let entries = vm.heap.cells[opts].items
+        for i in 0..entries.len()/2 {
+            if entries[i*2] != .Symbol(key) { return problem(mut vm, "ArgumentError", "unknown keyword: ${show_value(vm, entries[i*2], true)}") }
+            receiver = .Some(entries[i*2+1])
+        }
+    }
+    let limit: u64 = if inherits(vm, k, vm.no_method_error) { 4 } else { 2 }
+    if length > limit { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $length, expected 0..$limit)") }
+    let text = if length == 0 || args[0] == .Nil { vm.classes[k].name.clone() } else { show_value(vm, args[0], false) }
+    let error = Value.Object(alloc(mut vm.heap, Cell { klass: k, text }))
+    let values = args[0..length]
+    name_details(mut vm.heap, error, arg_at(values, 1), arg_at(values, 2), truth(arg_at(values, 3)), receiver)
+    error
+}
+
+priv fn name_attribute(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if vm.heap.cells[id].extra is .Array(meta) {
+        if name == "name" { return item_at(vm.heap.cells[meta].items, 0) }
+        if name == "args" { return item_at(vm.heap.cells[meta].items, 1) }
+        if name == "private_call?" { return item_at(vm.heap.cells[meta].items, 2) }
+        if vm.heap.cells[meta].items.len() > 3 { return vm.heap.cells[meta].items[3] }
+    }
+    if name == "receiver" { return problem(mut vm, "ArgumentError", "no receiver is available") }
+    if name == "private_call?" { .False } else { .Nil }
+}
+
+// Object.const_get("Project::Issue") reports the first component that
+// failed. ActiveSupport's safe_constantize uses that name to distinguish a
+// missing class from an exception raised while its file was loading.
+priv fn missing_constant(mut vm: Vm, owner: u64, key: str, literal: bool) -> Value {
+    let parent = owner
+    let parts = key.split("::")
+    let part = key.clone()
+    for i in 0..parts.len() {
+        if parts[i].is_empty() { parent = 0; continue }
+        part = parts[i].clone()
+        if i+1 == parts.len() { break }
+        let path = qualified(vm, parent, part)
+        let .Some(.Class(k)) = vm.constants.lookup(path) else { break }
+        parent = k
+    }
+    let label = qualified(vm, parent, part)
+    let name = if literal { Value.Symbol(symbol_id(mut vm, part)) }
+               else if vm.code.symbols.lookup(part) is .Some(sym) { Value.Symbol(sym) }
+               else { string_value(mut vm.heap, part) }
+    let _ = problem(mut vm, "NameError", "uninitialized constant $label")
+    name_details(mut vm.heap, vm.signal.value, name, .Nil, false, .Some(.Class(parent)))
+    .Nil
+}

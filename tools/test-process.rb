@@ -317,4 +317,19 @@ compare.call("waiting lets another thread signal a running child", <<~'RUBY')
   p [waited == pid, status.signaled?, status.termsig]
 RUBY
 
+compare.call("per-process CPU times", <<~'RUBY')
+  p Process::Tms.members
+  p [Process::Tms < Struct, Process.respond_to?(:times)]
+  t = Process.times
+  p [t.class, t.to_a.length, t.to_a.all? { |v| v.is_a?(Float) && v >= 0.0 }]
+  p [t.utime == t[0], t.stime == t[:stime], t.cutime == t[2], t.cstime == t[3]]
+  t.utime = 0.25
+  p [t.utime, Process.times.equal?(t)]
+  begin
+    Process.times(0)
+  rescue => e
+    p e.class
+  end
+RUBY
+
 puts "#{checks} native subprocess comparisons passed"

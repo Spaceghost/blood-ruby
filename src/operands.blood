@@ -65,7 +65,9 @@ priv fn statement_code(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: 
         if slot != NO_SLOT {
             let rhs = nodes[n.b]
             if n.text == "=" {
-                if rhs.k == .Binary && !short_circuit(rhs.text) {
+                // Named capture writes must happen before assigning the
+                // match result, even when both target the same local.
+                if rhs.k == .Binary && rhs.list.is_empty() && !short_circuit(rhs.text) {
                     gen_arithmetic(mut b, mut prog, nodes, rhs, rhs.text, slot, dst)?
                     return
                 }
