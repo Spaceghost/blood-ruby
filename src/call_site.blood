@@ -38,22 +38,110 @@ priv fn resolve_target(vm: Vm, recv: Value, sym: u64) -> CallTarget {
     .Builtin
 }
 
+// Primitive calls and ordinary Ruby methods can skip the general binder
+// after a site has seen the same lookup repeatedly. A block conversion,
+// refinement, channel, non-public explicit call or keyword must still take
+// the general path. No cached entry carries a pointer into the heap.
+priv fn call_shape(vm: Vm, recv: Value, target: CallTarget, ins: Instruction) -> Shape {
+    if (ins.w & (PASS_BLOCK | SPLAT_ARGS | IMPLICIT_ARGS | SUPER_CALL | YIELD_CALL)) != 0 { return .Unknown }
+    if target is .Resolved(m) {
+        if (ins.w & EXPLICIT_CALL) != 0 && m.visibility != .Public { return .Unknown }
+        if m.kind == .Ruby && vm.code.functions[m.id].simple_arity == ins.z { return .Direct }
+        if m.kind == .Native && ins.z == 0 && recv == .Class(vm.fiber_class) &&
+           vm.code.names[m.id] == "current" { return .CurrentFiber }
+        if m.kind == .Reader && ins.z == 0 { return .Read }
+        if m.kind == .Writer && ins.z == 1 { return .Write }
+    } else if target is .Builtin {
+        let name = vm.code.names[ins.y]
+        if ins.z == 0 {
+            if recv is .Array(_) {
+                if name is "length" | "size" { return .Length }
+                if name == "empty?" { return .Empty }
+            }
+            if name == "class" && inherits(vm, class_of(vm, recv), 0) { return .ClassOf }
+            if name == "nil?" && inherits(vm, class_of(vm, recv), 0) { return .IsNil }
+        } else if ins.z == 1 {
+            if recv is .Array(_) && (name is "push" | "append") { return .Append }
+            if name == "equal?" { return .Identity }
+        }
+    }
+    .Unknown
+}
+
+priv fn call_key(vm: Vm, recv: Value) -> u64 {
+    // A class receiver has its own inheritance chain. A singleton class
+    // has a stable ID even when its attached cell is eventually swept.
+    if recv is .Class(k) { return NO_SLOT - 1 - k }
+    let id = cell_id(recv)
+    if id != NO_SLOT {
+        if vm.threads && vm.heap.cells[id].channel { return NO_SLOT }
+        if vm.heap.cells[id].singleton != NO_SLOT { return vm.heap.cells[id].singleton }
+    }
+    class_of(vm, recv)
+}
+
+priv fn quick_send(mut vm: Vm, shape: Shape, recv: Value, x: u64, slot: u64) -> bool {
+    let result = match shape {
+        .Read => {
+            let .Resolved(m) = vm.call_sites[slot].target else { return false }
+            get_field(vm, recv, m.id)
+        },
+        .Write => {
+            let .Resolved(m) = vm.call_sites[slot].target else { return false }
+            let value = vm.regs[x + 1]
+            if value is .Hash(h) && vm.heap.cells[h].keywords { return false }
+            set_field(mut vm, recv, m.id, value)
+        },
+        .Length => {
+            let .Array(id) = recv else { return false }
+            Value.Int(vm.heap.cells[id].items.len().to_i64())
+        },
+        .Empty => {
+            let .Array(id) = recv else { return false }
+            boolean(vm.heap.cells[id].items.is_empty())
+        },
+        .Append => {
+            let .Array(id) = recv else { return false }
+            let value = vm.regs[x + 1]
+            if vm.heap.cells[id].frozen || (value is .Hash(h) && vm.heap.cells[h].keywords) { return false }
+            vm.heap.cells[id].items.push(value)
+            recv
+        },
+        .ClassOf => Value.Class(class_of(vm, recv)),
+        .IsNil => boolean(recv == .Nil),
+        .CurrentFiber => vm.fiber,
+        .Identity => {
+            let other = vm.regs[x+1]
+            if other is .Hash(h) && vm.heap.cells[h].keywords { return false }
+            boolean(same_object(recv, other))
+        },
+        _ => { return false },
+    }
+    vm.regs[x] = result
+    true
+}
+
 priv fn call_target(mut vm: Vm, recv: Value, ins: Instruction, fun: u64, pc: u64) -> CallTarget {
     if !vm.refinement_scopes.is_empty() && current_refinements(vm) != 0 {
         return resolve_target(vm, recv, ins.y)
     }
-    let id = cell_id(recv)
-    if id != NO_SLOT && vm.heap.cells[id].channel && vm.threads {
-        return resolve_target(vm, recv, ins.y)
-    }
-    // Class receivers do not share the Class instance-method lookup path.
-    // Singleton IDs are stable and never reused, even when cells are swept.
-    let key = if recv is .Class(k) { NO_SLOT - k }
-              else if id != NO_SLOT && vm.heap.cells[id].singleton != NO_SLOT { vm.heap.cells[id].singleton }
-              else { class_of(vm, recv) }
+    let key = call_key(vm, recv)
+    if key == NO_SLOT { return resolve_target(vm, recv, ins.y) }
     let index = ins.w >> SITE_SHIFT
     if index != 0 && vm.call_sites[index-1].epoch == vm.method_epoch && vm.call_sites[index-1].receiver == key {
-        return vm.call_sites[index-1].target
+        let cached = vm.call_sites[index-1].target
+        if ins.heat < HOT {
+            vm.code.functions[fun].code[pc].heat = ins.heat + 1
+            if ins.heat + 1 == HOT {
+                let shape = call_shape(vm, recv, cached, ins)
+                vm.code.functions[fun].code[pc].shape = shape
+            }
+        }
+        return cached
+    }
+    if index != 0 && ins.heat != 0 {
+        vm.code.functions[fun].code[pc].shape = .Unknown
+        vm.code.functions[fun].code[pc].heat = 0
     }
     let target = resolve_target(vm, recv, ins.y)
     // Do not make this optimization an additional owner of any Ruby object.

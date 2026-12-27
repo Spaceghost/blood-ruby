@@ -322,7 +322,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             let actual = class_of(vm, recv)
             .Some(boolean(if name == "instance_of?" { actual == k } else { object_is_a(vm, recv, k) }))
         },
-        "equal?" => .Some(boolean(recv == first || (recv is .Float(a) && first is .Float(b) && a.to_bits() == b.to_bits()))),
+        "equal?" => .Some(boolean(same_object(recv, first))),
         "eql?" => .Some(boolean(ruby_equal(mut vm, recv, first, true))),
         "object_id" | "__id__" => .Some(.Int(object_id(recv))),
         "hash" => .Some(.Int(key_hash(vm.heap, recv).to_i64())),

@@ -25,27 +25,22 @@ priv fn fuse_code(mut fun: Function) {
     }
 }
 
-// Only side-effect-free operations with immediate results run here. Nil
-// requests normal dispatch, including overflow promotion to Integer, mixed
-// numeric precision, coerce, custom methods and non-numeric operands.
-priv fn fused_number(op: Op, a: Value, b: Value) -> Value {
-    if a is .Int(x) && b is .Int(y) {
-        return match op {
-            .Add => .Int(x.checked_add(y) catch { std.Overflow { .. } => { return .Nil } }),
-            .Sub => .Int(x.checked_sub(y) catch { std.Overflow { .. } => { return .Nil } }),
-            .Mul => .Int(x.checked_mul(y) catch { std.Overflow { .. } => { return .Nil } }),
-            .Lt => boolean(x < y), .Le => boolean(x <= y), .Gt => boolean(x > y), .Ge => boolean(x >= y),
-            .Eq => boolean(x == y), .Ne => boolean(x != y),
-            _ => .Nil,
-        }
-    }
-    if a is .Float(x) && b is .Float(y) {
-        return match op {
-            .Add => .Float(x + y), .Sub => .Float(x - y), .Mul => .Float(x * y),
-            .Lt => boolean(x < y), .Le => boolean(x <= y), .Gt => boolean(x > y), .Ge => boolean(x >= y),
-            .Eq => boolean(x == y), .Ne => boolean(x != y),
-            _ => .Nil,
-        }
-    }
-    .Nil
+// A site's first few executions take ordinary dispatch. Train only on a
+// streak of matching primitive pairs. A type change returns to the exact
+// instruction, with its original operands, before executing any Ruby code.
+@derive(Copy, Eq)
+priv enum Shape { Unknown, Integers, Floats, Direct, Read, Write, Length, Empty, Append, IsNil, ClassOf, CurrentFiber, Identity }
+
+priv const HOT: u8 = 4
+
+priv fn train_number(mut vm: Vm, fun: u64, at: u64, ins: Instruction, left: Value, right: Value) {
+    let shape = if left is .Int(_) && right is .Int(_) { Shape.Integers }
+                else if left is .Float(_) && right is .Float(_) { Shape.Floats }
+                else { Shape.Unknown }
+    if shape == .Unknown && ins.shape == .Unknown { return }
+    let heat: u8 = if shape == .Unknown { 0 }
+                   else if shape == ins.shape && ins.heat < HOT { ins.heat + 1 }
+                   else { 1 }
+    vm.code.functions[fun].code[at].shape = shape
+    vm.code.functions[fun].code[at].heat = heat
 }

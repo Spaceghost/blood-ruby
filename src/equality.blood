@@ -1,5 +1,10 @@
 namespace blood_ruby
 
+priv fn same_object(a: Value, b: Value) -> bool {
+    if a is .Float(x) && b is .Float(y) { return x.to_bits() == y.to_bits() }
+    a == b
+}
+
 // Native operators can compare scalars without executing Ruby. Container
 // operations also have to honor #== (or #eql? for keys) on user values.
 priv fn ruby_equal(mut vm: Vm, left: Value, right: Value, strict: bool) -> bool needs { RubyRuntime } {

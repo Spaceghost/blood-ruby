@@ -45,6 +45,9 @@ priv fn init_fibers(mut vm: Vm, error: u64) {
     let _ = create_class(mut vm, "FiberError", error, false)
     let _ = create_class(mut vm, "ThreadError", error, false)
     vm.fiber_class = create_class(mut vm, "Fiber", 0, false)
+    let fiber = vm.fiber_class
+    let owner = singleton_owner(mut vm, .Class(fiber))
+    native_methods(mut vm, owner, "current", .Public)
     let root = Cell { klass: vm.fiber_class, meta: RUNNING, flag: true, items: [.Nil] }
     vm.fiber = .Object(alloc(mut vm.heap, root))
 }

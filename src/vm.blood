@@ -180,10 +180,32 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 else if ins.op == .Int { vm.regs[dst] = .Int(ins.y.to_i64()) }
                 else if ins.op == .Move { vm.regs[dst] = vm.regs[base+ins.y] }
                 else {
+                    let left = vm.regs[base+ins.y]
                     let right = if ins.immediate { Value.Int(ins.z.to_i64()) } else { vm.regs[base+ins.z] }
-                    let value = fused_number(ins.op, vm.regs[base+ins.y], right)
-                    if value is .Nil { break }
-                    vm.regs[dst] = value
+                    if ins.heat == HOT && ins.shape == .Integers && left is .Int(a) && right is .Int(b) {
+                        let result: Value = match ins.op {
+                            .Add => .Int(a.checked_add(b) catch { std.Overflow { .. } => { break } }),
+                            .Sub => .Int(a.checked_sub(b) catch { std.Overflow { .. } => { break } }),
+                            .Mul => .Int(a.checked_mul(b) catch { std.Overflow { .. } => { break } }),
+                            .Lt => boolean(a < b), .Le => boolean(a <= b),
+                            .Gt => boolean(a > b), .Ge => boolean(a >= b),
+                            .Eq => boolean(a == b), .Ne => boolean(a != b),
+                            _ => { break },
+                        }
+                        vm.regs[dst] = result
+                    } else if ins.heat == HOT && ins.shape == .Floats && left is .Float(a) && right is .Float(b) {
+                        let result: Value = match ins.op {
+                            .Add => .Float(a + b), .Sub => .Float(a - b), .Mul => .Float(a * b),
+                            .Lt => boolean(a < b), .Le => boolean(a <= b),
+                            .Gt => boolean(a > b), .Ge => boolean(a >= b),
+                            .Eq => boolean(a == b), .Ne => boolean(a != b),
+                            _ => { break },
+                        }
+                        vm.regs[dst] = result
+                    } else {
+                        train_number(mut vm, function, pc-1, ins, left, right)
+                        break
+                    }
                 }
                 ins = vm.code.functions[function].code[pc]
                 pc += 1
@@ -589,6 +611,22 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
             },
             .Call => {
                 let recv = if (ins.w & SELF_CALL) != 0 { vm.frames[fi].receiver } else { vm.regs[x] }
+                if ins.shape != .Unknown && vm.frames[fi].refinements == 0 {
+                    let slot = (ins.w >> SITE_SHIFT) - 1
+                    if vm.call_sites[slot].epoch == vm.method_epoch && vm.call_sites[slot].receiver == call_key(vm, recv) {
+                        if ins.shape == .Direct && vm.call_sites[slot].target is .Resolved(m) {
+                            vm.frames[fi].pc = pc
+                            if enter_method(mut vm, m, recv, .Nil, x, z, y) {
+                                fi += 1
+                                function = m.id
+                                base = vm.frames[fi].base
+                                pc = 0
+                            }
+                            continue
+                        }
+                        if quick_send(mut vm, ins.shape, recv, x, slot) { continue }
+                    }
+                }
                 let explicit = (ins.w & EXPLICIT_CALL) != 0
                 if (ins.w & BLOCK_LITERAL) != 0 { vm.frames[fi].break_block = cell_id(vm.regs[x + z + 1]) }
                 let fast_block = (ins.w & PASS_BLOCK) == 0 || (vm.regs[x + z + 1] is .Proc(_) | .Symbol(_) | .Nil)
