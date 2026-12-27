@@ -135,6 +135,10 @@ function draw() {
       if(cpu)target.searchParams.set('clock','cpu')
       target.hash='compare'
       $('explorer').href=target
+      target.hash='play'
+      $('run-frame').href=target
+      $('run-frame').textContent='Run '+key+'.rb in the playground ↗'
+      $('run-frame').hidden=false
     }
     $('numbers').replaceChildren()
     for(const entry of row.series){

@@ -1,6 +1,6 @@
 // Historical adapter runs have separate controls. Never treat their
 // wall times as an interleaved comparison of the two standalone VMs.
-export const historyData = fetch('/blood-ruby/results/adapters-v0.11.0.json')
+export const historyData = fetch('/blood-ruby/results/adapters-v0.12.0.json')
   .then(response => response.ok ? response.json() : null).catch(() => null)
 
 function effect(stock, adapted) {
@@ -19,8 +19,8 @@ function compare(panel, earlier, current, unit, report) {
     panel.hidden = true
     return
   }
-  const summary = cell('summary', 'Time vs stock Rails  ·  0.11  ' + effect(...earlier) +
-    '   /   0.12  ' + effect(...current))
+  const summary = cell('summary', 'Time vs stock Rails  ·  0.12  ' + effect(...earlier) +
+    '   /   0.13  ' + effect(...current))
   const table = document.createElement('table')
   const heading = table.createTHead().insertRow()
   for (const title of ['Gem','Stock','Enabled','Change']) {
@@ -30,16 +30,16 @@ function compare(panel, earlier, current, unit, report) {
   }
   const body = table.createTBody()
   const format = n => n.toFixed(unit === 'ns' ? 1 : 2) + ' ' + unit
-  for (const [release, [stock, adapted]] of [['0.11', earlier], ['0.12', current]]) {
+  for (const [release, [stock, adapted]] of [['0.12', earlier], ['0.13', current]]) {
     const row = body.insertRow()
     const name = cell('th', release)
     name.scope = 'row'
     row.append(name, cell('td', format(stock)), cell('td', format(adapted)), cell('td', effect(stock, adapted)))
   }
   const explanation = cell('p', 'Separate benchmark runs. Each percentage compares the selected adapter with stock Rails in the same run. Negative means less time. ')
-  const link = cell('a', 'See the 0.11 report ↗')
+  const link = cell('a', 'See the 0.12 report ↗')
   link.className = 'text-link'
-  link.href = 'https://github.com/Spaceghost/blood-ruby/blob/v0.11.0/results/' + report + '.md'
+  link.href = 'https://github.com/Spaceghost/blood-ruby/blob/v0.12.0/results/' + report + '.md'
   explanation.append(link)
   panel.replaceChildren(summary, table, explanation)
   panel.hidden = false

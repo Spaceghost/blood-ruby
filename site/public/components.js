@@ -158,7 +158,10 @@ function chart(data, history) {
     const ratios = stock.map((value, i) => value / blood[i])
     const wins = ratios.filter(ratio => ratio > 1).length
     const spread = Math.min(...ratios).toFixed(2)+'× to '+Math.max(...ratios).toFixed(2)+'×'
-    $('assay-method').textContent = `The gem was faster in ${wins} of ${ratios.length} pairs (${spread}). ${row.inputs} inputs from Redmine, ${results.rounds} samples per process. Each mark shows one process. Bars show medians. These timings exclude page rendering.`
+    const inputs = method==='issue_card'
+      ? `We used ${row.inputs} Redmine issue titles. Times cover all five calls for one card.`
+      : `We used ${row.inputs} inputs based on Redmine data.`
+    $('assay-method').textContent = `The gem was faster in ${wins} of ${ratios.length} pairs (${spread}). ${inputs} Each mark shows one process with ${results.rounds} samples. Bars show medians. These timings exclude page rendering.`
     if (host==='ruby') {
       $('assay-method').textContent += ' Allocations per operation (Rails / Rails + gem) '+
         row.stock_allocations.toFixed(2)+' / '+row.adapter_allocations.toFixed(2)+'.'

@@ -112,6 +112,12 @@ async function charts() {
     target.hash = 'compare'
     $('comparison-share').href = target
     $('comparison-share').hidden = false
+    $('try-program').hidden = tests
+    if (!tests) {
+      const play = new URL(target)
+      play.hash = 'play'
+      $('try-program').href = play
+    }
     const film = new URL('/blood-ruby/live.html',location.origin)
     if (!tests) film.search = target.search
     $('benchmark-film').href = film

@@ -6,6 +6,40 @@ Its [SQLite test configuration](https://www.redmine.org/projects/redmine/wiki/Re
 runs locally on a single machine. There is no server to start and no external database,
 queue or cache in this experiment.
 
+## Run the release without compiling
+
+On Linux x86-64-v3 with glibc 2.34 or newer, use the source archive for
+the test scripts and the prebuilt Linux archive for the VM and native
+libraries. These commands need rootless Podman, Bash, curl, Python 3,
+GNU tar and coreutils. Setup downloads the pinned Ruby image, Redmine and
+its gems. The two comparisons run offline against a local SQLite database.
+
+```sh
+work=$(mktemp -d)
+export BR_RAILS_HOME="$work/redmine"
+(
+  set -e
+  cd "$work"
+  base=https://github.com/Spaceghost/blood-ruby/releases/download/v0.13.0
+  for file in SHA256SUMS blood-ruby-src.tar.gz blood-ruby-linux-x64-adapters.tar.gz; do
+    curl -fsSL --retry 3 "$base/$file" -o "$file"
+  done
+  sha256sum --check --ignore-missing SHA256SUMS
+  tar -xzf blood-ruby-src.tar.gz
+  tar -xzf blood-ruby-linux-x64-adapters.tar.gz --wildcards 'blood-ruby/bin/*'
+  cd blood-ruby
+  tools/rails/redmine setup
+  tools/rails/redmine pages
+  tools/rails/redmine vm-test
+)
+```
+
+The page command prints the timing table and saves samples under
+`$BR_RAILS_HOME/redmine-6.1.7-report`. The test command writes
+`results/redmine-vm.json` in the extracted source tree. Keep the directory
+to repeat either check without setup. Delete the temporary directory when
+you finish with it.
+
 ## Reproduce a run
 
 Use Linux x86-64, rootless Podman, curl, Python 3, Blood 0.0.25, Clang,

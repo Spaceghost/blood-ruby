@@ -25,12 +25,49 @@ the same native binary for the measurements and the download. Use
 `python3 site/check-build.py` verifies that the packaged Linux executable,
 component gems, RubySpec harness and published samples have matching hashes.
 
+The [optional Linux archive](../docs/linux.md) is a separate GitHub
+release asset. After `tools/build-adapter all`, run the standalone Redmine
+`pages` and `vm-test` checks with the exact VM and shared libraries being
+shipped. Run `BR_PUBLISH_PAGES=1 tools/rails/redmine pages` followed by
+`tools/rails/redmine vm-test` to write both reports.
+The packaging step needs Python 3.11 or newer, the locked Cargo registry
+cache, the Rust toolchain notices, and copies of the three upstream archives
+used by `tools/build-adapter`. From the repository root, with those archives
+in `$sources`, run
+
+```sh
+mkdir -p pkg
+cargo metadata --locked --manifest-path ext/commonmarker/Cargo.toml \
+  --format-version 1 --filter-platform x86_64-unknown-linux-gnu > pkg/metadata.json
+python3 tools/package-native.py --sources "$sources" --metadata pkg/metadata.json \
+  --crates "${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates.io-* \
+  --rust-doc "$(rustc --print sysroot)/share/doc/rust"
+```
+
+The script verifies the upstream archive and crate digests against the
+adapter build recipe and Cargo lockfile. It rejects mismatches between installed binaries and the two
+reports. Extract `pkg/blood-ruby-linux-x64-adapters.tar.gz` into a clean
+directory and run the [installation check](../docs/linux.md). Verify the
+complete release with `python3 site/check-build.py --native-archive pkg/blood-ruby-linux-x64-adapters.tar.gz`
+before uploading. This compares the binaries inside the download to the ones
+used for the full Redmine pages.
+
+Choose **Run in the playground** under a program in the four-engine chart,
+or [open Mandelbrot](https://spacegho.st/blood-ruby?program=floats#play).
+The build verifies every source file against the single-process measurement
+and every expected result against `bench/expected.json`. The browser runs one
+copy in WebAssembly and checks unchanged programs against that output.
+The chart keeps the Linux measurements. Links to the original program
+exclude local edits.
+
 In the four-engine chart, **Wall time** includes process launch and time
 waiting for the host. **CPU time** counts user and system time in the
 Ruby process. The release comparison shows the same program and timer
 for the previous and current binaries. Negative changes mean less time
-or memory. The Redmine section separates the small JSON endpoint on both
-VMs from full Redmine requests served by CRuby.
+or memory. The Redmine section compares complete page requests on both VMs,
+including boot, first requests, steady-state wall and CPU time and peak memory.
+Select **Active Record** to isolate a database query, **Rails JSON** to remove
+the database or **CRuby + gem** for the optional ActiveSupport components.
 
 The [RubySpec explorer](https://spacegho.st/blood-ruby#rubyspec) uses one
 mark per source file. Filters update both engines and the shared example
@@ -51,7 +88,7 @@ links to individual calls such as
 The expandable comparisons below the ActiveSupport and six-page charts
 use stock Rails from each release's own run. The old medians and input
 and output checksums come from the tagged reports. Reproduce the snapshot
-with `python3 site/adapter-history.py v0.11.0 | cmp - results/adapters-v0.11.0.json`.
+with `python3 site/adapter-history.py v0.12.0 | cmp - results/adapters-v0.12.0.json`.
 The charts hide historical rows when the versions, routes or examples
 no longer match.
 
@@ -59,7 +96,7 @@ The runtime and Redmine charts also provide links that preserve the displayed
 measurement, program, timer and comparison. Open
 [repeated Mandelbrot](https://spacegho.st/blood-ruby?metric=batch&program=floats#compare),
 [array allocation CPU time](https://spacegho.st/blood-ruby?metric=batch&program=allocations&clock=cpu#compare),
-[the two warmed VMs](https://spacegho.st/blood-ruby?rails=warm&against=previous#rails) or
+[nested keys on the two warmed VMs](https://spacegho.st/blood-ruby?rails=warm&against=previous&task=keys#rails) or
 [the YAML-only page test](https://spacegho.st/blood-ruby?rails=pages&config=yaml#rails).
 
 The announcement uses v0.10.0 measurements. Its [Ruby program](public/film/announce.rb.txt)
@@ -84,7 +121,8 @@ Worker for response headers and video byte ranges.
 In another terminal, set `CHROME` to the installed browser's executable
 and run `npm test --prefix site`. The test runs real programs through WASI,
 checks errors and timeout handling, and exercises the charts and responsive
-layout. The benchmark film test checks the canvas and table against every median
+layout. The film’s **Inspect this frame** panel links to the exact program in
+the playground. The benchmark film test checks the canvas and table against every median
 in both JSON files, including CPU time, peak memory and release changes.
 Use [the release comparison](https://spacegho.st/blood-ruby/live.html?compare=releases&metric=batch&program=floats)
 to start on Mandelbrot. For a fresh run, pass the full loopback URL printed

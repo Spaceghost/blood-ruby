@@ -173,6 +173,44 @@ p (2..50).select { |n| prime?(n) }`
 let example = 'facets', job, timeout, showingDump = false, version = 0
 let runtime
 const drafts = {...examples}
+let programs, loading
+
+// Only built-in benchmarks can be opened by URL. Edits stay in this tab.
+async function benchmark(name) {
+  terminate()
+  const ticket = version
+  $('status').textContent = 'Loading program…'
+  try {
+    loading ??= fetch('/blood-ruby/results/programs.json').then(response=>{
+      if (!response.ok) throw new Error('Program download failed')
+      return response.json()
+    })
+    programs = await loading
+  } catch {
+    loading = null
+    if (ticket === version) $('status').textContent = 'Program unavailable · try again'
+    return
+  }
+  if (ticket !== version) return
+  if (!Object.hasOwn(programs,name)) return choose('facets')
+  examples[name] = programs[name].source
+  drafts[name] ??= examples[name]
+  choose(name)
+}
+
+function checkProgram(status, text) {
+  const active = programs && Object.hasOwn(programs,example)
+  $('program-check').hidden = !active
+  if (!active) return
+  const original = programs[example]
+  const label = $('check-output')
+  const edited = code.value !== original.source
+  const checked = !edited && !showingDump && status===0
+  const mismatch = checked && text!==original.expected
+  label.classList.toggle('mismatch',mismatch)
+  label.textContent = edited ? 'Edited program.' : !checked ? 'Original benchmark.' :
+    mismatch ? 'Output differs from the benchmark.' : 'Output matches the benchmark.'
+}
 
 // Paint tokens under a plain textarea. User code never becomes markup.
 function highlight() {
@@ -210,6 +248,7 @@ function terminate() {
 
 function finish({text,status}) {
   terminate()
+  checkProgram(status,text)
   $('console').textContent = text || '(no output)'
   $('console').classList.toggle('error',status!==0)
   $('console').classList.toggle('julia', example==='julia' && !showingDump && status===0 &&
@@ -223,6 +262,7 @@ async function run(dump=false) {
   const ticket = version
   const source = code.value
   showingDump = dump
+  checkProgram()
   $('out').setAttribute('aria-pressed',!dump)
   $('dump').setAttribute('aria-pressed',dump)
   if (source.length > 32768) return finish({status:1,text:'The playground accepts up to 32,768 characters.'})
@@ -262,7 +302,7 @@ function choose(next) {
   $('filename').textContent = next+'.rb'
   // Share only the built-in program name. Drafts stay in this tab.
   const link = new URL(location.pathname,location.origin)
-  link.searchParams.set('example',next)
+  link.searchParams.set(programs && Object.hasOwn(programs,next) ? 'program' : 'example',next)
   link.hash = 'play'
   $('example-link').href = link
   code.value = drafts[next]
@@ -274,6 +314,7 @@ function choose(next) {
 function changed(){
   terminate()
   drafts[example]=code.value
+  checkProgram()
   $('status').textContent = 'Edited · run again'
   highlight()
 }
@@ -304,5 +345,14 @@ for (const id of ['copy','copy-result']) {
     pending = setTimeout(()=>b.textContent=label,1400)
   }
 }
-const requested = new URLSearchParams(location.search).get('example')
-choose(Object.hasOwn(examples,requested) ? requested : 'facets')
+$('try-program').onclick = event=>{
+  if (event.button!==0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  const name = new URL(event.currentTarget.href).searchParams.get('program')
+  location.hash = 'play'
+  benchmark(name)
+}
+const query = new URLSearchParams(location.search)
+const requested = query.get('example')
+if (query.has('program') && location.hash==='#play' && !requested) benchmark(query.get('program'))
+else choose(Object.hasOwn(examples,requested) ? requested : 'facets')

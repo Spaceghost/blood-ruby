@@ -159,7 +159,7 @@ function explore(data,baseline) {
   }
   if (compare) {
     $('spec-base').href = 'https://github.com/Spaceghost/blood-ruby/blob/v'+encodeURIComponent(versions['blood-ruby'].runtime)+'/results/rubyspec-v'+encodeURIComponent(baseline.version)+'.md'
-    $('spec-base').textContent = 'v'+baseline.version+' baseline ↗'
+    $('spec-base').textContent = 'v'+baseline.version+' rerun ↗'
     document.querySelector('.spec-compare').hidden = false
   }
   let suite = '', outcome = 'all', visible = [], current = 0, cols = 1, rows = 1

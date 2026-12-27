@@ -115,6 +115,10 @@ try {
           assert.deepEqual(rows,wanted)
           assert(frame.includes(memory?'MEDIAN PEAK RSS  /  MiB':cpu?'CPU TIME  /  MS PER RUN':'WALL TIME  /  MS PER RUN'))
           assert.equal(new URL(href).searchParams.get('program'),program)
+          const play = new URL(href)
+          play.hash='play'
+          assert.equal(await page.getAttribute('#run-frame','href'),play.href)
+          assert((await page.textContent('#run-frame')).includes(program+'.rb'))
           if(program==='floats')assert(frame.includes('MANDELBROT'))
           if(mode==='releases'){
             const change=100*(medians[1]/medians[0]-1)

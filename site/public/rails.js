@@ -8,6 +8,15 @@ const names = {
   permissions: 'Permissions', diff: 'Diff + patch', grouping: 'Grouping',
   text: 'Text filters', keys: 'Nested keys', concern: 'Concern', inflector: 'Rails inflector', sorting: 'Issue sorting'
 }
+const tasks = {
+  permissions: 'Look up allowed actions, check two read permissions and list available project modules.',
+  diff: 'Compare two word lists for an issue update. Apply the patch to the original list.',
+  text: 'Remove indentation and collapse whitespace in a multiline project note.',
+  keys: 'Convert nested keys in an issue to strings and back to symbols, then check the result.',
+  grouping: 'Group 14 issue IDs into rows of four with padding and rows of five without it.',
+  concern: 'Build a ticket and format its label using methods from an ActiveSupport concern.',
+  inflector: 'Run underscore, tableize, classify and titleize on model and field names.'
+}
 const modes = [...document.querySelectorAll('[data-rails]')]
 
 function row(label, a, b, digits, ratio=false) {
@@ -31,7 +40,7 @@ function row(label, a, b, digits, ratio=false) {
     const change = ratio==='change'
     cell.textContent = change ? (b>a?'+':'')+fixed(100*(b/a-1),1)+'%' : fixed(b/a)+'×'
     if (change) cell.classList.add(b>a?'higher':'lower')
-    cell.title = change ? 'Change in time from the previous release' : 'blood-ruby time / CRuby time'
+    cell.title = change ? 'Change in time from the previous release' : 'Blood Ruby / CRuby'
     tr.append(cell)
   }
   return tr
@@ -44,10 +53,14 @@ function loadStatus(test, title) {
 }
 
 async function render() {
-  const response = await fetch('/blood-ruby/results/redmine.json')
-  if (!response.ok) throw new Error('Could not load the Redmine report')
-  const data = await response.json()
-  const history = await historyData
+  const get = async name => {
+    const response = await fetch('/blood-ruby/results/'+name+'.json')
+    if (!response.ok) throw new Error('Could not load '+name)
+    return response.json()
+  }
+  const [data, pages, suite, history] = await Promise.all([get('redmine'),get('pages'),get('redmine-vm'),historyData])
+  if (pages.sha256['bin/blood-ruby']!==data.sha256 || suite.inputs_sha256['/blood-ruby/blood-ruby']!==data.sha256)
+    throw new Error('Redmine reports cover different builds')
   const {tests, parser, versions, summary} = data
   const {direct, requests, replay} = summary
   document.querySelector('[data-rails="cpu"]').hidden = !direct.diff.ruby.cpu_us
@@ -59,6 +72,14 @@ async function render() {
   const diff = time => 100*(time/stock-1)
   const signed = n => (n>0?'+':'')+fixed(n,1)+'%'
   const query = new URLSearchParams(location.search)
+  const timers = [...document.querySelectorAll('[data-page-timer]')]
+  let timer = timers.find(btn=>btn.dataset.pageTimer===query.get('timer'))?.dataset.pageTimer || 'wall'
+  for (const button of timers) button.onclick=()=>{
+    timer = button.dataset.pageTimer
+    update('app')
+  }
+  const testsVM = suite.results['blood-ruby']
+  $('vm-tests').textContent = 'Blood Ruby and CRuby ran the same '+number(testsVM.tests)+' tests with '+number(testsVM.assertions)+' assertions in '+Object.keys(suite.suites).length+' Redmine files. Both had '+testsVM.failures+' failures, '+testsVM.errors+' errors and '+testsVM.skipped.length+' skips. The tests cover controllers, models, pagination and exports.'
   let selected = configs.find(btn=>btn.dataset.config===query.get('config'))?.dataset.config || 'adapter'
   $('rail-stock-time').textContent = fixed(stock,2)+' ms'
   for (const button of configs) {
@@ -70,14 +91,15 @@ async function render() {
     }
   }
   const labels = {redmine:'Redmine', activesupport:'ActiveSupport', railties:'Railties', installed_gems:'Installed gems (including Rails)'}
-  $('rails-label').textContent = `${data.utc.slice(0,10)} UTC / Redmine ${versions.redmine.split('.stable')[0]} / Rails ${versions.rails} / CRuby ${cruby} / SQLite ${versions.sqlite}`
+  $('rails-label').textContent = `${data.utc.slice(0,10)} UTC / Redmine ${versions.redmine.split('.stable')[0]} / Rails ${versions.rails} / CRuby ${cruby} with SQLite ${pages.summary.cruby.sqlite} / Blood Ruby ${pages.summary['blood-ruby'].version.split(' ')[1]} with SQLite ${pages.summary['blood-ruby'].sqlite}`
   $('parser-summary').textContent = 'Ruby files compiled by the VM — ' + Object.entries(parser)
     .map(([key, p])=>`${labels[key]||key} ${p.blood_ruby}/${p.ruby}`).join(', ')+'.'
   const load = data.load
   const notes = [loadStatus(load.active_support,'ActiveSupport with all core extensions'),
-    loadStatus(load.rails_stack,'Rails validation, caching, request parsing and type casts with the map adapter'),
-    loadStatus(load.redmine,'Stock app boot')]
-  if (load.redmine_map) notes.push(loadStatus(load.redmine_map,'Boot with the opt-in concurrent map adapter'))
+    loadStatus(load.rails_stack,'Rails validation, caching, request parsing and type casts'),
+    loadStatus(load.redmine,'Redmine boot without native adapters')]
+  notes.push('The VM handles synchronized reads in concurrent-ruby 1.3.8 automatically.')
+  if (load.redmine_without_map) notes.push(loadStatus(load.redmine_without_map,'Boot with both native adapters and the map fix disabled'))
   notes.push(loadStatus(load.inflector,'The Rails inflector'))
   if (load.gzip) notes.push(loadStatus(load.gzip,'The 11,000-byte ActiveSupport gzip round trip'))
   if (load.rouge) notes.push(loadStatus(load.rouge,'Ruby highlighting with Rouge'))
@@ -90,10 +112,11 @@ async function render() {
     $('load-summary').textContent += ` The two engines agreed on ${number(data.locales.values)} values from ${number(data.locales.files)} locale files and ${number(data.decimal.rows)} rows of BigDecimal ${data.decimal.version} results.`
   }
   $('adapter-summary').textContent = `Stock CRuby and CRuby with the adapter each ran ${number(checks.tests)} Redmine tests and ${number(checks.assertions)} assertions. Both had zero failures, zero errors and ${checks.skipped.length} skips.`
-  $('page-summary').textContent = `The median for six pages went from ${fixed(stock,1)} ms on stock CRuby to ${fixed(requests.adapter.six_pages_ms,1)} ms with the full adapter (${signed(diff(requests.adapter.six_pages_ms))}). Select Pages to isolate the YAML change.`
+  $('page-summary').textContent = `The median for six pages went from ${fixed(stock,1)} ms on stock CRuby to ${fixed(requests.adapter.six_pages_ms,1)} ms with the full adapter (${signed(diff(requests.adapter.six_pages_ms))}). Select CRuby + gem to isolate the YAML change.`
 
   const directButtons = [...document.querySelectorAll('[data-direct]')]
   let selection = directButtons.find(btn=>btn.dataset.direct===query.get('against'))?.dataset.direct || 'stock'
+  let selectedTask = query.get('task')
   let currentMode
   for (const button of directButtons) button.onclick=()=>{
     selection = button.dataset.direct
@@ -108,14 +131,64 @@ async function render() {
     for (const button of directButtons) button.setAttribute('aria-pressed', button.dataset.direct===selection)
     for (const btn of modes) btn.setAttribute('aria-pressed', btn.dataset.rails === mode)
     $('rail-configs').hidden = mode!=='pages'
-    let kicker, figure, caption, unit, task, note, rows
+    $('rail-timers').hidden = mode!=='app'
+    for (const button of timers) button.setAttribute('aria-pressed', button.dataset.pageTimer===timer)
+    $('rail-data').href = '/blood-ruby/results/'+(mode==='app'?'pages':'redmine')+'.json'
+    let kicker, figure, caption, unit, task, note, rows, focus
     const component = mode==='replay'||mode==='pages'||mode==='tags'
     $('rail-direct').hidden = !vm
-    $('rail-ratio').textContent = previous?'Change':'Time ratio'
-    $('rail-base').textContent = previous?'v0.11':'CRuby'
+    $('rail-ratio').textContent = previous?'Change':mode==='app'&&timer==='memory'?'RSS ratio':'Time ratio'
+    $('rail-base').textContent = previous?'v0.12':'CRuby'
     $('rail-ratio').hidden = component
     $('rail-values').closest('table').classList.toggle('direct',!component)
-    if (mode==='replay') {
+    if (mode==='app') {
+      const ref = pages.summary.cruby
+      const blood = pages.summary['blood-ruby']
+      const memory = timer==='memory'
+      const metric = timer==='cpu'?'cpu_ns':'ns'
+      const left = ref[metric]
+      const right = blood[metric]
+      const ratio = memory?blood.peak_rss_kib/ref.peak_rss_kib:right.warm/left.warm
+      figure = fixed(ratio)+'×'
+      if (memory) {
+        kicker = 'Peak resident memory / vs CRuby'
+        unit = 'Median MiB per process'
+        task = 'Scope'
+        caption = 'Peak physical memory over the full process, from loading Rails through the final response. Shared pages count toward each process.'
+        rows = [row('Peak RSS',ref.peak_rss_kib/1024,blood.peak_rss_kib/1024,1,true)]
+      } else {
+        const label = timer==='cpu'?'CPU':'wall'
+        kicker = 'Six warm pages / '+label+' time vs CRuby'
+        unit = 'Median '+label+' time in ms'
+        task = 'Stage or page'
+        caption = 'Blood Ruby served all six routes in '+fixed(right.warm/1e6,1)+' ms after warmup. CRuby took '+fixed(left.warm/1e6,1)+' ms. The totals use complete rounds of requests.'
+        rows = [['boot','Load Rails'],['first','First six'],['warm','Warm six']].map(([key,name])=>{
+          const tr = row(name,left[key]/1e6,right[key]/1e6,1,true)
+          tr.className = key==='warm'?'total':'stage'
+          return tr
+        })
+        const routes = {'/':'Home','/login':'Login','/projects':'Projects','/issues':'Issue list','/issues/1':'Issue 1','/projects/ecookbook':'eCookbook'}
+        for (const [path,elapsed] of Object.entries(left.routes)) {
+          const tr = row(routes[path]||path,elapsed/1e6,right.routes[path]/1e6,2,true)
+          tr.title = 'Warm GET '+path
+          rows.push(tr)
+        }
+      }
+      const responses = pages.order.flat().length * (pages.rounds+1) * Object.keys(left.routes).length
+      note = 'Blood Ruby ÷ CRuby. Above 1× means more '+(memory?'memory':'time')+'. Both served identical HTML for '+number(responses)+' responses after normalizing random form names. Each of '+pages.order.length+' process pairs used the same test data. Each process served six pages once and then repeated them '+pages.rounds+' times in rotating order. CRuby used SQLite '+ref.sqlite+' and Blood Ruby used '+blood.sqlite+'.'
+    } else if (mode==='issues') {
+      const rates = data.database_summary
+      const ref = rates.ruby
+      const blood = rates['blood-ruby']
+      const calls = data.database.issues
+      kicker = 'Active Record / time vs CRuby'
+      figure = fixed(blood.call_us/ref.call_us)+'×'
+      caption = 'One Rack request joins three tables and returns the same four open issues as JSON. This test uses Redmine fixtures and local Rails models.'
+      unit = 'Median ms per request'
+      task = 'Timer'
+      rows = [['Wall','call_us'],['CPU','cpu_us']].map(([name,key])=>row(name,ref[key]/1000,blood[key]/1000,3,true))
+      note = 'The endpoint runs a read-only SQLite query. Both VMs checked HTTP status, content type and response bytes. Each ran '+calls.warm_order.length+' processes with '+calls.warmup+' warmups and '+calls.rounds+' groups of '+calls.iterations+' requests. This excludes app boot and HTML rendering.'
+    } else if (mode==='replay') {
       const sample = replay.underscore
       kicker = 'CRuby + Blood / underscore'
       figure = fixed(sample.speedup)+'×'
@@ -136,7 +209,8 @@ async function render() {
       rows = [row('Wall',reference,current,2,true)]
       if (api.ruby.cpu_us) rows.push(row('CPU',api.ruby.cpu_us,api['blood-ruby'].cpu_us,2,true))
       unit = 'Median µs per request'
-      note = `Each call parses a nested query, sends JSON and checks the response. There is no database, template or Redmine boot. Blood Ruby preloads RubyGems, Monitor and its map adapter. Each engine ran in four processes, each with ${sample.warmup} warmups and ${sample.rounds} groups of ${sample.iterations} requests. Neither uses the ActiveSupport accelerator.`
+      note = `Each call parses a nested query and checks the response without a database, template or Redmine boot. Blood Ruby now loads Rails directly. Each engine ran in ${sample.warm_order.length} processes, each with ${sample.warmup} warmups and ${sample.rounds} groups of ${sample.iterations} requests. Neither uses the ActiveSupport accelerator.`
+      if (api.previous) note += ` With RubyGems, Monitor and the map adapter preloaded, 0.12 took ${fixed(api.previous.call_us)} µs. The change in wall time was ${signed(100*(current/api.previous.call_us-1))}.`
     } else if (mode==='tags') {
       const tags = summary.attributes
       kicker = 'CRuby + Blood / HTML attributes'
@@ -164,7 +238,8 @@ async function render() {
       const fresh = mode==='fresh'
       const metric = fresh?'process_ms':cpu?'cpu_us':'call_us'
       const engine = adapter?'blood-ruby+adapter':'blood-ruby'
-      const focus = adapter?'inflector':'diff'
+      const available = Object.keys(direct).filter(key=>direct[key][engine])
+      focus = available.includes(selectedTask) ? selectedTask : adapter?'inflector':'diff'
       const sample = direct[focus][engine][metric]
       const baseline = previous?'previous':'ruby'
       const stock = direct[focus][baseline][metric]
@@ -173,18 +248,32 @@ async function render() {
       figure = fixed(sample/stock)+'×'
       caption = `blood-ruby${adapter?' with the adapter':''} took ${fixed(sample,3)} ${scale} ${fresh?'from launch to exit':'per call after warmup'}. CRuby took ${fixed(stock,3)} ${scale}.`
       unit = fresh?'Median ms per process':cpu?'Main thread CPU µs per call':'Median wall µs per call'
-      task = 'Ruby code'
+      task = 'Select a task'
       if (adapter) {
         const bare = direct[focus]['blood-ruby'][metric]
         caption += ` The standalone VM took ${fixed(bare,3)} ${scale} without the adapter.`
       }
       if (previous) {
-        kicker = names[focus]+' / 0.11 → 0.12'
+        kicker = names[focus]+' / 0.12 → 0.13'
         figure = signed(100*(sample/stock-1))
         caption = `Standalone Blood Ruby went from ${fixed(stock,3)} to ${fixed(sample,3)} ${scale} ${fresh?'per process':'per call'}. Both versions ran without the ActiveSupport accelerator.`
       }
-      rows = Object.entries(direct).filter(([,r])=>r[engine]).map(([key,r])=>
-        row(names[key]||key,r[baseline][metric],r[engine][metric],3,previous?'change':true))
+      caption = tasks[focus]+' '+caption
+      rows = available.map(key=>{
+        const r = direct[key]
+        const tr = row(names[key],r[baseline][metric],r[engine][metric],3,previous?'change':true)
+        const button = document.createElement('button')
+        button.textContent = names[key]
+        button.dataset.railTask = key
+        button.setAttribute('aria-pressed',key===focus)
+        button.onclick = () => {
+          selectedTask = key
+          update(mode)
+          $('rail-values').querySelector('[aria-pressed="true"]').focus({preventScroll:true})
+        }
+        tr.cells[0].replaceChildren(button)
+        return tr
+      })
       const samples = data.samples.direct[focus].processes[engine]
       note = (previous?'A negative change means less time. ':'Time ratio = blood-ruby time / CRuby time. Above 1× means blood-ruby took longer. ')+
         (adapter?'Only tests run with the adapter are shown. ':'')+
@@ -195,23 +284,27 @@ async function render() {
     $('rail-figure').textContent = figure
     $('rail-figure').classList.toggle('lower',previous && figure.startsWith('-'))
     $('rail-caption').textContent = caption
-    $('rail-units').textContent = unit+' · lower is faster'
+    $('rail-units').textContent = unit+(mode==='app' && timer==='memory'?' · lower uses less memory':' · lower is faster')
     $('rail-task').textContent = task
-    $('rail-engine').textContent = mode==='pages'?configNames[selected]:component?'+ Adapter':previous?'v0.12':vm&&adapter?'VM + adapter':'blood-ruby'
+    $('rail-engine').textContent = mode==='pages'?configNames[selected]:component?'+ Adapter':previous?'v0.13':vm&&adapter?'VM + adapter':'Blood Ruby'
     $('rail-values').replaceChildren(...rows)
-    $('rail-note').textContent = note
+    $('rail-note').textContent = note+(mode==='app'&&timer==='memory'?'':' Bars compare times within each row.')
     if (mode === 'pages') pageHistory(history, data, selected)
     else $('page-history').hidden = true
     const target = new URL(location.pathname, location.origin)
     target.searchParams.set('rails',mode)
-    if (vm) target.searchParams.set('against',selection)
+    if (vm) {
+      target.searchParams.set('against',selection)
+      target.searchParams.set('task',focus)
+    }
     if (mode==='pages') target.searchParams.set('config',selected)
+    if (mode==='app') target.searchParams.set('timer',timer)
     target.hash = 'rails'
     $('rails-share').href = target
     $('rails-share').hidden = false
   }
   modes.forEach(button=>button.onclick=()=>update(button.dataset.rails))
-  update(modes.find(btn=>!btn.hidden && btn.dataset.rails===query.get('rails'))?.dataset.rails || 'replay')
+  update(modes.find(btn=>!btn.hidden && btn.dataset.rails===query.get('rails'))?.dataset.rails || 'app')
   document.querySelector('.rail-metrics').hidden = false
 }
 

@@ -265,7 +265,7 @@ try {
   await page.waitForSelector('#load-summary:not(:empty)')
   const components = await page.evaluate(async () => (await fetch('/blood-ruby/results/components.json')).json())
   assert.deepEqual(Object.keys(components).sort(), ['jruby','ruby','truffleruby'])
-  const adapterHistory = await page.evaluate(async () => (await fetch('/blood-ruby/results/adapters-v0.11.0.json')).json())
+  const adapterHistory = await page.evaluate(async () => (await fetch('/blood-ruby/results/adapters-v0.12.0.json')).json())
   const changeText = (stock, enabled) => (enabled < stock ? '−' : '+') +
     Math.abs((enabled / stock - 1) * 100).toFixed(1) + '%'
   async function checkHistory(id, old, current) {
@@ -277,7 +277,7 @@ try {
     const changes = [old, current].map(pair => changeText(...pair))
     assert.deepEqual(await panel.locator('tbody td:last-child').allTextContents(), changes)
     for (const value of changes) assert((await summary.textContent()).includes(value))
-    assert((await panel.locator('a').getAttribute('href')).includes('/v0.11.0/results/'))
+    assert((await panel.locator('a').getAttribute('href')).includes('/v0.12.0/results/'))
   }
   for (const [host, run] of Object.entries(components)) {
     await page.click('[data-host="'+host+'"]')
@@ -312,6 +312,10 @@ try {
       const range = Math.min(...ratios).toFixed(2)+'× to '+Math.max(...ratios).toFixed(2)+'×'
       const count = ratios.filter(n => n > 1).length
       assert.ok((await page.textContent('#assay-method')).startsWith(`The gem was faster in ${count} of ${run.pairs} pairs (${range}).`))
+      if (name==='issue_card') {
+        assert((await page.textContent('#assay-method')).includes(current.inputs+' Redmine issue titles'))
+        assert((await page.textContent('#assay-method')).includes('all five calls for one card'))
+      }
       if (old) {
         assert.equal(old.inputs_sha256, current.inputs_sha256)
         assert.equal(old.outputs_sha256, current.outputs_sha256)
@@ -360,11 +364,54 @@ try {
   const detail = await page.textContent('#load-summary')
   assert(detail.includes(formatted(progress.locales.values)))
   assert(detail.includes('BigDecimal '+progress.decimal.version))
-  assert(detail.includes('opt-in concurrent map adapter'))
+  assert(detail.includes('synchronized reads in concurrent-ruby'))
+  assert(detail.includes('Redmine boot without native adapters'))
+  if (!progress.load.redmine.match) assert(detail.includes('nokogiri/nokogiri'))
   assert(progress.load.gzip.match && detail.includes('gzip round trip passed'))
   assert(progress.load.concurrent_map.match)
   assert(progress.load.rouge.match && detail.includes('Ruby highlighting with Rouge passed'))
   assert((await page.textContent('#parser-summary')).includes('Installed gems'))
+  const [standalone, suite] = await page.evaluate(() => Promise.all(['pages','redmine-vm'].map(async id =>
+    (await fetch('/blood-ruby/results/'+id+'.json')).json())))
+  assert.equal(standalone.sha256['bin/blood-ruby'], progress.sha256)
+  for (const engine of Object.values(standalone.summary)) {
+    assert((await page.textContent('#rails-label')).includes('SQLite '+engine.sqlite))
+  }
+  const vmRuns = suite.results['blood-ruby']
+  const claims = await page.textContent('#vm-tests')
+  for (const key of ['tests','assertions']) assert(claims.includes(formatted(vmRuns[key])))
+  assert.equal(await page.getAttribute('[data-rails="app"]','aria-pressed'),'true')
+  for (const timer of ['wall','cpu','memory']) {
+    await page.click('[data-page-timer="'+timer+'"]')
+    const memory = timer==='memory'
+    const metric = timer==='wall'?'ns':'cpu_ns'
+    const {cruby:a,'blood-ruby':b} = standalone.summary
+    const ratio = memory?b.peak_rss_kib/a.peak_rss_kib:b[metric].warm/a[metric].warm
+    assert.equal(await page.textContent('#rail-figure'),ratio.toFixed(2)+'×')
+    const row = (a,b,digits)=>[a.toFixed(digits),b.toFixed(digits),(b/a).toFixed(2)+'×']
+    const expected = memory ? [row(a.peak_rss_kib/1024,b.peak_rss_kib/1024,1)] : [
+      ...['boot','first','warm'].map(key=>row(a[metric][key]/1e6,b[metric][key]/1e6,1)),
+      ...Object.keys(a[metric].routes).map(route=>row(a[metric].routes[route]/1e6,b[metric].routes[route]/1e6,2))
+    ]
+    assert.deepEqual(await page.locator('#rail-values tr').evaluateAll(rs=>rs.map(r=>
+      [...r.querySelectorAll('td')].map(td=>td.textContent))), expected)
+    const link = new URL(await page.getAttribute('#rails-share','href'))
+    assert.equal(link.searchParams.get('rails'),'app')
+    assert.equal(link.searchParams.get('timer'),timer)
+    assert.equal(await page.getAttribute('#rail-data','href'),'/blood-ruby/results/pages.json')
+    for (const width of [320,390,720,970,1440]) {
+      await page.setViewportSize({width,height:800})
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,timer+' rails overflow')
+      assert(await page.locator('#rail-values td').evaluateAll(cells=>cells.every(td=>td.scrollWidth<=td.clientWidth+1)))
+    }
+  }
+  await page.click('[data-rails="issues"]')
+  assert.equal(await page.getAttribute('#rail-data','href'),'/blood-ruby/results/redmine.json')
+  assert.equal(await page.isVisible('#rail-timers'),false)
+  const rates = progress.database_summary
+  assert.equal(await page.textContent('#rail-figure'),(rates['blood-ruby'].call_us/rates.ruby.call_us).toFixed(2)+'×')
+  assert.equal(await page.locator('#rail-values tr').count(),2)
+  await page.click('[data-rails="replay"]')
   assert.equal(await page.textContent('#rail-figure'), progress.summary.replay.underscore.speedup.toFixed(2)+'×')
   for (const metric of ['pages','fresh','warm','cpu','replay']) {
     await page.setViewportSize({width:1180,height:820})
@@ -422,18 +469,36 @@ try {
       }
       await page.click('[data-direct="previous"]')
       const pair = Object.values(progress.summary.direct)
-      assert.equal(await page.textContent('#rail-base'),'v0.11')
-      assert.equal(await page.textContent('#rail-engine'),'v0.12')
+      assert.equal(await page.textContent('#rail-base'),'v0.12')
+      assert.equal(await page.textContent('#rail-engine'),'v0.13')
       const comparison = new URL(await page.getAttribute('#rails-share','href'))
       assert.equal(comparison.hash,'#rails')
       assert.equal(comparison.searchParams.get('rails'),metric)
       assert.equal(comparison.searchParams.get('against'),'previous')
+      assert.equal(comparison.searchParams.get('task'),'diff')
       assert.deepEqual(await page.locator('#rail-values tr').evaluateAll(rs=>rs.map(r=>
         [...r.querySelectorAll('td')].map(td=>td.textContent))), pair.map(r=>{
         const a = r.previous[key], b = r['blood-ruby'][key]
         return [a.toFixed(3), b.toFixed(3), (b>a?'+':'')+(100*(b/a-1)).toFixed(1)+'%']
       }))
+      const tasks = page.locator('[data-rail-task]')
+      assert.equal(await tasks.count(),Object.keys(progress.summary.direct).length)
+      for (const [task, values] of Object.entries(progress.summary.direct)) {
+        const control = page.locator('[data-rail-task="'+task+'"]')
+        await control.press('Enter')
+        assert.equal(await control.getAttribute('aria-pressed'),'true')
+        assert(await control.evaluate(b=>b===document.activeElement))
+        const target = new URL(await page.getAttribute('#rails-share','href'))
+        assert.equal(target.searchParams.get('task'),task)
+        assert((await page.textContent('#rail-caption')).includes(values['blood-ruby'][key].toFixed(3)))
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320,task+' overflow')
+      }
+      await page.click('[data-rail-task="keys"]')
+      await page.click('[data-direct="adapter"]')
+      assert.equal(await page.getAttribute('[data-rail-task="keys"]','aria-pressed'),'true')
+      assert((await page.textContent('#rail-caption')).includes('strings and back to symbols'))
       await page.click('[data-direct="stock"]')
+      await page.click('[data-rail-task="diff"]')
     }
     for (const width of [320,375,720,940,1440]) {
       await page.setViewportSize({width,height:800})

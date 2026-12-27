@@ -163,6 +163,10 @@ footer{border-top:1px solid var(--rule);height:112px;justify-content:start}
 .options p{font-size:14px;color:var(--muted)}
 .options a{font-size:13px;color:var(--red)}
 .options a:hover{color:var(--paper)}
+.program-links{display:flex;flex-wrap:wrap;gap:8px 22px}
+#try-program{color:var(--paper);border-bottom:1px solid var(--red)}
+#try-program:hover,#check-output.mismatch{color:var(--red)}
+#program-check:not([hidden]){overflow-wrap:anywhere;border-left:2px solid var(--red);padding-left:13px}
 #sample{font:18px var(--mono);padding:12px 28px 12px 14px;cursor:pointer;background:#191617;color:var(--paper);border:1px solid var(--rule);border-radius:0;width:100%}
 #sample:hover{border-color:var(--red)}
 #units{margin-bottom:22px}
@@ -211,6 +215,10 @@ progress::-moz-progress-bar{background:repeating-linear-gradient(-55deg,currentC
 .run-label:empty{display:none}
 .rails-status{display:grid;grid-template-columns:1fr 1fr;gap:7%;margin:30px 0 46px}
 .rails-status p,#rail-caption{overflow-wrap:anywhere;color:var(--muted);font-size:14px;margin-top:11px}
+.rail-details{margin-top:13px}
+.rail-details summary{font:12px/1.7 var(--mono);color:var(--paper);cursor:pointer}
+.rail-details summary:hover,.rail-details[open] summary{color:var(--red)}
+.rail-details a{margin-top:14px}
 .rails-status h3::before{content:"";display:inline-block;width:.53em;height:.53em;background:var(--ink);transform:rotate(45deg);margin:0 .85em .1em .1em}
 #rail-configs:not([hidden]){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);border-bottom:0;font:12px/1.5 var(--mono)}
 #rail-configs>*{background:#141111;padding:14px 16px;color:var(--muted);text-align:left}
@@ -219,12 +227,24 @@ progress::-moz-progress-bar{background:repeating-linear-gradient(-55deg,currentC
 #rail-configs button[aria-pressed=true]{color:var(--red);background:#241211;box-shadow:inset 0 3px currentColor}
 #rail-configs [aria-pressed=true] span{color:inherit}
 @media(max-width:680px){#rail-configs:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr));font-size:11px}#rail-configs>*{padding:10px 9px}#rail-configs span{font-size:15px}}
-#rail-direct:not([hidden]){display:flex;gap:22px;font:13px var(--mono);align-items:center;margin:8px 0 16px}
-#rail-direct button{padding:7px 0;color:var(--dim)}
-#rail-direct [aria-pressed=true]{color:var(--paper);border-bottom:2px solid var(--red)}
-#rail-direct button:hover{color:var(--red)}
+:is(#rail-direct,#rail-timers):not([hidden]){display:flex;gap:22px;font:13px var(--mono);align-items:center;margin:8px 0 16px}
+:is(#rail-direct,#rail-timers) button{padding:7px 0;color:var(--dim)}
+:is(#rail-direct,#rail-timers) [aria-pressed=true]{color:var(--paper);border-bottom:2px solid var(--red)}
+:is(#rail-direct,#rail-timers) button:hover{color:var(--red)}
 .rail-chart .direct th:first-child{width:31%}
+#rail-values .total{border-block:1px solid var(--rule);background:#1b1211}
+#rail-values .total th{color:var(--paper)}
+#rail-values th:has([data-rail-task]){padding-block:0}
+#rail-values [data-rail-task]{display:block;text-align:left;width:100%;padding:10px 0;text-decoration:underline dotted var(--dim);text-underline-offset:4px}
+#rail-values [data-rail-task]:is(:hover,:focus-visible){color:var(--red);text-decoration-color:currentColor}
+#rail-values [data-rail-task][aria-pressed=true]{color:var(--paper);text-decoration:underline 2px var(--red)}
+#rail-values tr:has([data-rail-task][aria-pressed=true]){background:linear-gradient(to right,transparent,#211010 55%,transparent)}
+#rail-values .stage th{color:var(--paper)}
+#rail-values .total+tr th,#rail-values .total+tr td{padding-top:21px}
+#rail-values tr:is(.stage,.total) progress{display:none}
 .rail-chart .direct th{overflow-wrap:anywhere}
+.rail-chart .direct thead th:not(:first-child){padding-left:8px;text-wrap:balance}
+.rail-chart .direct td:nth-of-type(2) progress{color:var(--red)}
 .rail-chart .direct td{padding-left:5px}
 @media(max-width:480px){.rail-chart .direct th:first-child{width:28%}.rail-chart .direct th{font-size:11px}}
 .rail-sheet{border-block:1px solid var(--rule);display:grid;grid-template-columns:34% 1fr;gap:7%;align-items:center;padding:34px 0}
@@ -518,9 +538,9 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
   .delta-key{font-size:9px;letter-spacing:.04em}
   #delta-figure{font-size:64px}
 }
-#rails .tabs,#rail-direct:not([hidden]){flex-wrap:wrap;row-gap:6px}
+#rails .tabs,:is(#rail-direct,#rail-timers):not([hidden]){flex-wrap:wrap;row-gap:6px}
 .rail-chart td.lower,#rail-figure.lower{color:var(--paper)}
-@media(max-width:520px){#rail-direct:not([hidden]){gap:7px 14px;font-size:11px}}
+@media(max-width:520px){:is(#rail-direct,#rail-timers):not([hidden]){gap:7px 14px;font-size:11px}}
 #time-source:not([hidden]){display:flex;gap:19px;margin:-5px 0 16px;align-items:baseline}
 #time-source button{color:var(--dim);font-size:13px;padding:2px 0 5px;border-bottom:2px solid transparent}
 #time-source button:hover{color:var(--red)}

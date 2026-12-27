@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the actual release tree before upload, including archived contents."""
 
+import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -10,6 +11,9 @@ import sys
 import tarfile
 from statistics import median
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--native-archive", type=Path, help="Check the optional Linux package against the page samples")
+args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 dist = root / "site" / "dist"
 files = dist / "files"
@@ -29,6 +33,34 @@ def results(name):
     content = (dist / "results" / source.name).read_bytes()
     check(content == source.read_bytes(), source.name)
     return json.loads(content)
+
+
+def check_native_archive(path, pages):
+    # This download is hosted on GitHub, outside the site's files/ directory.
+    with tarfile.open(path) as bundle:
+        items = {}
+        for member in bundle:
+            name = member.name.removeprefix("blood-ruby/")
+            check(name != member.name and name == Path(name).as_posix() and
+                  not Path(name).is_absolute() and ".." not in Path(name).parts and
+                  name not in items and member.isfile(), f"archive member {member.name}")
+            executable = name.startswith(("bin/", "tools/"))
+            check(member.mode == (0o755 if executable else 0o644), f"archive mode {name}")
+            items[name] = bundle.extractfile(member).read()
+    sums = items.pop("SHA256SUMS").decode()
+    check(sums == "".join(f"{digest(blob)}  {name}\n" for name, blob in sorted(items.items())),
+          "adapter archive checksums")
+    programs = {key: sha for key, sha in pages["sha256"].items() if key.startswith("bin/")}
+    check({name: digest(blob) for name, blob in items.items() if name.startswith("bin/")} == programs,
+          "packaged Redmine interpreter and native libraries")
+    for name, local in (("README.md", "docs/linux.md"), ("tools/with-adapters", "tools/with-adapters"),
+                        ("notices/native/Cargo.lock", "ext/commonmarker/Cargo.lock")):
+        check(items[name] == (root / local).read_bytes(), f"archive {local}")
+    check(all(name in programs or name in ("README.md", "tools/with-adapters") or
+              name.startswith("notices/") for name in items), "unexpected adapter archive file")
+    for notice in (root / "notices").iterdir():
+        if notice.is_file():
+            check(items["notices/" + notice.name] == notice.read_bytes(), f"archive {notice.name}")
 
 
 with tarfile.open(files / "blood-ruby-linux-x64.tar.gz") as archive:
@@ -54,8 +86,8 @@ history = baseline["changes"]
 check(history["binary_sha256"] == digest(binary) and history["utc"] == spec["utc"] and
       history["current_sha256"] == digest((root / "results/rubyspec-examples.json").read_bytes()),
       "RubySpec changes belong to this run")
-# Pinned rubyspec-examples.json from the previous GitHub release.
-check(history["previous_sha256"] == "49da7b7f96dade4984dc0405190ac36df55f1b120f7986a9be1360a150d09b22",
+# Pinned rubyspec-examples-v0.12.0.json from the 0.13 release, using the same harness.
+check(history["previous_sha256"] == "1cf25442839a72b610ae42998120543e32166e060d4e978ad08970cbd3af29e5",
       "RubySpec example baseline digest")
 check(history["files"].keys() <= examples.keys(), "RubySpec changes inventory")
 gained = lost = more = fewer = 0
@@ -83,6 +115,12 @@ for path, rows in examples.items():
 check([gained, lost, more, fewer] == [history[key] for key in (
       "new_passes", "lost_passes", "more_expectations", "fewer_expectations")], "RubySpec change totals")
 paired = [results(name) for name in ("single", "batch")]
+programs = json.loads((dist / "results/programs.json").read_bytes())
+expected = json.loads((root / "bench/expected.json").read_bytes())
+check(programs.keys() == expected.keys() == paired[0]["samples"].keys(), "Playground program inventory")
+for key, program in programs.items():
+    check(digest(program["source"].encode()) == paired[0]["programs_sha256"][key] and
+          program["expected"] == expected[key], f"Playground benchmark {key}")
 for data in paired:
     before = data["previous"]
     check(before["sha256"] == old["binary_sha256"] and
@@ -104,8 +142,9 @@ tag = "v" + paired[0]["versions"]["blood-ruby"].split()[1]
 check(tag == "v" + spec["versions"]["blood-ruby"]["runtime"], "Release version")
 index = (dist / "index.html").read_text()
 for path in ("releases/tag/" + tag, f"tree/{tag}/results", f"tree/{tag}/tools",
-             *(f"blob/{tag}/results/{name}.md" for name in ("rubyspec", "redmine", "components"))):
+             *(f"blob/{tag}/results/{name}.md" for name in ("rubyspec", "redmine", "components", "pages"))):
     check(f'https://github.com/Spaceghost/blood-ruby/{path}"' in index, f"Release link {path}")
+check(f'/releases/download/{tag}/blood-ruby-linux-x64-adapters.tar.gz"' in index, "Native adapter download")
 check(f'/tree/{tag}/results"' in (dist / "live.html").read_text(), "Benchmark film report")
 check(paired[0]["executables_sha256"] == paired[1]["executables_sha256"] == results("bootstrap")["executables_sha256"],
       "All engines use identical binaries for both runs and bootstrap")
@@ -114,10 +153,11 @@ check(append["workload"] == "benchmark-append.rb" and
       append["sha256"] == digest((root / "tools" / append["workload"]).read_bytes()), "append workload")
 check([run["sha256"] for run in append["engines"].values()] ==
       [old["binary_sha256"], spec["binary_sha256"]], "append interpreters")
+check(append["order"] == "alternating pairs", "append pairing")
 for run in append["engines"].values():
     check(set(run["bytes"]) == {"5000", "10000", "20000"}, "append sizes")
     for point in run["bytes"].values():
-        check(len(point["seconds"]) == append["runs"] == 5 and min(point["seconds"]) > 0 and
+        check(len(point["seconds"]) == append["runs"] == 32 and min(point["seconds"]) > 0 and
               round(median(point["seconds"]) * 1000, 4) == point["median_ms"], "append samples")
 check(old["binary_sha256"] != spec["binary_sha256"] and old["harness"] == spec["harness"],
       "RubySpec rerun identity")
@@ -132,7 +172,40 @@ check(rails["sha256"] == digest(binary), "Redmine interpreter")
 rail_report = runpy.run_path(str(root / "tools/rails/report.py"))
 check(rails["previous"]["sha256"] == old["binary_sha256"] and
       rails["previous"]["version"] == paired[0]["previous"]["version"], "Previous Rails binary")
-for name in ("controller", "attributes", "replay"):
+sys.path.insert(0, str(root / "tools/rails"))
+page_report = runpy.run_path(str(root / "tools/rails/pages.py"))
+pages = results("pages")
+if args.native_archive:
+    check_native_archive(args.native_archive, pages)
+check(page_report["markdown"](pages) == (root / "results/pages.md").read_text(), "Standalone pages report")
+tests = results("redmine-vm")
+vm = tests["results"]["blood-ruby"]
+check(vm == tests["results"]["cruby"] and vm["tests"] == sum(s["tests"] for s in tests["suites"].values()) and
+      len(tests["suites"]) == 6 and vm["tests"] > 1000 and vm["assertions"] > 4000 and
+      not (vm["errors"] or vm["failures"] or tests["network"] or tests["components"]), "Standalone Redmine tests")
+check(pages["image"] == tests["image"] and pages["cpu"] == rails["cpu"], "Matching page setup")
+for runtime, info in pages["summary"].items():
+    check(info["version"] == tests["versions"][runtime], "Standalone engine versions")
+check(tests["versions"]["blood-ruby"] == paired[0]["versions"]["blood-ruby"] and
+      tests["versions"]["cruby"] == rails["versions"]["ruby"], "Standalone Ruby releases")
+manifest = tests["inputs_sha256"]
+for path in page_report["FILES"]:
+    sha = pages["sha256"][path]
+    if path.startswith("bin/"):
+        check(sha == manifest["/blood-ruby/" + Path(path).name], f"Same VM and adapters in Redmine tests {path}")
+    if not path.endswith(".so"):
+        check(sha == digest((root / path).read_bytes()), path)
+check(manifest["Gemfile.lock"] == rails["lock_sha256"] and
+      manifest["/work/rails/container.sh"] == pages["sha256"]["tools/rails/container.sh"],
+      "Matching Redmine inputs")
+db = rails["database"]
+check(db["binary_sha256"] == digest(binary) and db["ruby"] == rails["versions"]["ruby"] and
+      rail_report["database_summary"](db) == rails["database_summary"], "Active Record comparison")
+for key, name in (("ruby", "cruby"), ("blood-ruby", "blood-ruby")):
+    check(db["sqlite"]["library"][key]["sqlite"] == pages["summary"][name]["sqlite"], "SQLite library")
+check(rail_report["controller_summary"](rails["samples"]["controller"], rails["previous"]) ==
+      rails["summary"]["controller"], "Rails controller medians")
+for name in ("attributes", "replay"):
     # Recompute timings from the samples actually being published.
     check(rail_report[f"{'attribute' if name == 'attributes' else name}_summary"](rails["samples"][name]) ==
           rails["summary"][name], f"Rails {name} medians")
@@ -161,11 +234,11 @@ check(all(rails["load"][probe]["match"] for probe in ("active_support", "rails_s
 deps = rails["parser"]["installed_gems"]
 check(deps["blood_ruby"] == deps["ruby"] > 0, "Ruby syntax in installed gem libraries")
 check((dist / "blood-ruby.wasm").read_bytes() == (root / "bin/blood-ruby.wasm").read_bytes(), "WASI")
-old_adapters = results("adapters-v0.11.0")
-check(digest((dist / "results/adapters-v0.11.0.json").read_bytes()) ==
-      "b2e53d9de2f742650bd4027d0065eb68aa33d0c97b191cfdcb900bfbf77e5459", "0.11 adapter snapshot")
+old_adapters = results("adapters-v0.12.0")
+check(digest((dist / "results/adapters-v0.12.0.json").read_bytes()) ==
+      "37cfd0e380999b3a4546db270912b41de4ded7fbf0d12fb3cae720fab882939e", "0.12 adapter snapshot")
 check(old_adapters["pages"]["routes"] == list(rails["summary"]["requests"]["stock"]["pages"]),
-      "Redmine route list changed since 0.11")
+      "Redmine route list changed since 0.12")
 components = results("components")
 check(set(components) == {"ruby", "jruby", "truffleruby"}, "component engines")
 gems = dict(rails["gems"])
@@ -213,11 +286,12 @@ for line in (files / "SHA256SUMS").read_text().splitlines():
 check(listed == {path.name for path in files.iterdir() if path.name != "SHA256SUMS"}, "SHA256SUMS")
 with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
     expected_sources = [p.relative_to(root).as_posix()
-                        for pattern in ("src/*.blood", "tests/*.blood", "lib/**/*.rb", "ext/blood_ruby_inflector/*.rb",
+                        for pattern in ("src/*.blood", "src/*.c", "ext/*/adapter.c", "ext/bcrypt/compat/ruby/*.h",
+                                        "ext/commonmarker/Cargo.*", "ext/commonmarker/src/*.rs", "tests/*.blood", "lib/**/*.rb", "ext/blood_ruby_inflector/*.rb",
                                         "ext/blood_ruby_inflector/*.c", "ext/blood_ruby_inflector/*.blood.in",
                                         "tools/test-*.rb", "tools/test_*.py", "tools/rails/*.rb", "tools/rails/*.py", "results/*.md", "results/*.json")
                         for p in root.glob(pattern)]
-    for path in (*expected_sources, "package.blood", "package.lock", "tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/check-context", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py", "tools/rubyspec/examples.py", "notices/RubySpec-LICENSE.txt",
+    for path in (*expected_sources, "package.blood", "package.lock", "tools/build-adapter", "tools/with-adapters", "tools/package-native.py", "docs/linux.md", "tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/check-context", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py", "tools/rubyspec/examples.py", "notices/RubySpec-LICENSE.txt",
                  "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/decimal.rb", "tools/rails/locales.rb", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
                  "tools/benchmark-append.rb", "tools/compare-append.py", "docs/components.md",
                  "tools/compare-components.py", "motion/blood-motion.gemspec",
@@ -229,4 +303,4 @@ with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
     for entry in source.getmembers():
         check((entry.isfile() or entry.isdir()) and not entry.name.startswith("/") and ".." not in Path(entry.name).parts, entry.name)
         check("/.env" not in entry.name and "/.git/" not in entry.name, entry.name)
-print("Verified native and browser files, seven result sets, component gems, source archive and checksums")
+print("Verified native and browser files, benchmark reports, component gems, source archive and checksums")

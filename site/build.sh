@@ -6,7 +6,16 @@ export LC_ALL=C
 if [[ ${1:-} != --skip-compile ]]; then make build wasm; fi
 dir=site/dist
 mkdir -p "$dir/files" "$dir/results"
-cp results/{single,batch,bootstrap,redmine,components,adapters-v0.11.0,rubyspec,append}.json "$dir/results/"
+cp results/{single,batch,bootstrap,redmine,redmine-vm,pages,components,adapters-v0.12.0,rubyspec,append}.json "$dir/results/"
+python3 - "$dir/results/programs.json" <<'PY'
+from pathlib import Path
+import json, sys
+
+expected = json.loads(Path("bench/expected.json").read_text())
+programs = {name: {"source": Path(f"bench/{name}.rb").read_text(), "expected": output}
+            for name, output in expected.items()}
+Path(sys.argv[1]).write_text(json.dumps(programs, separators=(",", ":")) + "\n")
+PY
 python3 tools/rubyspec/examples.py --site "$dir/results"
 cp -a site/public/. "$dir/"
 # Keep the archive available when a new announcement goes live. Each cut has
@@ -33,10 +42,10 @@ tools/build-components.sh
 mkdir -p "$dir/gems"
 # Use the exact platform binaries measured by the component benchmark.
 # Run tools/build-components.sh --platforms to prepare a new release.
-for name in blood-ruby-activesupport-0.12.0.gem blood-ruby-inflector-0.12.0{,-java,-x86_64-linux-gnu}.gem; do
+for name in blood-ruby-activesupport-0.13.0.gem blood-ruby-inflector-0.13.0{,-java,-x86_64-linux-gnu}.gem; do
     file="pkg/components/$name"
     if [[ ! -f "$file" ]]; then
-        curl -fLsS --retry 3 "https://github.com/Spaceghost/blood-ruby/releases/download/v0.12.0/$name" -o "$file.part"
+        curl -fLsS --retry 3 "https://github.com/Spaceghost/blood-ruby/releases/download/v0.13.0/$name" -o "$file.part"
         mv "$file.part" "$file"
     fi
     python3 - "$file" <<'PY'
@@ -58,11 +67,13 @@ tar "${opts[@]}" -cf - notices -C bin blood-ruby | gzip -n > "$dir/files/blood-r
 src_metadata=$(mktemp -d)
 trap 'rm -r "$src_metadata"' EXIT
 sed 's|(site/public/blood-ruby.png)|(https://spacegho.st/blood-ruby/blood-ruby.png)|' README.md > "$src_metadata/README.md"
-sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
-         bench/*.rb bench/expected.json results/*.json results/*.md tools/*.sh tools/*.py tools/*.rb tools/stdlib-gems.sha256 tools/zruby-revision tools/release tools/portable-cc
+sources=(Makefile package.blood package.lock notices src/*.blood src/*.c tests/*.blood
+         bench/*.rb bench/expected.json results/*.json results/*.md tools/*.sh tools/*.py tools/*.rb tools/stdlib-gems.sha256 tools/zruby-revision tools/build-adapter tools/with-adapters tools/release tools/portable-cc
          tools/rubyspec/{run,compare,check-context,*.rb,*.py,README.md}
          tools/rails/{redmine,Redmine.lock,*.sh,*.rb,*.py,README.md} docs/*.md blood-ruby-*.gemspec lib/*.rb lib/blood_ruby/*.rb
          ext/blood_ruby_inflector/{*.rb,*.c,*.blood.in} gem/RELEASE.md
+         ext/{prism,bcrypt,nokogiri}/adapter.c ext/bcrypt/compat/ruby/util.h
+         ext/commonmarker/{Cargo.toml,Cargo.lock,src/lib.rs}
          film/{README.md,*.sh,*.rb,*.py,*.mjs,*.in,*.ffgraph,*.frag,*.glsl,*.c,clang,Containerfile,contact.flac}
          site/public/{film/announce.rb.txt,live.html,live.css,reel.js,webm.js,cut.js,optics.js,favicon.svg,mark.svg,fonts/*}
          motion/*.gemspec motion/README.md motion/examples/*.rb motion/lib/*.rb motion/lib/blood_motion/*.rb motion/test/*.rb motion/exe/*
