@@ -9,6 +9,17 @@ if [[ -x "$cache/ruby/bin/ruby" ]]; then export PATH="$cache/ruby/bin:$PATH"; fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/files.rb" <<'RUBY'
+require "fileutils"
+File.binwrite("seed.txt","xyz\x00".b * 17000)
+FileUtils.copy_file("seed.txt", "big.txt")
+p [FileUtils.compare_file("seed.txt","big.txt"),FileUtils.identical?("seed.txt","big.txt")]
+File.open("big.txt","ab"){|out|out.write("x")}
+p FileUtils.cmp("seed.txt","big.txt")
+File.binwrite("big.txt","xyz\x00".b * 16999 + "xyz!")
+p FileUtils.compare_file("seed.txt","big.txt")
+require "stringio"
+p FileUtils.compare_stream(StringIO.new("abcdef"),StringIO.new("abcdeg"))
+FileUtils.rm_f(["seed.txt","big.txt"])
 p [File.respond_to?(:utime), File.respond_to?(:lutime), File.utime(1,2), File.utime(nil,nil)]
 f = "brutime"
 g = "brutime-copy"

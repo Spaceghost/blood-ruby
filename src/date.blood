@@ -144,6 +144,95 @@ class Date
     end
     alias xmlschema iso8601
 
+    # Return date fragments without constructing a Date. In particular a
+    # calendar-invalid day is still useful to callers doing their own checks.
+    def _parse(text, comp = true, limit: 128)
+      unless text.is_a?(String)
+        source = text
+        text = String.try_convert(text)
+        raise TypeError, "no implicit conversion of #{source.nil? ? 'nil' : source.class} into String" unless text
+      end
+      if limit && text.bytesize > limit
+        raise ArgumentError, "string length (#{text.bytesize}) exceeds the limit #{limit}"
+      end
+      value = text.strip
+      parts = {}
+      if (day = /\A([a-z]{3})[a-z]*\b,?\s*/i.match(value))
+        index = ABBR_DAYNAMES.index(day[1].capitalize)
+        if index
+          parts[:wday] = index
+          value = day.post_match
+        end
+      end
+      if (clock = /(?:\A|[tT\s])(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:[.,](\d+))?)?(?:\s*([ap]m))?(?:\s*([+-]\d\d(?::?\d\d)?|[a-z]+))?/i.match(value))
+        value = (clock.pre_match + " " + clock.post_match).strip
+        parts[:zone] = clock[6] if clock[6]
+        hour = clock[1].to_i
+        hour = hour % 12 + (clock[5].downcase == "pm" ? 12 : 0) if clock[5]
+        parts[:hour] = hour
+        parts[:min] = clock[2].to_i
+        parts[:sec] = clock[3].to_i if clock[3]
+        parts[:sec_fraction] = Rational(clock[4].to_i, 10**clock[4].size) if clock[4]
+      end
+
+      if m = /\A([+-]?\d+)[\/.-](\d{1,2})[\/.-](\d+)\z/.match(value)
+        year, month, day = m[1], m[2], m[3]
+        year, day = day, year if day.size >= 3 && year.size < 3
+        parts[:year] = __fragment_year(year, comp)
+        parts[:mon] = month.to_i
+        parts[:mday] = day.to_i
+      elsif m = /\A([+-]?\d{2,})-?W(\d\d)(?:-?(\d))?\z/i.match(value)
+        parts[:cwyear] = __fragment_year(m[1], comp)
+        parts[:cweek] = m[2].to_i
+        parts[:cwday] = m[3].to_i if m[3]
+      elsif m = /\A([+-]?\d{4})-?(\d{3})\z/.match(value)
+        parts[:year] = m[1].to_i
+        parts[:yday] = m[2].to_i
+      elsif m = /\A(\d{8}|\d{6}|\d{4}|\d{2})([+-]\d\d(?::?\d\d)?)?\z/.match(value)
+        digits = m[1]
+        parts[:year] = __fragment_year(digits[0...-4], comp) if digits.size > 4
+        parts[:mon] = digits[-4, 2].to_i if digits.size >= 4
+        parts[:mday] = digits[-2, 2].to_i
+        parts[:zone] = m[2] if m[2]
+      elsif m = /\A(?:(\d{1,2})[\s-]+)?([a-z]{3})[a-z]*(?:[\s-]+(\d{1,2})\b)?(?:,?[\s-]+(\d{2,4}))?/i.match(value)
+        month = ABBR_MONTHNAMES.index(m[2].capitalize)
+        if month
+          day = m[1] || m[3]
+          year = m[4] || (m[1] && m[3])
+          parts[:year] = __fragment_year(year, comp) if year
+          parts[:mon] = month
+          parts[:mday] = day.to_i if day
+        end
+      end
+      if (zone = parts[:zone])
+        parts[:offset] = __fragment_offset(zone.upcase)
+      end
+      parts
+    end
+
+    def __fragment_year(raw, comp)
+      year = raw.to_i
+      return year unless comp && raw.size == 2
+      year < 69 ? year + 2000 : year + 1900
+    end
+
+    def __fragment_offset(zone)
+      case zone
+      when "GMT", "UT", "UTC", "Z" then 0
+      when "EST", "CDT" then -18000
+      when "EDT" then -14400
+      when "CST", "MDT" then -21600
+      when "MST", "PDT" then -25200
+      when "PST" then -28800
+      else
+        value = Time.__fixed(zone)
+        value == :utc ? 0 : value
+      end
+    rescue ArgumentError
+      nil
+    end
+    private :__fragment_year, :__fragment_offset
+
     def parse(text = "-4712-01-01", comp = true, start = ITALY, **options)
       raise TypeError, "expected String" unless text.is_a?(String)
       value = text.strip

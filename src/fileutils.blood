@@ -12,6 +12,7 @@ module FileUtils
     "rm_r" => %w[force noop verbose secure], "rm_rf" => %w[noop verbose secure],
     "remove_entry" => [], "remove_entry_secure" => [],
     "cp" => %w[noop verbose], "mv" => %w[noop verbose],
+    "copy_file" => [], "compare_file" => [], "compare_stream" => [], "cmp" => [], "identical?" => [],
     "cd" => %w[verbose], "pwd" => []
   }.freeze
   def self.commands; COMMANDS.keys; end
@@ -132,16 +133,54 @@ module FileUtils
     return if noop
     Array(sources).each do |source|
       destination = File.directory?(target) ? File.join(target, File.basename(source)) : target
-      raise ArgumentError, "same file" if File.identical?(source, destination)
-      File.open(source, "rb") do |input|
-        File.open(destination, "wb", input.stat.mode & 0777) do |output|
-          while part = input.read(65536)
-            output.write(part)
-          end
-        end
-      end
+      copy_file(source, destination)
     end
     0
+  end
+
+  def copy_file(source, destination, preserve = false, dereference = true)
+    raise ArgumentError, "same file" if File.identical?(source, destination)
+    if !dereference && File.symlink?(source)
+      File.symlink(File.readlink(source), destination)
+      return
+    end
+    File.open(source, "rb") do |input|
+      info = input.stat
+      File.open(destination, "wb", info.mode & 0777) do |output|
+        while part = input.read(65536)
+          output.write(part)
+        end
+      end
+      if preserve
+        File.utime(info.atime, info.mtime, destination)
+        File.chmod(info.mode & 0777, destination)
+      end
+    end
+    nil
+  end
+
+  def compare_stream(a, b)
+    loop do
+      left = a.read(65536)
+      right = b.read(65536)
+      return false unless left == right
+      return true if left.nil? || left.empty?
+    end
+  end
+
+  def compare_file(a, b)
+    return false unless File.size(a) == File.size(b)
+    File.open(a, "rb") do |left|
+      File.open(b, "rb") { |right| compare_stream(left, right) }
+    end
+  end
+
+  def cmp(a, b)
+    compare_file(a, b)
+  end
+
+  def identical?(a, b)
+    compare_file(a, b)
   end
 
   def cd(path, verbose: false, &block)

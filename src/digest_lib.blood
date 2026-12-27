@@ -211,6 +211,24 @@ module OpenSSL
   class OpenSSLError < StandardError; end
   class HMACError < OpenSSLError; end
 
+  # Libraries such as net-ldap reopen SSLSocket when they load their
+  # stream decoders. Provide the type and rescue hierarchy independently
+  # of transport support. Never fall back to unencrypted IO.
+  module SSL
+    class SSLError < OpenSSLError; end
+    class SSLErrorWaitReadable < SSLError
+      include IO::WaitReadable
+    end
+    class SSLErrorWaitWritable < SSLError
+      include IO::WaitWritable
+    end
+    class SSLSocket
+      def initialize(*)
+        raise NotImplementedError, "TLS sockets are unavailable in this runtime"
+      end
+    end
+  end
+
   def self.fixed_length_secure_compare(a, b)
     __fixed_compare(a, b)
   end

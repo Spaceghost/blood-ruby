@@ -379,3 +379,45 @@ test "Resolv round trips local address literals and builds reverse DNS names off
         end
         "##, "[\"192.0.2.40\", \"2001:db8::4\", [192, 0, 2, 40], 16]\n[\"40.2.0.192.in-addr.arpa\", \"4.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa\"]\ntrue\n\"127.0.0.1\"\nArgumentError\n")?
 }
+test "Date fragments keep missing and invalid calendar fields, fractional seconds, zone and weekday" {
+    check_ruby(r##"
+        require 'date'
+        p Date._parse("2026-12-17 19:22:06")
+        p DateTime._parse("25-03-21T23:47:31.045+01:30")
+        p Date._parse("Fri, 29 Mar 2024 03:44:22 GMT")
+        p Date._parse("Oct 4, 2002")
+        p Date._parse("3/4/2025")
+        p Date._parse("20010614")
+        p Date._parse("2020-060")
+        p Date._parse("2022-W03-6")
+        p Date._parse("2023-02-29")
+        p Date._parse("15-1-2", false)
+        p Date._parse("4:05 pm")
+        p Date._parse("not a date")
+        begin
+          Date._parse("2026", limit: 3)
+        rescue ArgumentError => e
+          p e.message
+        end
+        "##, "{hour: 19, min: 22, sec: 6, year: 2026, mon: 12, mday: 17}\n{zone: \"+01:30\", hour: 23, min: 47, sec: 31, sec_fraction: (9/200), year: 2025, mon: 3, mday: 21, offset: 5400}\n{wday: 5, zone: \"GMT\", hour: 3, min: 44, sec: 22, year: 2024, mon: 3, mday: 29, offset: 0}\n{year: 2002, mon: 10, mday: 4}\n{year: 2025, mon: 4, mday: 3}\n{year: 2001, mon: 6, mday: 14}\n{year: 2020, yday: 60}\n{cwyear: 2022, cweek: 3, cwday: 6}\n{year: 2023, mon: 2, mday: 29}\n{year: 15, mon: 1, mday: 2}\n{hour: 16, min: 5}\n{}\n\"string length (4) exceeds the limit 3\"\n")?
+}
+test "OpenSSL rescue types carry IO wait markers without opening a network connection" {
+    check_ruby(r##"
+        require "openssl"
+        p OpenSSL::SSL::SSLError.superclass
+        p [OpenSSL::SSL::SSLErrorWaitReadable < OpenSSL::SSL::SSLError,
+           OpenSSL::SSL::SSLErrorWaitWritable < OpenSSL::SSL::SSLError]
+        p [OpenSSL::SSL::SSLErrorWaitReadable < IO::WaitReadable,
+           OpenSSL::SSL::SSLErrorWaitWritable < IO::WaitWritable]
+        p OpenSSL::SSL::SSLSocket.superclass
+        "##, "OpenSSL::OpenSSLError\n[true, true]\n[true, true]\nObject\n")?
+}
+test "Time.parse accepts a numeric date and minute with a named or numeric offset" {
+    check_ruby(r##"
+        require 'time'
+        ["2016-03-20 20:00 UTC","2022-01-08T16:02Z","2002-01-02 01:09 +0300","2023-07-02 11:22:33.812 Z"].each do |s|
+          t = Time.parse(s)
+          p [t.to_i, t.utc_offset, t.utc?, t.subsec]
+        end
+        "##, "[1458504000, 0, true, 0]\n[1641657720, 0, true, 0]\n[1009922940, 10800, false, 0]\n[1688296953, 0, true, (203/250)]\n")?
+}

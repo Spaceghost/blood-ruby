@@ -55,6 +55,11 @@ class Time
     def parse(text, now = self.now)
       text = text.strip
       if text.match?(/\A[+-]?\d{4,}(?:-|\z)/)
+        # Time.parse accepts minutes without seconds. Time.new and
+        # Time.iso8601 keep their stricter input grammar.
+        if (m = /\A([+-]?\d{4,}-\d\d-\d\d[Tt ]\d\d:\d\d)( ?(?:[+-]\d\d:?\d\d|[Zz]|UTC))?\z/.match(text))
+          text = "#{m[1]}:00#{m[2]}"
+        end
         return new(text, precision: nil)
       end
       if m = /\A(\d{1,2}):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:\s*([+-]\d\d:?\d\d|Z|UTC))?\z/.match(text)
