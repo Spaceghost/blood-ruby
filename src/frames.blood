@@ -327,6 +327,10 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
     if m.kind == .Native && m.owner == vm.struct_class && vm.code.names[m.id] == "initialize" {
         return struct_initialize(mut vm, recv, args)
     }
+    if m.kind == .Native && m.owner < vm.classes.len() && vm.classes[m.owner].name == "Math" {
+        let name = vm.code.names[m.id].clone()
+        return math_call(mut vm, m.owner, name, args)
+    }
     if m.kind == .Native && m.owner == vm.zlib_class {
         let name = vm.code.names[m.id].clone()
         return zlib_transform(mut vm, name, args)

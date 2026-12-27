@@ -274,21 +274,6 @@ priv fn collection_init(mut vm: Vm, obj: Value, args: [Value], block: Value) -> 
     obj
 }
 
-priv fn math_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
-    let x = floating(vm.heap, arg_at(args, 0))
-    if x.is_nan() { return problem(mut vm, "TypeError", "expected a number") }
-    let y = floating(vm.heap, arg_at(args, 1))
-    let result = match name {
-        "sqrt" => x.sqrt(), "cbrt" => x.cbrt(), "sin" => x.sin(), "cos" => x.cos(),
-        "tan" => x.tan(), "atan" => x.atan(), "asin" => x.asin(), "acos" => x.acos(),
-        "atan2" => x.atan2(y), "hypot" => x.hypot(y),
-        "log" => if args.len() == 1 { x.ln() } else { x.ln() / y.ln() },
-        "log2" => x.log2(), "log10" => x.log10(), "exp" => x.exp(),
-        _ => { return no_method(mut vm, .Class(k), name) },
-    }
-    .Float(result)
-}
-
 priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     if k == vm.enum_class && name == "product" { return product_constructor(mut vm, args, block) }
     if k == vm.enum_class && name == "produce" { return produce_enum(mut vm, args, block) }
@@ -526,7 +511,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if vm.classes[k].name == "BloodRuby::Inflector" { return inflector_method(mut vm, k, name, args) }
     if name == "__decode_yaml" && vm.classes[k].name == "Psych" { return decode_yaml(mut vm, args) }
     if vm.classes[k].name == "JSON" { return json_method(mut vm, k, name, args) }
-    if vm.classes[k].name == "Math" { return math_call(mut vm, k, name, args) }
+    if vm.classes[k].name == "Math" && listed_native(MATH_NAMES, name) { return math_call(mut vm, k, name, args) }
     if vm.classes[k].name == "ObjectSpace" {
         if name is "define_finalizer" | "undefine_finalizer" { return finalizer_method(mut vm, name, args, block) }
         if name == "garbage_collect" { collect(mut vm); return .Nil }

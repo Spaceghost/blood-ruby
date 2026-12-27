@@ -1,0 +1,189 @@
+namespace blood_ruby
+
+priv const MATH_NAMES: str = " sqrt cbrt sin cos tan atan asin acos atan2 hypot log log2 log10 exp sinh cosh tanh asinh acosh atanh erf erfc frexp ldexp log1p expm1 gamma lgamma "
+
+// Math accepts Numeric subclasses (not arbitrary objects with to_f).
+// In particular Active Support rounds BigDecimal values to significant digits.
+priv fn math_float(mut vm: Vm, input: Value) -> f64 needs { RubyRuntime } {
+    if numeric(input) { return floating(vm.heap, input) }
+    if object_is_a(vm, input, NUMERIC_CLASS) {
+        let result = send_named(mut vm, input, "to_f", [])
+        if vm.signal.kind != .Normal { return 0.0 }
+        if result is .Float(n) { return n }
+    }
+    let _ = problem(mut vm, "TypeError", "can't convert ${type_label(vm,input)} into Float")
+    0.0
+}
+
+priv fn math_sqrt_complex(mut vm: Vm, value: Value) -> Value needs { RubyRuntime } {
+    let (real, imag) = complex_parts(vm.heap, value)
+    let x = math_float(mut vm, real)
+    if vm.signal.kind != .Normal { return .Nil }
+    let y = math_float(mut vm, imag)
+    if vm.signal.kind != .Normal { return .Nil }
+    let radius = x.hypot(y)
+    let a = (radius*0.5 + x*0.5).sqrt()
+    let b = (radius*0.5 - x*0.5).sqrt()
+    complex_value(mut vm.heap, .Float(a), .Float(if (y.to_bits() >> 63) != 0 { -b } else { b }))
+}
+
+// Normalize the significand before adjusting its exponent. Scaling a
+// subnormal input by 2^54 is exact and leaves a normal value for the split.
+priv fn float_parts(x: f64) -> (f64, i64) {
+    if x == 0.0 || !x.is_finite() { return (x, 0) }
+    let bits = x.to_bits()
+    let offset: i64 = 0
+    if (bits >> 52 & 2047) == 0 {
+        bits = (x * 18014398509481984.0).to_bits()
+        offset = -54
+    }
+    let exp = (bits >> 52 & 2047).to_i64() - 1022 + offset
+    let fraction = std.f64.from_bits((bits & 0x800fffffffffffff) | 0x3fe0000000000000)
+    (fraction, exp)
+}
+
+priv fn math_ldexp(mut vm: Vm, x: f64, power: Value) -> Value needs { RubyRuntime } {
+    let exponent = implicit_int(mut vm, power)
+    if vm.signal.kind != .Normal { return .Nil }
+    let .Int(n) = exponent else { return problem(mut vm, "RangeError", "exponent out of range") }
+    if n < -2147483648 || n > 2147483647 { return problem(mut vm, "RangeError", "exponent out of range") }
+    if x == 0.0 || !x.is_finite() { return .Float(x) }
+    let (fraction, exp) = float_parts(x)
+    let adjusted = exp + n
+    if adjusted > 1024 { return .Float(if x < 0.0 { -std.f64.INFINITY } else { std.f64.INFINITY }) }
+    if adjusted < -1074 { return .Float(if x < 0.0 { -0.0 } else { 0.0 }) }
+    let mantissa = fraction.to_bits() & 0x800fffffffffffff
+    if adjusted < -1021 {
+        // Round only once when shifting back into the subnormal range.
+        let normal = std.f64.from_bits(mantissa | ((adjusted + 1076).to_u64() << 52))
+        return .Float(normal / 18014398509481984.0)
+    }
+    .Float(std.f64.from_bits(mantissa | ((adjusted + 1022).to_u64() << 52)))
+}
+
+// log1p avoids cancellation near zero. For large inputs the correction
+// to log(2*x) is smaller than the precision of a double.
+priv fn inverse_hyperbolic(name: str, x: f64) -> f64 {
+    let a = x.abs()
+    if name == "atanh" { return (x.log1p() - (-x).log1p()) * 0.5 }
+    let magnitude = if a > 1.0e8 { a.ln() + 2.0f64.ln() }
+        else if name == "acosh" { ((a - 1.0) + ((a - 1.0) * (a + 1.0)).sqrt()).log1p() }
+        else { (a + a*a / (1.0 + (1.0 + a*a).sqrt())).log1p() }
+    magnitude.copysign(x)
+}
+
+// Use the recurrence to reach the accurate part of Stirling's series.
+// Combining the small factors before taking the log reduces cancellation.
+priv fn positive_log_gamma(value: f64) -> f64 {
+    if value == 1.0 || value == 2.0 { return 0.0 }
+    if value == 0.5 { return 0.5 * std.f64.PI.ln() }
+    if value.is_infinite() { return value }
+    let x = value
+    let product = 1.0f64
+    while x < 10.0 {
+        product *= x
+        x += 1.0
+    }
+    let r = 1.0 / x
+    let z = r*r
+    let series = 1.0/156.0 - z * 3617.0/122400.0
+    series = -691.0/360360.0 + z * series
+    series = 1.0/1188.0 + z * series
+    series = -1.0/1680.0 + z * series
+    series = 1.0/1260.0 + z * series
+    series = -1.0/360.0 + z * series
+    series = 1.0/12.0 + z * series
+    (x-0.5)*x.ln() - x + 0.5*(2.0*std.f64.PI).ln() - product.ln() + r*series
+}
+
+priv fn math_gamma(mut vm: Vm, x: f64, logarithm: bool) -> Value {
+    if x == std.f64.NEG_INFINITY || (!logarithm && x < 0.0 && x == x.floor()) {
+        let name = if logarithm { "lgamma" } else { "gamma" }
+        return problem(mut vm, "Math::DomainError", "Numerical argument is out of domain - $name")
+    }
+    if !logarithm && x > 0.0 && x <= 171.0 && x == x.floor() {
+        let product = 1.0f64
+        for i in 2..x.to_u64() { product *= i.to_f64() }
+        return .Float(product)
+    }
+    let sign: i64 = 1
+    let magnitude = if x == 0.0 || (x < 0.0 && x == x.floor()) {
+        if x == 0.0 && (x.to_bits() >> 63) != 0 { sign = -1 }
+        std.f64.INFINITY
+    } else if x < 0.0 {
+        // Reflect about 1/2. Reduce the argument before multiplying by pi
+        // to retain the distance to negative integer poles.
+        let whole = x.round()
+        let part = (std.f64.PI * (x-whole)).sin()
+        if (part < 0.0) != (whole.to_i64() % 2 != 0) { sign = -1 }
+        std.f64.PI.ln() - part.abs().ln() - positive_log_gamma(1.0 - x)
+    } else { positive_log_gamma(x) }
+    if logarithm { return array_value(mut vm.heap, [.Float(magnitude), .Int(sign)]) }
+    .Float(sign.to_f64() * magnitude.exp())
+}
+
+priv fn math_log(mut vm: Vm, input: Value, name: str) -> f64 needs { RubyRuntime } {
+    let shift: u64 = 0
+    let x = math_float(mut vm, input)
+    if vm.signal.kind != .Normal { return 0.0 }
+    if x < 0.0 {
+        let _ = problem(mut vm, "Math::DomainError", "Numerical argument is out of domain - $name")
+        return 0.0
+    }
+    if x.is_infinite() && input is .Big(i) && vm.heap.cells[i].large.bit_len() > 53 {
+        shift = vm.heap.cells[i].large.bit_len()-53
+        x = vm.heap.cells[i].large.shr(shift).to_f64()
+    }
+    match name {
+        "log2" => x.log2() + shift.to_f64(),
+        "log10" => x.log10() + shift.to_f64() * 2.0f64.log10(),
+        _ => x.ln() + shift.to_f64() * 2.0f64.ln(),
+    }
+}
+
+priv fn math_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "log" {
+        if args.is_empty() || args.len() > 2 {
+            return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)")
+        }
+    } else {
+        let count: u64 = if name is "hypot" | "atan2" | "ldexp" { 2 } else { 1 }
+        if args.len() != count { return wrong_count(mut vm, args.len(), count) }
+    }
+    if name == "sqrt" && args[0] is .Complex(_) { return math_sqrt_complex(mut vm, args[0]) }
+    if name is "log" | "log10" | "log2" {
+        let n = math_log(mut vm, args[0], name)
+        if vm.signal.kind != .Normal { return .Nil }
+        if args.len() == 1 { return .Float(n) }
+        let base = math_log(mut vm, args[1], name)
+        if vm.signal.kind != .Normal { return .Nil }
+        return .Float(n / base)
+    }
+    let x = math_float(mut vm, args[0])
+    if vm.signal.kind != .Normal { return .Nil }
+    if name is "gamma" | "lgamma" { return math_gamma(mut vm, x, name == "lgamma") }
+    if name == "frexp" {
+        let (fraction, exp) = float_parts(x)
+        return array_value(mut vm.heap, [.Float(fraction), .Int(exp)])
+    }
+    if name == "ldexp" { return math_ldexp(mut vm, x, args[1]) }
+    let y = if args.len() == 2 { math_float(mut vm, args[1]) } else { 0.0 }
+    if vm.signal.kind != .Normal { return .Nil }
+    if (name == "sqrt" && x < 0.0) || ((name is "acos" | "asin" | "atanh") && x.abs() > 1.0) ||
+       (name == "acosh" && x < 1.0) || (name == "log1p" && x < -1.0) {
+        return problem(mut vm, "Math::DomainError", "Numerical argument is out of domain - $name")
+    }
+    if name == "sqrt" && x == 0.0 { return .Float(0.0) }
+    let result = match name {
+        "sqrt" => x.sqrt(), "cbrt" => x.cbrt(), "sin" => x.sin(), "cos" => x.cos(),
+        "tan" => x.tan(), "atan" => x.atan(), "asin" => x.asin(), "acos" => x.acos(),
+        "atan2" => x.atan2(y), "hypot" => x.hypot(y),
+        "sinh" => x.sinh(), "cosh" => x.cosh(), "tanh" => x.tanh(),
+        "asinh" | "acosh" | "atanh" => inverse_hyperbolic(name, x),
+        "erf" => x.erf(), "erfc" => x.erfc(),
+        "log1p" => x.log1p(), "expm1" => x.expm1(),
+        "exp" => x.exp(),
+        _ => { return no_method(mut vm, .Class(k), name) },
+    }
+    .Float(result)
+}

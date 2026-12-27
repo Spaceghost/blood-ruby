@@ -307,7 +307,10 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     if vm.constants.lookup("IndexError") is .Some(.Class(index)) { vm.stop_class = create_class(mut vm, "StopIteration", index, false) }
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
     let _ = create_class(mut vm, "SystemStackError", exc, false)
-    let _ = create_class(mut vm, "Math", 0, true)
+    let math = create_class(mut vm, "Math", 0, true)
+    native_methods(mut vm, math, MATH_NAMES, .Private)
+    let math_owner = singleton_owner(mut vm, .Class(math))
+    native_methods(mut vm, math_owner, MATH_NAMES, .Public)
     let _ = create_class(mut vm, "Math::DomainError", std_error, false)
     vm.constants.insert("Float::INFINITY", .Float(std.f64.INFINITY))
     vm.constants.insert("Float::NAN", .Float(std.f64.NAN))
