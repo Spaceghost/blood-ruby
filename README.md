@@ -11,6 +11,11 @@ Both builds execute the same register bytecode. No installed Ruby is needed to r
 [Replay the latest benchmarks](https://spacegho.st/blood-ruby/live.html) ·
 [Check RubySpec coverage](results/rubyspec.md)
 
+Development on `main` targets 0.13. It improves method visibility, keyword
+arguments and block iteration, and caches constant lookups in Rails code.
+The published results below and the [browser build](https://spacegho.st/blood-ruby#play)
+use [the 0.12.0 release](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
+
 **0.12.0** adds a real Rails JSON endpoint to the [compatibility checks](#rails-status),
 runs `active_support/all` directly and gains [1,035 RubySpec passes](#rubyspec).
 The [paired timings](results/README.md) show both elapsed and CPU time,
