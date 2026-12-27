@@ -104,6 +104,24 @@ priv fn native_names(owner: str, private_names: bool) -> str {
     }
 }
 
+// Query the static method lists without building a vector of every name
+// on each super call. A partial token or a query crossing two names must
+// never count as a native method.
+priv fn listed_native(list: str, name: str) -> bool {
+    if name.is_empty() || name.len() > list.len() { return false }
+    for i in 0..name.len() { if ascii_space(name.byte(i)) { return false } }
+    let start: u64 = 0
+    while start < list.len() {
+        let pos = list.find_from(name, start) ?? NO_SLOT
+        if pos == NO_SLOT { return false }
+        start = pos + name.len()
+        if (pos == 0 || ascii_space(list.byte(pos-1))) && (start == list.len() || ascii_space(list.byte(start))) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
     if name.is_empty() || name.contains(" ") { return .None }
     if owner == vm.io_class && name == "inspect" { return .Some(.Public) }
@@ -117,8 +135,8 @@ priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
         return .Some(.Public)
     }
     let klass = vm.classes[owner].name
-    if native_names(klass, false).split_whitespace().contains(name) { return .Some(.Public) }
-    if native_names(klass, true).split_whitespace().contains(name) { return .Some(.Private) }
+    if listed_native(native_names(klass, false), name) { return .Some(.Public) }
+    if listed_native(native_names(klass, true), name) { return .Some(.Private) }
     .None
 }
 

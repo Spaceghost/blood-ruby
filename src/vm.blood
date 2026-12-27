@@ -646,7 +646,10 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 }
                 let explicit = (ins.w & EXPLICIT_CALL) != 0
                 if (ins.w & BLOCK_LITERAL) != 0 { vm.frames[fi].break_block = cell_id(vm.regs[x + z + 1]) }
-                let fast_block = (ins.w & PASS_BLOCK) == 0 || (vm.regs[x + z + 1] is .Proc(_) | .Symbol(_) | .Nil)
+                // A symbol passed with & must materialize a Proc when the
+                // callee captures its block. The regular conversion path
+                // also sees redefinitions of Symbol#to_proc.
+                let fast_block = (ins.w & PASS_BLOCK) == 0 || (vm.regs[x + z + 1] is .Proc(_) | .Nil)
                 if (ins.w & (SPLAT_ARGS | YIELD_CALL)) == YIELD_CALL && vm.frames[fi].given is .Proc(id) &&
                    vm.heap.cells[id].callback == .Ruby {
                     let callee = proc_frame(vm, id, .Nil, x)

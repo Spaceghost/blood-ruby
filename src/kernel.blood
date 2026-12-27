@@ -146,7 +146,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if obj is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class && (name is "name" | "names" | "ascii_compatible?" | "dummy?") { return true }
     if is_regexp(vm, obj) && (name is "encoding" | "fixed_encoding?" | "source" | "options" | "casefold?" | "match" | "match?" | "names" | "named_captures") { return true }
     if obj is .Hash(_) && (name is "default" | "default=" | "default_proc" | "default_proc=" | "compact" | "compact!" | "slice" | "except" | "fetch_values" | "values_at") { return true }
-    if obj == .Class(vm.kernel) && kernel_functions().split_whitespace().contains(name) { return true }
+    if obj == .Class(vm.kernel) && listed_native(kernel_functions(), name) { return true }
     if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }
     if obj is .Class(k) && (k == vm.file_class || vm.classes[k].name == "FileTest") && file_test(name) { return true }
     if vm.status_class != NO_SLOT && (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && name == "popen" { return true }

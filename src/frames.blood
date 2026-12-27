@@ -94,6 +94,7 @@ priv fn enter_method(mut vm: Vm, method: Method, recv: Value, block: Value, dest
         vm.regs.push(arg)
     }
     for _ in argc..fun.slots { vm.regs.push(.Nil) }
+    if fun.block != NO_SLOT { vm.regs[base + fun.block] = block }
     vm.serial += 1
     vm.frames.push(Frame {
         fun: method.id, owner: method.owner, lexical: method.lexical, refinements: method.refinements,
@@ -385,7 +386,7 @@ priv fn call_builtin(mut vm: Vm, recv: Value, sym: u64, args: [Value], block: Va
 priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs { RubyRuntime } {
     let recv = vm.regs[x]
     let block = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + ins.z + 1] } else { Value.Nil }
-    if !(block is .Nil | .Proc(_) | .Symbol(_)) {
+    if !(block is .Nil | .Proc(_)) {
         let key = symbol_id(mut vm, "to_proc")
         block = send(mut vm, block, key, [], .Nil)
         if vm.signal.kind != .Normal { return .Nil }
