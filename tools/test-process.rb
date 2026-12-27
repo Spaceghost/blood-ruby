@@ -399,4 +399,28 @@ compare.call("per-process CPU times", <<~'RUBY')
   end
 RUBY
 
+# Check the interpreter chosen by the shebang and by each child separately.
+# Comparing parent and child alone would also pass if all three chose CRuby.
+[[RbConfig.ruby, "ruby"], [engine, "blood-ruby"]].each do |ruby, expected|
+  Dir.mktmpdir("blood-path-") do |dir|
+    File.symlink(ruby, File.join(dir, "ruby"))
+    script = File.join(dir, "launch")
+    File.write(script, <<~'RUBY')
+      #!/usr/bin/env ruby
+      require "rbconfig"
+      puts [RUBY_ENGINE, ARGV.fetch(0)].join(" ")
+      STDOUT.flush
+      exit 2 unless system("ruby", "-e", "puts RUBY_ENGINE")
+      exit 3 unless system(RbConfig.ruby, "-e", "puts RUBY_ENGINE")
+    RUBY
+    File.chmod(0o755, script)
+    env = { "PATH" => "#{dir}:/usr/bin:/bin", "HOME" => dir, "LANG" => "C.UTF-8" }
+    out, err, status = Open3.capture3(env, "timeout", "--kill-after=2s", "12s", script, "Issue #42",
+                                      unsetenv_others: true, chdir: dir)
+    next if status.success? && out.lines(chomp: true) == ["#{expected} Issue #42", expected, expected]
+    abort "scoped PATH failed for #{ruby} (#{status})\n#{out}\n#{err}"
+  end
+end
+checks += 1
+
 puts "#{checks} native subprocess comparisons passed"
