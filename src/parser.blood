@@ -180,7 +180,7 @@ priv fn parse(source: str) -> Vec<Node> fails { Syntax } {
 }
 
 priv fn is_const(s: str) -> bool {
-    s.len() > 0 && s.byte(0) >= 'A' && s.byte(0) <= 'Z'
+    s.len() > 0 && s.byte(0) >= 'A' && s.byte(0) <= 'Z' && !(s.byte(s.len()-1) is '?' | '!' | '=')
 }
 
 priv fn variable(mut p: Parser) -> u64 fails { Syntax } {

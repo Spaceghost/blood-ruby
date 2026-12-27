@@ -74,3 +74,24 @@ test "Lazy platform checks and deprecated RubyGems methods forward keywords and 
         end
         "##, "[\"ruby\", \"ruby\", \"ruby\"]\n[\"x86\", \"linux\", nil]\n[\"arm64\", \"darwin\", \"22\"]\n[true, true, false, false, true]\n[true, nil]\n[true, true]\n[true, true]\n[false, false]\n[29, false]\nfalse\n")?
 }
+test "Capitalized predicate and bang method names are not constant references" {
+    check_ruby(r##"
+        module Hooks
+          module_function def Integer? = :coerce
+          module_function def Configure! = :applied
+        end
+        class Defaults
+          extend Hooks
+          def self.example
+            {type: Integer?, result: Configure!, base: Integer}
+          end
+        end
+        p [Defaults.example, Hooks::Integer?, Hooks.Configure!]
+        p [Hooks.const_defined?(:Integer, false), Hooks.respond_to?(:Integer?)]
+        begin
+          Hooks.const_get(:Integer?)
+        rescue => e
+          p e.class
+        end
+        "##, "[{type: :coerce, result: :applied, base: Integer}, :coerce, :applied]\n[false, true]\nNameError\n")?
+}
