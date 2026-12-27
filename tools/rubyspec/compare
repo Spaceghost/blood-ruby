@@ -51,7 +51,12 @@ def compare(before, after):
             completed.append(path)
         if a[path]["status"] == "complete" and b[path]["status"] != "complete":
             interrupted.append((path, b[path]["status"]))
-    return dict(files=len(b), baseline_files=len(a), gained=gained, lost=lost,
+    increases = sum(new > old for _, _, _, old, new in expectation_changes)
+    delta = dict(new_passes=len(gained) - len(expectation_changes),
+                 lost_passes=len(lost) - len(expectation_changes),
+                 more_expectations=increases,
+                 fewer_expectations=len(expectation_changes) - increases)
+    return dict(files=len(b), baseline_files=len(a), gained=gained, lost=lost, pass_delta=delta,
                 completed=completed, interrupted=interrupted, expectation_changes=expectation_changes)
 
 
@@ -72,13 +77,19 @@ def main():
     else:
         print(f"{opts.engine}  {stats['files']:,} of {stats['baseline_files']:,} baseline files  "
               f"{len(stats['completed']):,} newly completed  {len(stats['interrupted']):,} newly incomplete")
-        print(f"Complete-file passes  +{len(stats['gained']):,}  -{len(stats['lost']):,}")
+        delta = stats["pass_delta"]
+        print(f"Passing examples  +{delta['new_passes']:,}  -{delta['lost_passes']:,}")
+        print(f"Including assertion counts  +{len(stats['gained']):,}  -{len(stats['lost']):,}")
         changes = {(p, n, i): new for p, n, i, _, new in stats["expectation_changes"]}
         if changes:
-            print(f"  {len(changes):,} passed in both runs with a changed expectation count (included on both sides)")
+            print(f"  Passed both times with more expectations: {delta['more_expectations']:,}, "
+                  f"fewer: {delta['fewer_expectations']:,} (included on both sides)")
         for path, status in stats["interrupted"][:15]:
             print(f"  {status}  {path}")
-        for path, name, ordinal, checks in stats["lost"][:15]:
+        # Show newly failing or missing examples first, even when a long
+        # table of enumerated assertions grew earlier in the suite.
+        losses = sorted(stats["lost"], key=lambda row: row[:3] in changes)
+        for path, name, ordinal, checks in losses[:15]:
             key = path, name, ordinal
             if key in changes:
                 print(f"  ±  {path}  {name} (#{ordinal}, {checks} → {changes[key]} expectations)")

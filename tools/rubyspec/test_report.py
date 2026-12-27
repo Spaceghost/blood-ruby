@@ -100,10 +100,22 @@ class AccountingTest(unittest.TestCase):
         self.assertEqual(stats["gained"], [("x", "one", 1, 1)])
         self.assertEqual(stats["lost"], [("x", "one", 1, 2), ("y", "lost", 1, 1)])
         self.assertEqual(stats["expectation_changes"], [("x", "one", 1, 2, 1)])
+        self.assertEqual(stats["pass_delta"], dict(new_passes=0, lost_passes=1,
+                                                  more_expectations=0, fewer_expectations=1))
         self.assertEqual(stats["interrupted"], [("y", "timeout")])
         for other in ((dict(meta, image="different"), b), (meta, {"unknown": result()})):
             with self.assertRaises(ValueError):
                 comparison["compare"]((meta, a), other)
+
+    def test_compare_separates_new_examples_and_higher_counts(self):
+        meta = dict(sources={}, image="ruby", harness={}, timeout=12)
+        a = {"x": result(("same", "pass", 1), ("same", "fail", 2))}
+        b = {"x": result(("same", "pass", 2), ("same", "pass", 2))}
+        stats = comparison["compare"]((meta, a), (meta, b))
+        self.assertEqual(stats["pass_delta"], dict(new_passes=1, lost_passes=0,
+                                                  more_expectations=1, fewer_expectations=0))
+        self.assertEqual(stats["lost"], [("x", "same", 1, 1)])
+        self.assertEqual(stats["gained"], [("x", "same", 1, 2), ("x", "same", 2, 2)])
 
     def test_compare_rejects_truncated_or_inconsistent_streams(self):
         with TemporaryDirectory() as d:

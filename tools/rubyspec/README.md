@@ -132,7 +132,11 @@ counts passes from completed files by path, example description, occurrence
 and expectation count. A file that starts completing can contribute every
 passing example in that file. An expectation count change appears as a lost
 pass and a gained pass. The report marks these pairs with `±` and lists
-the old and new counts under `expectation_changes` in JSON. The `--strict`
+the old and new counts under `expectation_changes` in JSON. The separate
+`pass_delta` counts examples that started or stopped passing, plus the
+numbers that passed both times with more or fewer assertions. For example,
+a longer `Encoding.list` can increase an example’s assertion count while
+its verdict stays the same. The `--strict`
 flag still exits nonzero on any lost pass or newly
 incomplete file, even when the pass total grows. `--json` lists every change.
 Use `--engine ruby` to check for drift in the reference run.
