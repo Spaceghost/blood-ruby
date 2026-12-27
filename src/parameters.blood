@@ -72,6 +72,11 @@ priv fn builtin_signature(mut vm: Vm, count: i64, arity: bool) -> Value {
 
 priv fn native_arity(owner: str, name: str) -> i64 {
     if owner == "Thread::Mutex" { return 0 }
+    if owner == "Thread" {
+        if name is "[]" | "key?" { return 1 }
+        if name == "[]=" { return 2 }
+        if name is "keys" | "__release_locks" { return 0 }
+    }
     if owner == "Enumerator::Product" && name == "each" { return 0 }
     if owner == "Enumerator" && (name is "each_with_object" | "with_object" | "feed") { return 1 }
     if owner == "Enumerator" && (name is "next" | "peek" | "next_values" | "peek_values" | "rewind") { return 0 }

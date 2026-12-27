@@ -1,0 +1,98 @@
+namespace blood_ruby
+
+test "fiber keys are removed by nil while Ruby 3.4 thread variables retain their names" {
+    check_ruby(r##"
+        t=Thread.current
+        t[:issue_id]=42
+        t["subject"]="example"
+        p [t["issue_id"],t[:subject],t.key?(:subject),t.keys.include?(:issue_id)]
+        t[:issue_id]=nil
+        t["subject"]=false
+        p [t[:issue_id],t.key?("issue_id"),t[:subject],t.key?("subject")]
+        p [t.method(:[]).arity,t.method(:[]=).arity,t.method(:keys).arity]
+        t.thread_variable_set(:subject, "other")
+        p [t[:subject],t.thread_variable_get("subject"),t.thread_variable?(:subject)]
+        t.thread_variable_set(:subject,nil)
+        p [t.thread_variable?(:subject),t.thread_variables.include?(:subject)]
+        "##, "[42, \"example\", true, true]\n[nil, false, false, true]\n[1, 2, 0]\n[false, \"other\", true]\n[false, true]\n")?
+}
+
+test "fiber locals stay separate from inherited thread variables" {
+    check_ruby(r##"
+        t=Thread.current
+        t[:locale] = :en
+        t.thread_variable_set(:cache, "worker")
+        f=Fiber.new do
+          p [t[:locale],t.thread_variable_get(:cache)]
+          t[:locale] = :es
+          GC.start
+          Fiber.yield t["locale"]
+          t[:locale]
+        end
+        p f.resume
+        p t[:locale]
+        t[:locale] = :nl
+        p f.resume
+        p t[:locale]
+        "##, "[nil, \"worker\"]\n:es\n:en\n:es\n:nl\n")?
+}
+
+test "cross thread access follows the target thread fiber" {
+    check_ruby(r##"
+        t = Thread.current
+        t[:lang] = :en
+        q=Queue.new
+        r=Queue.new
+        w=Thread.new do
+          Thread.current[:lang] = :fr
+          q << true
+          r.pop
+          Thread.current[:lang]
+        end
+        q.pop
+        p [t[:lang],w[:lang]]
+        Fiber.new { w[:lang]=:de }.resume
+        GC.start
+        r << true
+        p w.value
+        p w[:lang]
+        p [t.key?(:lang),t[:lang]]
+        "##, "[:en, :fr]\n:de\n:de\n[true, :en]\n")?
+}
+
+test "thread local coercion can invoke GC and writes respect freeze" {
+    check_ruby(r##"
+        t=Thread.current
+        class LocalName
+          def to_str
+            GC.start
+            "key"
+          end
+        end
+        t[LocalName.new] = 3
+        p [t[:key],t[LocalName.new],t.key?(LocalName.new)]
+        begin
+          t[3]
+        rescue TypeError
+          p :type
+        end
+        t.freeze
+        p t[:key]
+        begin
+          t[:key]=nil
+        rescue FrozenError
+          p :frozen
+        end
+        "##, "[3, 3, true]\n:type\n3\n:frozen\n")?
+}
+
+test "private local storage cannot alias a Ruby instance variable" {
+    check_ruby(r##"
+        f=Fiber.current
+        f.instance_variable_set(:@__thread_locals, {:user=>1})
+        Thread.current[:tag]=:hidden
+        p f.instance_variable_get(:@__thread_locals)
+        p Thread.current[:user]
+        p Thread.current[:tag]
+        "##, "{user: 1}\nnil\n:hidden\n")?
+}

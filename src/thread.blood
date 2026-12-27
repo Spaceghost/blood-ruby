@@ -19,8 +19,10 @@ priv fn ensure_threads(mut vm: Vm) needs { RubyRuntime } {
        vm.constants.lookup("Mutex") is .Some(.Class(mutex)) {
         vm.thread_class = thread
         vm.thread_current = symbol_id(mut vm, "@current")
+        vm.thread_fiber = symbol_id(mut vm, "@fiber")
         vm.mutex_class = mutex
         native_methods(mut vm, thread, "__release_locks", .Private)
+        native_methods(mut vm, thread, "[] []= keys key?", .Public)
         native_methods(mut vm, mutex, "locked? owned? try_lock unlock", .Public)
         native_methods(mut vm, mutex, "__waiters", .Private)
     }
@@ -394,35 +396,6 @@ class Thread
   def thread_variables
     @variables.keys
   end
-
-  def locals
-    fiber = self.equal?(Thread.current) ? Fiber.current : @fiber
-    vars = fiber.instance_variable_get(:@__thread_locals)
-    return vars if vars
-    fiber.instance_variable_set(:@__thread_locals, {})
-  end
-
-  def [](key)
-    locals[local_key(key)]
-  end
-
-  def []=(key, value)
-    Kernel.raise FrozenError, "can't modify frozen thread locals" if frozen?
-    if value.nil?
-      locals.delete(local_key(key))
-      nil
-    else
-      locals[local_key(key)] = value
-    end
-  end
-
-  def keys
-    locals.keys
-  end
-
-  def key?(key)
-    locals.key?(local_key(key))
-  end
 end
 
 class Thread::Mutex
@@ -664,4 +637,55 @@ class Thread::SizedQueue < Thread::Queue
 end
 SizedQueue = Thread::SizedQueue
     "##
+}
+// Thread#[] follows the active Fiber. Slot zero holds Fiber.storage,
+// which inherits on creation. The optional second slot is deliberately
+// private to this fiber. The thread_variable_* methods remain thread-wide.
+priv fn thread_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let write = name == "[]="
+    let argc: u64 = if write { 2 } else if name is "[]" | "key?" { 1 } else { 0 }
+    if args.len() != argc { return wrong_count(mut vm, args.len(), argc) }
+    if name == "__release_locks" { return release_thread_locks(mut vm, id) }
+    if write && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen thread locals") }
+    let recv = Value.Object(id)
+    let key = arg_at(args, 0)
+    if argc > 0 && !(key is .Symbol(_)) {
+        if key is .String(s) {
+            key = intern_string(mut vm, s)
+        } else {
+            let top = vm.roots.len()
+            vm.roots.push(recv)
+            for v in args { vm.roots.push(v) }
+            key = send_named(mut vm, recv, "local_key", [key])
+            vm.roots.truncate(top)
+        }
+        if vm.signal.kind != .Normal { return .Nil }
+        if !(key is .Symbol(_)) { return problem(mut vm, "TypeError", "expected a Symbol") }
+    }
+    let active = get_field(vm, .Class(vm.thread_class), vm.thread_current)
+    let target = if recv == active { vm.fiber } else { get_field(vm, recv, vm.thread_fiber) }
+    let .Object(f) = target else { return problem(mut vm, "ThreadError", "uninitialized thread") }
+    if vm.heap.cells[f].klass != vm.fiber_class || vm.heap.cells[f].items.is_empty() {
+        return problem(mut vm, "ThreadError", "uninitialized thread")
+    }
+    if vm.heap.cells[f].items.len() == 1 {
+        if name == "keys" { return array_value(mut vm.heap, []) }
+        if name == "key?" { return .False }
+        if !write || args[1] == .Nil { return .Nil }
+        let vars = Value.Hash(alloc(mut vm.heap, Cell {}))
+        vm.heap.cells[f].items.push(vars)
+    }
+    let table = cell_id(vm.heap.cells[f].items[1])
+    if write {
+        if args[1] == .Nil {
+            let _ = hash_method(mut vm, table, "delete", [key], .Nil)
+        } else {
+            hash_put(mut vm, table, key, args[1])
+        }
+        return args[1]
+    }
+    if name == "keys" { return hash_method(mut vm, table, "keys", [], .Nil) }
+    let pos = dict_find(vm.heap, table, key)
+    if name == "key?" { return boolean(pos != NO_SLOT) }
+    if pos == NO_SLOT { .Nil } else { vm.heap.cells[table].items[pos+1] }
 }

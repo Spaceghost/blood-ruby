@@ -153,6 +153,7 @@ priv struct Vm {
     threads: bool = false
     thread_class: u64 = NO_SLOT
     thread_current: u64 = NO_SLOT
+    thread_fiber: u64 = NO_SLOT
     mutex_class: u64 = NO_SLOT
     loop_budget: u64 = 1024
     random_class: u64 = NO_SLOT
