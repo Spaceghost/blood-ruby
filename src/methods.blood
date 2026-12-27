@@ -14,7 +14,7 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
                 break
             }
             chain.push(cursor)
-            if vm.classes[cursor].is_module { parent = 14; break }
+            if vm.classes[cursor].is_module { parent = vm.classes[cursor].module_type; break }
             if cursor == vm.basic { break }
             cursor = vm.classes[cursor].parent
         }

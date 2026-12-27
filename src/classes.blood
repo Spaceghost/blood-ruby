@@ -60,7 +60,7 @@ priv fn raw_instance(mut vm: Vm, k: u64) -> Value {
 }
 
 priv fn allocator_visible(vm: Vm, k: u64) -> bool {
-    k != 14 && !vm.classes[k].is_module && !(vm.classes[k].name is "MatchData" | "Rational" | "Complex")
+    (k == 1 || !inherits(vm, k, 14)) && !vm.classes[k].is_module && !(vm.classes[k].name is "MatchData" | "Rational" | "Complex")
 }
 
 priv fn allocate_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
@@ -109,6 +109,12 @@ priv fn initialize_class(mut vm: Vm, id: u64, args: [Value], block: Value) -> Va
     }
     if block != .Nil { let _ = eval_block(mut vm, .Class(id), id, block, [.Class(id)]) }
     .Class(id)
+}
+
+priv fn initialize_module(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if block != .Nil { let _ = eval_block(mut vm, .Class(id), id, block, [.Class(id)]) }
+    .Nil
 }
 
 priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
@@ -161,11 +167,18 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
         let text = if args.len() == 0 { name.clone() } else { show_value(vm, args[0], false) }
         return .Object(alloc(mut vm.heap, Cell { klass: k, text }))
     }
-    let obj = raw_instance(mut vm, k)
+    // Instances of a Module subclass are mixins with their own method tables.
+    let obj = if inherits(vm, k, 14) {
+        let id = vm.classes.len()
+        vm.classes.push(Klass { name: "", parent: 0, is_module: true, module_type: k })
+        Value.Class(id)
+    } else { raw_instance(mut vm, k) }
     vm.roots.push(obj)
     let init = symbol_id(mut vm, "initialize")
     if lookup_method(vm, k, init, false) is .Some(m) {
         let _ = invoke_method(mut vm, m, obj, args, block)
+    } else if obj is .Class(id) {
+        let _ = initialize_module(mut vm, id, args, block)
     } else if inherits(vm, k, vm.io_class) {
         return initialize_descriptor(mut vm, k, args, obj)
     } else if vm.stringio_class != NO_SLOT && inherits(vm, k, vm.stringio_class) {
@@ -268,7 +281,10 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if vm.classes[k].uninitialized && (name == "new" || name == "superclass") {
         return problem(mut vm, "TypeError", "uninitialized class")
     }
-    if name == "initialize" && !vm.classes[k].is_module { return initialize_class(mut vm, k, args, block) }
+    if name == "initialize" {
+        if vm.classes[k].is_module { return initialize_module(mut vm, k, args, block) }
+        return initialize_class(mut vm, k, args, block)
+    }
     if name == "inherited" && !vm.classes[k].is_module {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         return .Nil

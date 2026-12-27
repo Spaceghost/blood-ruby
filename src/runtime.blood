@@ -22,6 +22,7 @@ priv struct Klass {
     name: str
     parent: u64
     is_module: bool = false
+    module_type: u64 = 14
     frozen: bool = false
     methods: Map<u64, Method> = Map.new()
     case_epoch: u64 = 0
@@ -468,7 +469,7 @@ priv fn class_of(vm: Vm, v: Value) -> u64 {
         .Array(i) => if vm.heap.cells[i].klass == 0 { 9 } else { vm.heap.cells[i].klass },
         .Hash(i) => if vm.heap.cells[i].klass == 0 { 10 } else { vm.heap.cells[i].klass },
         .Range(i) => if vm.heap.cells[i].klass == 0 { 11 } else { vm.heap.cells[i].klass },
-        .Proc(_) => 12, .Class(k) => if vm.classes[k].refines != NO_SLOT { vm.refinement_class } else if vm.classes[k].is_module { 14 } else { 1 },
+        .Proc(_) => 12, .Class(k) => if vm.classes[k].refines != NO_SLOT { vm.refinement_class } else if vm.classes[k].is_module { vm.classes[k].module_type } else { 1 },
         .Object(i) => vm.heap.cells[i].klass, .Env(_) => 0,
     }
 }
@@ -491,6 +492,7 @@ priv fn lookup_method(vm: Vm, class_id: u64, name: u64, singleton: bool) -> Opti
             if vm.classes[k].eigen != NO_SLOT {
                 return lookup_method(vm, vm.classes[k].eigen, name, false)
             }
+            if vm.classes[k].is_module { return .None }
         } else {
             if vm.classes[k].chain.is_empty() {
                 if vm.classes[k].methods.lookup(name) is .Some(m) { return if m.id == NO_SLOT { .None } else { .Some(m) } }

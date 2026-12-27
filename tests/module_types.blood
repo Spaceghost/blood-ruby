@@ -1,0 +1,41 @@
+namespace blood_ruby
+
+test "module subclasses can define mixins with their own state and inherited initialization" {
+    check_ruby(r##"
+        module Helpers
+          def base; 10; end
+        end
+        class Label < Module
+          attr_reader :prefix
+          def initialize(prefix, &config)
+            @prefix = prefix
+            include Helpers
+            define_method(:label) { prefix + base.to_s }
+            super(&config) if config
+          end
+        end
+        class Detailed < Label; end
+        m = Detailed.new("Hello ") do |mod|
+          raise unless mod == self
+          def suffix; "!"; end
+        end
+        box = Class.new { include m }
+        p [box.new.label, box.new.suffix, m.prefix]
+        p [m.class, m.is_a?(Label), m.is_a?(Module), m.is_a?(Class)]
+        p [m.singleton_class.superclass, m.respond_to?(:prefix), Detailed.respond_to?(:allocate)]
+        "##, "[\"Hello 10\", \"!\", \"Hello \"]\n[Detailed, true, true, false]\n[Detailed, true, false]\n")?
+}
+
+test "module subclasses evaluate default blocks and hide allocate" {
+    check_ruby(r##"
+        class Feature < Module; end
+        m = Feature.new do
+          def header; :ok; end
+        end
+        p [m.class, Class.new {include m}.new.header]
+        p m.send(:initialize) { def stamp; 23; end }
+        p Class.new {include m}.new.stamp
+        begin; Feature.new(2); rescue => e; p [e.class,e.message];end
+        begin; Feature.allocate;rescue => e;p e.class;end
+        "##, "[Feature, :ok]\nnil\n23\n[ArgumentError, \"wrong number of arguments (given 1, expected 0)\"]\nNoMethodError\n")?
+}
