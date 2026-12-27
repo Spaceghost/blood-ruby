@@ -100,7 +100,7 @@ environment. The harness retains those results.
 ## Publish a full snapshot
 
 ```sh
-tools/rubyspec/run --offline --report --out /tmp/blood-ruby-spec
+tools/rubyspec/run --offline --report --jobs 4 --timeout 60 --out /tmp/blood-ruby-spec
 python3 tools/rubyspec/examples.py --from-run /tmp/blood-ruby-spec
 ```
 
@@ -157,12 +157,18 @@ different number of checks. Both filters show the previous Blood Ruby
 result below the current example. The shared count compares each run with
 its own CRuby run, so these three numbers can change independently.
 
-To rebuild the comparison from the previous tag and the working tree, run
+The [0.12 rerun](../../results/rubyspec-v0.12.0.md) and 0.13 use a 60-second
+limit per file. The reporter now loads JSON after the examples run. The
+published 0.12 tag predates that change. To rebuild the projection, use
+the 0.12 examples collected by the current harness and shipped with 0.13.
 
 ```sh
-git show v0.11.0:results/rubyspec-examples.json > /tmp/examples-0.11.0.json
-python3 site/spec-baseline.py --previous-examples /tmp/examples-0.11.0.json \
-  < results/rubyspec-v0.11.0.json > site/public/spec-base.json
+temp=$(mktemp -d)
+gh release download v0.13.0 --repo Spaceghost/blood-ruby \
+  --pattern rubyspec-examples-v0.12.0.json --dir "$temp"
+echo "1cf25442839a72b610ae42998120543e32166e060d4e978ad08970cbd3af29e5  $temp/rubyspec-examples-v0.12.0.json" | sha256sum -c -
+python3 site/spec-baseline.py --previous-examples "$temp/rubyspec-examples-v0.12.0.json" \
+  < results/rubyspec-v0.12.0.json > site/public/spec-base.json
 ```
 
 The projection checks both example exports against the associated reports.
