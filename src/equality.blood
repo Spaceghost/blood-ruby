@@ -22,6 +22,21 @@ priv fn ruby_equal(mut vm: Vm, left: Value, right: Value, strict: bool) -> bool 
         }
         return false
     }
+    if !strict && left is .String(_) && !(right is .String(_)) {
+        // A string-like object owns the reverse comparison. Never
+        // coerce it here, even when #to_str is available.
+        let respond = symbol_id(mut vm, "respond_to?")
+        let to_str = symbol_id(mut vm, "to_str")
+        // BasicObject can provide #to_str without defining #respond_to?.
+        let can = if find_method(vm, right, respond) is .Some(check) {
+            invoke_method(mut vm, check, right, [.Symbol(to_str)], .Nil)
+        } else {
+            generic_method(mut vm, right, "respond_to?", [.Symbol(to_str)], .Nil) ?? Value.False
+        }
+        if vm.signal.kind != .Normal || !truth(can) { return false }
+        let eq = symbol_id(mut vm, "==")
+        return truth(send(mut vm, right, eq, [left], .Nil))
+    }
     if left is .Array(i) {
         if right is .Array(j) { return container_equal(mut vm, i, j, strict, false) }
         if !strict && right is .Object(_) {

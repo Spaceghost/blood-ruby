@@ -1,0 +1,154 @@
+namespace blood_ruby
+
+test "string comparisons and hash lookups agree across encodings and string-like objects" {
+    check_ruby(r##"
+        def compare(a, b)
+          p [a == b, a === b, a.eql?(b), a != b, {a => 7}[b], {b => 7}[a]]
+        end
+        compare("", "".dup.force_encoding("ISO-2022-JP"))
+        compare("hello", "hello".dup.force_encoding("ISO-8859-1"))
+        compare("abcd", "abcd".dup.force_encoding("UTF-32LE"))
+        compare("\xff".b.force_encoding("UTF-8"), "\xff".b.force_encoding("ISO-8859-1"))
+        compare("\xff".b, "\xff".b)
+        class Other
+          def to_str
+            raise "should not coerce"
+          end
+          def ==(x)
+            :ok if x == "test"
+          end
+        end
+        obj = Other.new
+        p ["test" == obj, "test" === obj, "test" != obj, "test".eql?(obj), ["test"] == [obj]]
+        p ["test" == Object.new, "test" == false, "" == nil]
+        "##, "[true, true, true, false, 7, 7]\n[true, true, true, false, 7, 7]\n[false, false, false, true, nil, nil]\n[false, false, false, true, nil, nil]\n[true, true, true, false, 7, 7]\n[true, true, false, false, true]\n[false, false, false]\n")?
+}
+test "String methods precede included modules and follow prepended modules" {
+    check_ruby(r##"
+        def size
+          :outer
+        end
+        def lengths(x)
+          x.size
+        end
+        class Text < String
+        end
+        p 25.times.map { lengths(Text.new("abc")) }.uniq
+        module M
+          def size
+            :included
+          end
+        end
+        class String
+          include M
+        end
+        p lengths(Text.new("abc"))
+        class Text
+          include M
+        end
+        p lengths(Text.new("abc"))
+        module N
+          def size
+            super + 5
+          end
+        end
+        class String
+          prepend N
+        end
+        p lengths("abc")
+        "##, "[3]\n3\n3\n8\n")?
+}
+test "closer native methods beat top-level definitions with the same name" {
+    check_ruby(r##"
+        def first
+          :other
+        end
+        def empty?
+          :outer
+        end
+        def size
+          :outer
+        end
+        def call(x)
+          :outside
+        end
+        def each
+          raise "unexpected"
+        end
+        def report
+          [[1].first, [].empty?, "x".size, {one: 2}.size, ->(z) { z + 1 }.call(4)]
+        end
+        p report
+        p [1, 2].each {|n| n*n}
+        p [1, 2].map {|n| n*n}
+        p [method(:first).call, Object.new.send(:size)]
+        "##, "[1, true, 1, 1, 5]\n[1, 2]\n[1, 4]\n[:other, :outer]\n")?
+}
+test "string comparison honors custom capability checks even on BasicObject" {
+    check_ruby(r##"
+        class Bare < BasicObject
+          def ==(other)
+            other == "value"
+          end
+          def to_str
+            ::Kernel.raise "should not coerce"
+          end
+        end
+        class Deny < Bare
+          def respond_to?(key)
+            false
+          end
+        end
+        p ["value" == Bare.new, "value" == Deny.new, "value" == BasicObject.new]
+        "##, "[true, false, false]\n")?
+}
+test "removing a builtin exposes its parent but undef blocks it and aliases retain the original" {
+    check_ruby(r##"
+        class Object
+          def call(x)
+            [:parent, x]
+          end
+        end
+        def run(f)
+          f.call(3)
+        end
+        f = ->(n) { n * n }
+        p 21.times.map { run(f) }.uniq
+        class Proc
+          alias saved_call call
+          def call(x)
+            [:override, x]
+          end
+        end
+        p run(f)
+        class Proc
+          remove_method :call
+        end
+        p run(f)
+        p [f.method(:call).owner,Proc.instance_methods(false).include?(:call),f.saved_call(2)]
+        class Proc
+          undef_method :call
+        end
+        p f.respond_to?(:call)
+        p run(f) rescue p :missing
+        class Proc
+          alias call saved_call
+        end
+        p run(f)
+        class String
+          alias keep_size size
+          remove_method :size
+        end
+        p ["abc".respond_to?(:size),String.method_defined?(:size), String.instance_methods(false).include?(:size), "abc".keep_size]
+        p "abc".size rescue p :missing
+        begin
+          String.remove_method :size
+        rescue NameError
+          p :already_gone
+        end
+        class String
+          alias size keep_size
+        end
+        p "abc".size
+        "##, "[9]\n[:override, 3]\n[:parent, 3]\n[Object, false, 4]\nfalse\n:missing\n9\n[false, false, false, 3]\n:missing\n:already_gone\n3\n")?
+}

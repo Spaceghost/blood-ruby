@@ -564,14 +564,25 @@ priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value
         for arg in args {
             let old = method_text(vm, arg)
             let id = symbol_id(mut vm, old)
-            if instance_definition(vm, k, id).is_none() || (name == "remove_method" && !vm.classes[k].methods.contains(id)) {
-                return problem(mut vm, "NameError", "undefined method '$old'")
-            }
             if name == "remove_method" {
+                // An override replaces the original native slot. Removing it
+                // reveals the next ancestor, while undef blocks all ancestors.
+                let native = native_visibility(vm, k, old).is_some()
+                if vm.classes[k].methods.lookup(id) is .Some(method) {
+                    if method.id == NO_SLOT { return problem(mut vm, "NameError", "undefined method '$old'") }
+                } else if !native { return problem(mut vm, "NameError", "undefined method '$old'") }
                 invalidate_calls(mut vm)
                 invalidate_numeric(mut vm, k, id)
+                if native {
+                    if old is "[]" | "[]=" { vm.custom_index = true }
+                    vm.classes[k].removed_native.push(id)
+                    vm.masked.insert(id, true)
+                }
                 let _ = vm.classes[k].methods.remove(id)
             } else {
+                if instance_definition(vm, k, id).is_none() {
+                    return problem(mut vm, "NameError", "undefined method '$old'")
+                }
                 vm.masked.insert(id, true)
                 write_method(mut vm, k, id, Method { owner: k, id: NO_SLOT })
             }

@@ -133,7 +133,8 @@ priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { 
     }
     if a is .Array(i) && (op is .Sub | .BitOr | .BitAnd) { return array_sets(mut vm, i, op, [b], false) }
     if op == .Cmp && a is .Array(id) { return array_compare(mut vm, id, b) }
-    if ((op is .Eq | .Ne | .CaseEq) && (a is .Array(_) | .Hash(_))) || (op == .Ne && (a is .Object(_) | .Class(_))) {
+    if ((op is .Eq | .Ne | .CaseEq) && ((a is .Array(_) | .Hash(_)) || (a is .String(_) && !(b is .String(_))))) ||
+       (op == .Ne && (a is .Object(_) | .Class(_))) {
         return boolean(ruby_equal(mut vm, a, b, false) != (op == .Ne))
     }
     if (op == .Eq || op == .Ne) && a is .Object(id) &&

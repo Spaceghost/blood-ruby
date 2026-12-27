@@ -125,6 +125,8 @@ priv fn listed_native(list: str, name: str) -> bool {
 
 priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
     if name.is_empty() || name.contains(" ") { return .None }
+    if !vm.classes[owner].removed_native.is_empty() && vm.code.symbols.lookup(name) is .Some(sym) &&
+       vm.classes[owner].removed_native.contains(sym) { return .None }
     if owner == vm.io_class && name == "inspect" { return .Some(.Public) }
     if (owner == vm.io_class || owner == vm.stringio_class) && stream_name(name, owner == vm.io_class) {
         return .Some(.Public)
@@ -171,7 +173,7 @@ priv fn instance_query(mut vm: Vm, k: u64, query: str, args: [Value]) -> Value {
                 let native = native_names(klass, i != 0)
                 for word in native.split_whitespace() {
                     let sym = symbol_id(mut vm, word)
-                    if !seen.contains(sym) {
+                    if !seen.contains(sym) && !vm.classes[owner].removed_native.contains(sym) {
                         seen.insert(sym, true)
                         if method_visible_as(query, vis) { names.push(.Symbol(sym)) }
                     }
@@ -196,10 +198,13 @@ priv fn instance_query(mut vm: Vm, k: u64, query: str, args: [Value]) -> Value {
 // builtin(). Cache only which symbols need a lookup. Ruby can redefine them.
 priv fn native_hidden(vm: Vm, recv: Value, sym: u64) -> bool {
     if vm.masked.is_empty() || !vm.masked.contains(sym) { return false }
+    let removed = false
     for k in ancestors(vm, dispatch_class(vm, recv)) {
         if vm.classes[k].methods.lookup(sym) is .Some(m) { return m.id == NO_SLOT }
+        if vm.classes[k].removed_native.contains(sym) { removed = true; continue }
+        if native_visibility(vm, k, vm.code.names[sym]).is_some() { return false }
     }
-    false
+    removed
 }
 
 priv fn instance_definition(vm: Vm, k: u64, sym: u64) -> Option<Method> {

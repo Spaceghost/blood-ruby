@@ -25,6 +25,7 @@ priv struct Klass {
     module_type: u64 = 14
     frozen: bool = false
     methods: Map<u64, Method> = Map.new()
+    removed_native: Vec<u64> = []
     case_epoch: u64 = 0
     eigen: u64 = NO_SLOT
     attached: Value = .Nil
@@ -485,6 +486,30 @@ priv fn inherits(vm: Vm, child: u64, ancestor: u64) -> bool {
     }
 }
 
+// Native methods usually have no entry in the Ruby method tables. If a
+// lookup finds a more distant method, keep the nearest native implementation
+// in front of it. Return None for a builtin, as on the ordinary miss path.
+priv fn table_method(vm: Vm, start: u64, owner: u64, sym: u64, m: Method) -> Option<Method> {
+    if m.id == NO_SLOT { return .None }
+    if start != owner {
+        let k = start
+        loop {
+            if vm.classes[k].chain.is_empty() {
+                if k == owner { break }
+                if native_visibility(vm, k, vm.code.names[sym]).is_some() { return .None }
+            } else {
+                for prior in vm.classes[k].chain {
+                    if prior == owner { return .Some(m) }
+                    if native_visibility(vm, prior, vm.code.names[sym]).is_some() { return .None }
+                }
+            }
+            if k == vm.basic { break }
+            k = vm.classes[k].parent
+        }
+    }
+    .Some(m)
+}
+
 priv fn lookup_method(vm: Vm, class_id: u64, name: u64, singleton: bool) -> Option<Method> {
     let k = class_id
     loop {
@@ -495,11 +520,11 @@ priv fn lookup_method(vm: Vm, class_id: u64, name: u64, singleton: bool) -> Opti
             if vm.classes[k].is_module { return .None }
         } else {
             if vm.classes[k].chain.is_empty() {
-                if vm.classes[k].methods.lookup(name) is .Some(m) { return if m.id == NO_SLOT { .None } else { .Some(m) } }
+                if vm.classes[k].methods.lookup(name) is .Some(m) { return table_method(vm, class_id, k, name, m) }
             } else {
                 for owner in vm.classes[k].chain {
                     if vm.classes[owner].methods.lookup(name) is .Some(m) {
-                        return if m.id == NO_SLOT { .None } else { .Some(m) }
+                        return table_method(vm, class_id, owner, name, m)
                     }
                 }
             }
