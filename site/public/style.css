@@ -370,7 +370,9 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
 .spec-compare:not([hidden]){display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 20px;margin:20px 0 0;font-size:13px}
 .spec-compare :is(div,label){display:flex;align-items:center;flex-wrap:wrap;gap:7px 16px;min-width:0}
 .spec-compare #spec-change{min-width:0;max-width:100%}
-#spec-delta{font-variant-numeric:tabular-nums;text-wrap:balance}
+#spec-delta,#spec-history{font-variant-numeric:tabular-nums;text-wrap:balance}
+#spec-history{flex-basis:100%;color:var(--muted)}
+#case-rows small{display:block;margin-top:3px;font:12px/1.5 var(--mono);color:#ffb39b}
 .spec-key{flex-wrap:wrap;justify-content:start;gap:10px clamp(20px,3vw,54px);border-top:1px dashed var(--rule);padding:22px 0 16px;margin-top:26px;font-size:13px}
 .spec-key button{display:flex;align-items:center;gap:.6em;padding:5px 0;white-space:nowrap}
 .spec-key button+button::before{content:"";width:9px;height:9px;background:#ffe6bd}

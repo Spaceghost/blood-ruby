@@ -3,6 +3,18 @@
 const $ = id => document.getElementById(id)
 const engines = {ruby:'CRuby', jruby:'JRuby', truffleruby:'TruffleRuby'}
 const descriptions = {
+  stringify_keys: 'Copy a flat issue hash and turn its symbol keys into strings.',
+  symbolize_keys: 'Copy a flat issue hash and turn its string keys into symbols.',
+  deep_dup: 'Copy a nested issue while keeping mutable strings and arrays independent.',
+  to_query: 'Encode a nested issue as Rails query parameters, with sorted keys and escaped brackets.',
+  to_query_flat: 'Encode a flat set of issue fields as a query string.',
+  to_query_namespace: 'Encode all fields below a shared namespace, with nested keys and arrays.',
+  transliterate_ascii: 'Use the 14 original ASCII issue subjects as a control.',
+  transliterate: 'Convert multilingual labels and issue subjects with the current I18n rules.',
+  transliterate_decomposed: 'Combine accents and transliterate issue subjects prepared in Unicode NFD.',
+  transliterate_long: 'Transliterate a digest of six multilingual issue subjects with decomposed accents.',
+  parameterize_unicode: 'Turn issue subjects with multilingual labels into URL slugs.',
+  parameterize_long: 'Turn six multilingual subjects with decomposed accents into one URL slug.',
   deep_stringify_keys: 'Turn symbol keys into strings inside nested issue fields, arrays, tracker data and labels.',
   deep_symbolize_keys: 'Turn string keys into symbols inside nested issue fields, arrays, tracker data and labels.',
   issue_card: 'Turn an issue into a slug, a short summary, a field label and a model title. Five string calls, timed together.',

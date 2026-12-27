@@ -23,7 +23,13 @@ while read -r digest file; do
     if [[ ! -f "$path" ]]; then
         cache="pkg/gem-history/$file"
         if [[ ! -f "$cache" ]]; then
-            curl -fsSL --retry 3 --proto '=https' "https://spacegho.st/blood-ruby/gems/$file" -o "$cache.part"
+            case "$file" in
+                blood-ruby-*-0.10.0*.gem)
+                    base="https://github.com/Spaceghost/blood-ruby/releases/download/components-v0.10.0"
+                    ;;
+                *) base="https://spacegho.st/blood-ruby/gems" ;;
+            esac
+            curl -fsSL --retry 3 --proto '=https' "$base/$file" -o "$cache.part"
             echo "$digest  $cache.part" | sha256sum --check --quiet -
             mv "$cache.part" "$cache"
         fi

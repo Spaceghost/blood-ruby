@@ -107,6 +107,11 @@ try {
   assert.equal(base.files_sha256,specs.files_sha256)
   assert.deepEqual(base.harness,specs.harness)
   assert((await page.getAttribute('#spec-base','href')).endsWith('/v'+specs.versions['blood-ruby'].runtime+'/results/rubyspec-v'+base.version+'.md'))
+  const history = base.changes
+  assert.equal(history.binary_sha256,specs.binary_sha256)
+  assert.equal(await page.textContent('#spec-history'),formatted(history.new_passes)+' newly counted passes · '+
+    formatted(history.lost_passes)+' lost passes · '+
+    formatted(history.more_expectations+history.fewer_expectations)+' passes with changed expectation counts')
   const delta = specs.summary.shared-base.matches.reduce((sum,x)=>sum+(x??0),0)
   assert((await page.textContent('#spec-delta')).includes(formatted(delta)+' matching passes'))
   const rows = Object.values(specs.files)
@@ -184,6 +189,9 @@ try {
     for (const method of ['truncate_words','truncate_bytes']) {
       if (run.enabled.includes(method)) indirect.push(...Object.keys(run.summary).filter(key=>key.startsWith(method+'_')))
     }
+    if (run.enabled.includes('transliterate')) indirect.push('transliterate_ascii','transliterate_decomposed','transliterate_long')
+    if (run.enabled.includes('transliterate') || run.enabled.includes('parameterize')) indirect.push('parameterize_unicode','parameterize_long')
+    if (run.enabled.includes('to_query')) indirect.push('to_query_flat','to_query_namespace')
     if (run.enabled.includes('truncate')) indirect.push('truncate_separator','truncate_unicode')
     if (run.enabled.includes('xml_name_escape')) indirect.push('xml_name_escape_unicode')
     if (run.enabled.includes('tidy_bytes')) indirect.push('tidy_bytes_unicode','tidy_bytes_repair','tidy_bytes_force')
@@ -308,6 +316,34 @@ try {
   assert.equal(await exampleRows.count(),specs.files[path].shared)
   await page.setViewportSize({width:320,height:820})
   assert(await page.locator('#case-scroll').evaluate(e=>e.scrollWidth<=e.clientWidth))
+  const changesUrl = new URL('?change=new#rubyspec',url)
+  await page.goto(changesUrl.href)
+  await page.waitForSelector('#case-rows small')
+  assert.equal(await page.inputValue('#spec-change'),'new')
+  assert.equal(await page.inputValue('#case-filter'),'new')
+  const added = Object.values(history.files).filter(([notes])=>notes.some(([,v,n])=>v!=='pass'||n===0))
+  assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),String(added.length))
+  assert.equal(new URL(await page.getAttribute('#spec-view','href')).searchParams.get('change'),'new')
+  await page.selectOption('#spec-change','checks')
+  await page.waitForSelector('#case-rows small')
+  assert.equal(await page.inputValue('#case-filter'),'checks')
+  await page.click('#spec-clear')
+  assert.equal(await page.inputValue('#case-filter'),'all')
+  for (const [file,key,count,previous] of [
+    ['core/numeric/step_spec.rb','new',208,'file incomplete'],
+    ['core/encoding/find_spec.rb','checks',2,'pass · 70']
+  ]) {
+    const target = new URL('?spec='+file+'&examples='+key+'#rubyspec',url)
+    await page.goto(target.href)
+    await page.waitForSelector('#case-rows small')
+    assert.equal(await page.inputValue('#case-filter'),key)
+    assert.equal(await exampleRows.count(),count)
+    const labels = await page.locator('#case-rows small').allTextContents()
+    assert.equal(labels.length,count)
+    assert(labels.every(s=>s==='v'+base.version+' · '+previous))
+    assert.equal(new URL(await page.getAttribute('#spec-link','href')).searchParams.get('examples'),key)
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+  }
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
   await page.setViewportSize({width:1440,height:820})
   await page.addInitScript(()=>{

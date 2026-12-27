@@ -49,6 +49,39 @@ check(baseline["harness"] == spec["harness"], "RubySpec baseline harness")
 previous = (root / "results" / f"rubyspec-v{baseline['version']}.json").read_bytes()
 check(digest(previous) == baseline["report_sha256"], "RubySpec baseline digest")
 old = json.loads(previous)
+examples = json.loads((root / "results/rubyspec-examples.json").read_bytes())["files"]
+history = baseline["changes"]
+check(history["binary_sha256"] == digest(binary) and history["utc"] == spec["utc"] and
+      history["current_sha256"] == digest((root / "results/rubyspec-examples.json").read_bytes()),
+      "RubySpec changes belong to this run")
+# Pinned rubyspec-examples.json from the previous GitHub release.
+check(history["previous_sha256"] == "8d983bd7c9dc48815e8e0898f56345cd25657b83c57dbc700555e561a7194b4e",
+      "RubySpec example baseline digest")
+check(history["files"].keys() <= examples.keys(), "RubySpec changes inventory")
+gained = lost = more = fewer = 0
+for path, rows in examples.items():
+    notes, missing = history["files"].get(path, [[], 0])
+    before, after = (r["files"][path]["blood-ruby"] for r in (old, spec))
+    indices = [note[0] for note in notes]
+    check(indices == sorted(set(indices)) and all(0 <= i < len(rows) for i in indices) and
+          0 <= missing <= before[1], f"RubySpec example positions in {path}")
+    lost += missing
+    passed = before[1] if before[0] == "complete" else 0
+    for index, verdict, count in notes:
+        current = rows[index][2]
+        check(after[0] == "complete" and current and current[0] == "pass" and current[1] > 0 and
+              verdict in ("pass", "fail", "error", "skip", "absent", "incomplete") and count >= 0 and
+              (before[0] == "complete") == (verdict != "incomplete"), f"RubySpec changes in {path}")
+        if verdict == "pass" and count:
+            check(count != current[1], f"RubySpec unchanged assertions in {path}")
+            more += count < current[1]
+            fewer += count > current[1]
+        else:
+            gained += 1
+            passed += 1
+    check(passed - missing == (after[1] if after[0] == "complete" else 0), f"RubySpec net passes in {path}")
+check([gained, lost, more, fewer] == [history[key] for key in (
+      "new_passes", "lost_passes", "more_expectations", "fewer_expectations")], "RubySpec change totals")
 append = results("append")
 check(append["workload"] == "benchmark-append.rb" and
       append["sha256"] == digest((root / "tools" / append["workload"]).read_bytes()), "append workload")
@@ -121,7 +154,7 @@ with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
                                         "ext/blood_ruby_inflector/*.c", "ext/blood_ruby_inflector/*.blood.in",
                                         "tools/test-*.rb", "results/*.md", "results/*.json")
                         for p in root.glob(pattern)]
-    for path in (*expected_sources, "package.blood", "package.lock", "tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py", "tools/rubyspec/examples.py", "notices/RubySpec-LICENSE.txt",
+    for path in (*expected_sources, "package.blood", "package.lock", "tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/check-context", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py", "tools/rubyspec/examples.py", "notices/RubySpec-LICENSE.txt",
                  "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/decimal.rb", "tools/rails/locales.rb", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
                  "tools/benchmark-append.rb", "tools/compare-append.py", "docs/components.md",
                  "tools/compare-components.py", "motion/blood-motion.gemspec",
