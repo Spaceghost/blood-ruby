@@ -1,0 +1,50 @@
+namespace blood_ruby
+
+// Only the native service can access document handles. The side table
+// is weak, just like the open SQLite databases and statements.
+@derive(Copy)
+@repr(C)
+priv struct DocumentCall {
+    handle: u64 = 0
+    source: u64 = 0
+}
+
+priv fn require_nokogiri(mut vm: Vm, path: str) -> Value needs { RubyRuntime } {
+    let (_, status, version) = HostFiles.document(DocumentCall {}, path, [])
+    if status != 0 || (std.text.from_utf8_slice(version) ?? "") != "nokogiri/1.19.8\t21504\t2.15.4" {
+        return problem(mut vm, "LoadError", "cannot load the Nokogiri 1.19.8 adapter from BLOOD_RUBY_NOKOGIRI_LIB")
+    }
+    adapter_method(mut vm, "BloodRuby::Nokogiri", "__document")
+    require_embedded(mut vm, "nokogiri/nokogiri.rb", nokogiri_library())
+}
+
+priv fn nokogiri_document(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 3 { return wrong_count(mut vm, args.len(), 3) }
+    let .Object(id) = args[0] else { return problem(mut vm, "TypeError", "expected a document") }
+    let .String(data) = args[1] else { return problem(mut vm, "TypeError", "expected a document request") }
+    let .Some(path) = env_string(mut vm, "BLOOD_RUBY_NOKOGIRI_LIB") else {
+        return problem(mut vm, "LoadError", "missing BLOOD_RUBY_NOKOGIRI_LIB")
+    }
+    let source: u64 = 0
+    if args[2] != .Nil {
+        let .Object(other) = args[2] else { return problem(mut vm, "TypeError", "expected a source document") }
+        let .Some(src) = vm.documents.lookup(other) else { return problem(mut vm, "ArgumentError", "missing source document") }
+        source = src
+    }
+    let handle = vm.documents.lookup(id) ?? 0
+    let input = string_bytes(vm.heap.cells[data])
+    let (owner, status, bytes) = HostFiles.document(DocumentCall { handle, source }, path, input)
+    if handle == 0 && owner != 0 {
+        if status != 0 { HostFiles.document_drop(owner) }
+        else { vm.documents.insert(id, owner) }
+    }
+    if status == 1 { return .Nil }
+    if status == 2 { return encoded_value(mut vm.heap, bytes, .Binary) }
+    let text = std.text.from_utf8_slice(bytes) ?? "invalid response from libxml2"
+    if status == 0 { return string_value(mut vm.heap, text) }
+    let error = match status {
+        3 => "Nokogiri::XML::SyntaxError", 4 => "Nokogiri::XML::XPath::SyntaxError",
+        5 => "NotImplementedError", 6 => "ArgumentError", _ => "RuntimeError",
+    }
+    problem(mut vm, error, if text.is_empty() { "Nokogiri adapter unavailable" } else { text })
+}

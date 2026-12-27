@@ -17,7 +17,8 @@ now runs with `blood-ruby -rrails` in the test bundle. It uses the default
 for concurrent-ruby 1.3.8. Set `BLOOD_RUBY_CONCURRENT_MAP=0` to turn it off.
 The Linux CLI also runs Active Record 7.2.4 with the [sqlite3 gem](#sqlite-on-linux).
 A [second Rails endpoint](tools/rails/open_issues.rb) reads four open issues
-from Redmine's test database. Redmine itself still stops at Nokogiri during boot.
+from Redmine's test database. A new [Nokogiri adapter](#nokogiri-on-linux)
+provides XML and HTML4 support for the installed Rails bundle.
 The published results below and the [browser build](https://spacegho.st/blood-ruby#play)
 use [the 0.12.0 release](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
 
@@ -247,6 +248,35 @@ these bridges. Neither bridge is available in the browser.
   against the same gems under CRuby. The application check includes
   Rails' source annotation extractor.
 
+### Nokogiri on Linux
+
+The 0.13 development CLI can load Nokogiri 1.19.8 with a
+[libxml2 adapter](ext/nokogiri/adapter.c). Build with Zig, GNU Make and
+the iconv headers. The build checks the SHA-256 of the
+[libxml2 2.15.4 source archive](https://download.gnome.org/sources/libxml2/2.15/).
+You can supply the tarball as the second argument for an offline build.
+
+```sh
+tools/build-adapter nokogiri
+export BLOOD_RUBY_NOKOGIRI_LIB="$PWD/bin/libblood_ruby_nokogiri.so"
+bin/blood-ruby gem install nokogiri -v 1.19.8
+bin/blood-ruby -rnokogiri -e 'puts Nokogiri::HTML4.fragment("<b>Ruby</b>").at_css("b").text'
+```
+
+Use an absolute path to a trusted library. Unset the variable to disable it.
+The installed gem handles CSS translation and uses Racc 1.8.1's Ruby parser.
+The bridge handles XML and HTML4 documents and fragments, XPath, node
+edits and serialization. Keeping a node keeps its document alive. Detached
+nodes are retained until the document is collected or the VM exits.
+[The comparison scripts](tools/rails/README.md#native-gem-checks)
+also cover HTML4 scrubbing with Loofah.
+
+This is a subset of Nokogiri. It omits HTML5, XSLT, SAX, schemas, the
+streaming reader and user-defined XPath functions. Parse diagnostics retain
+one error. Inputs are limited to 32 MiB per operation. The adapter blocks
+external resource loading, entity declarations, entity substitution and
+huge-document mode. It does not implement every parser flag or DTD API.
+
 ### Rails message encryption on Linux
 
 In development builds, `OpenSSL::Cipher` can use the system's
@@ -467,7 +497,7 @@ tests three questions.
   in concurrent-ruby's synchronized map.
   With the optional [map adapter](tools/rails/README.md#what-the-three-experiments-establish),
   Redmine reaches the `roadie-rails` dependency during `Bundler.require`.
-  Its Nokogiri native extension still blocks full boot.
+  On 0.12, Nokogiri's native extension blocks full boot.
 - Can a Rails app use part of the VM today? The opt-in adapter runs
   inside CRuby. Stock and component runs use the same six Redmine test files.
 - Does the component speed up the app? The runner times both a replay of

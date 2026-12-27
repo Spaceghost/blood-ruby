@@ -142,6 +142,44 @@ if [[ ${1:-} == --online ]]; then
         raise unless example.is_password?("test sample") && !example.is_password?("other")
       '
     fi
+    "$exe" gem install nokogiri -v 1.19.8
+    BLOOD_RUBY_NOKOGIRI_LIB= offline -e '
+      begin
+        require "nokogiri"
+        abort "unexpected native Nokogiri adapter"
+      rescue LoadError => e
+        raise unless e.path == "nokogiri/nokogiri"
+      end
+    '
+    if [[ -n ${BLOOD_RUBY_NOKOGIRI_LIB:-} ]]; then
+      for sample in documents fragments reparent; do
+        offline "$PWD/tools/rails/$sample.rb" > "$tmp/$sample"
+      done
+      offline -e '
+        require "nokogiri"
+        raise if require("nokogiri") || Nokogiri.uses_gumbo?
+        raise unless Nokogiri::VERSION == "1.19.8" && Nokogiri::LIBXML_LOADED_VERSION == "21504"
+        raise unless Racc::Parser::Racc_Runtime_Type == "ruby"
+        element = Nokogiri::XML("<r><a>retained</a></r>").at_css("a")
+        GC.start
+        raise unless element.content == "retained"
+        begin
+          Nokogiri::XML("<a/>") { |cfg| cfg.noent }
+          abort "unexpected support for entity substitution"
+        rescue NotImplementedError
+        end
+        begin
+          Nokogiri::XML(%q{<!DOCTYPE a [<!ENTITY word "hello">]><a>&word;</a>})
+          abort "unexpected support for entity declarations"
+        rescue Nokogiri::XML::SyntaxError
+        end
+        begin
+          Nokogiri::XML("<a></b>") { |cfg| cfg.strict }
+          abort "malformed XML accepted in strict mode"
+        rescue Nokogiri::XML::SyntaxError
+        end
+      '
+    fi
     "$exe" gem install sqlite3 -v 2.5.0
     offline "$PWD/tools/rails/sqlite.rb" > "$tmp/sqlite"
     BLOOD_RUBY_SQLITE=0 offline -e '

@@ -314,6 +314,11 @@ Ripper = Prism::Translation::Ripper
            env_string(mut vm, "BLOOD_RUBY_BCRYPT_LIB") is .Some(path) && path.starts_with("/") {
             return require_bcrypt(mut vm, path)
         }
+        if !reload && !relative && feature == "nokogiri/nokogiri" &&
+           active_wrapper(vm, "nokogiri", "1.19.8", "nokogiri/extension.rb") &&
+           env_string(mut vm, "BLOOD_RUBY_NOKOGIRI_LIB") is .Some(path) && path.starts_with("/") {
+            return require_nokogiri(mut vm, path)
+        }
         if !reload && !relative && feature == "commonmarker/commonmarker" &&
            active_wrapper(vm, "commonmarker", "2.3.2", "commonmarker/extension.rb") &&
            env_string(mut vm, "BLOOD_RUBY_COMMONMARKER_LIB") is .Some(path) && path.starts_with("/") {

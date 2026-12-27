@@ -505,6 +505,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         return string_value(mut vm.heap, vm.executable.clone())
     }
     if name == "__request" && vm.classes[k].name == "BloodRuby::BCrypt" { return bcrypt_request(mut vm, args) }
+    if name == "__document" && vm.classes[k].name == "BloodRuby::Nokogiri" { return nokogiri_document(mut vm, args) }
     if name == "__serialize" && vm.classes[k].name == "BloodRuby::Prism" { return prism_serialize(mut vm, args) }
     if name == "__render" && vm.classes[k].name == "BloodRuby::Commonmarker" { return commonmarker_render(mut vm, args) }
     if name == "__invoke" && vm.classes[k].name == "BloodRuby::SQLite" { return sqlite_invoke(mut vm, args) }

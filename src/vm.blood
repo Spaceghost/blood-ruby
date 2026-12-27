@@ -959,6 +959,8 @@ priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> O
     }
     if vm.signal.kind != .Exit { run_finalizers(mut vm, true) }
     sqlite_shutdown(mut vm)
+    vm.documents.for_each { _id, handle => HostFiles.document_drop(handle) }
+    vm.documents.clear()
     close_streams(mut vm)
     let status: u8 = 0
     let sig = vm.signal

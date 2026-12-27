@@ -1,0 +1,570 @@
+namespace blood_ruby
+
+priv fn nokogiri_library() -> str {
+    r##"
+# frozen_string_literal: true
+module Nokogiri
+  LIBXML_LOADED_VERSION = "21504"
+  LIBXML_COMPILED_VERSION = "2.15.4"
+  LIBXML_MEMORY_MANAGEMENT = "default"
+  LIBXML_ICONV_ENABLED = true
+  PACKAGED_LIBRARIES = true
+  PRECOMPILED_LIBRARIES = false
+  LIBXML2_PATCHES = [].freeze
+  LIBXSLT_PATCHES = [].freeze
+
+  # This adapter is built with libxml2 only. Report exactly which backends
+  # are available even though the gem normally bundles all three.
+  module NativeFeatures
+    def uses_gumbo?
+      false
+    end
+  end
+  singleton_class.prepend(NativeFeatures)
+
+  class VersionInfo
+    module Libraries
+      def loaded_libxslt_version
+        nil
+      end
+      alias compiled_libxslt_version loaded_libxslt_version
+
+      def to_hash
+        super.reject { |k, _| k == "libxslt" }
+      end
+    end
+    prepend Libraries
+  end
+
+  class SyntaxError < StandardError; end
+  class EncodingHandler
+    @aliases = {}
+    def self.[](name)
+      @aliases[name]
+    end
+    def self.alias(name, alias_name)
+      @aliases[alias_name] = name
+    end
+  end
+
+  module XML
+    class SyntaxError < Nokogiri::SyntaxError; end
+    module XPath
+      class SyntaxError < XML::SyntaxError; end
+    end
+
+    class Namespace
+      attr_reader :document, :prefix, :href
+      def initialize(doc, prefix, href)
+        @document, @prefix, @href = doc, prefix.to_s.empty? ? nil : prefix, href
+      end
+    end
+
+    class NodeSet
+      def push(node)
+        (@entries ||= []) << node
+        self
+      end
+
+      def length
+        @entries ? @entries.length : 0
+      end
+
+      def to_a
+        @entries ? @entries.dup : []
+      end
+
+      def [](index, *args)
+        result = (@entries || [])[index, *args]
+        result.is_a?(Array) ? self.class.new(@document, result) : result
+      end
+
+      def delete(node)
+        @entries&.delete(node)
+      end
+
+      def include?(node)
+        @entries && @entries.include?(node) ? true : false
+      end
+
+      def unlink
+        each(&:unlink)
+        self
+      end
+
+      def |(other)
+        self.class.new(@document, to_a | other.to_a)
+      end
+
+      def &(other)
+        self.class.new(@document, to_a & other.to_a)
+      end
+
+      def -(other)
+        self.class.new(@document, to_a - other.to_a)
+      end
+    end
+
+    class XPathContext
+      attr_accessor :node
+
+      def initialize(node)
+        @node = node
+        @bindings = []
+      end
+
+      def register_ns(name, url)
+        @bindings.push("ns", name, url)
+        self
+      end
+
+      def register_variable(name, value)
+        @bindings.push("var", name, value)
+        self
+      end
+
+      def evaluate(expr, handler = nil)
+        raise NotImplementedError, "custom XPath functions are unavailable" if handler
+        result = @node.__xml("xpath", expr, *@bindings)
+        if result.encoding == Encoding::BINARY
+          @node.document.__nodes(result)
+        else
+          case result.getbyte(0)
+          when 84 then true
+          when 70 then false
+          when 83 then result[1..]
+          when 78 then Float(result[1..])
+          when 80
+            list = result[1..].split("\0").each_slice(2).map do |prefix, href|
+              Namespace.new(@node.document, prefix, href)
+            end
+            NodeSet.new(@node.document, list)
+          else raise XPath::SyntaxError, "invalid result"
+          end
+        end
+      end
+    end
+
+    class Node
+      attr_reader :document, :__token
+      attr_writer :line
+
+      def self.new(name, doc)
+        node = doc.__create(self == Node ? Element : self, 1, name)
+        node.__send__(:initialize, name, doc)
+        yield node if block_given?
+        node
+      end
+
+      def __bind(doc, token)
+        @document, @__token = doc, token
+        self
+      end
+
+      def __xml(op, *args)
+        @document.__request([op, @__token, *args])
+      end
+
+      def node_type
+        @__token & 31
+      end
+
+      def pointer_id
+        (@__token << 32) + @document.object_id
+      end
+
+      def initialize_copy_with_args(original, level, doc)
+        id = doc.__request(["copy_node", original.__token, level], original.document).to_i
+        doc.__remember(self, id)
+        doc.decorate(self)
+        self
+      end
+
+      def line
+        @line || __xml("line").to_i
+      end
+
+      def node_name
+        __xml("name")
+      end
+
+      def node_name=(value)
+        __xml("rename", value)
+      end
+
+      def path
+        __xml("path")
+      end
+
+      def content
+        __xml("content") || ""
+      end
+
+      def blank?
+        node_type == 3 && content.strip.empty?
+      end
+
+      def encode_special_chars(text)
+        text.to_s.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;").gsub('"', "&quot;")
+      end
+
+      # The bridge receives literal text, without the XML entity expansion
+      # performed by the C extension's native_content=.
+      module LiteralText
+        def content=(value)
+          __xml("text", value.to_s)
+          value
+        end
+      end
+      prepend LiteralText
+
+      def parent
+        @document.__node(__xml("parent"))
+      end
+
+      def child
+        @document.__node(__xml("child"))
+      end
+
+      def children
+        @document.__nodes(__xml("children"))
+      end
+
+      def element_children
+        @document.__nodes(__xml("elements"))
+      end
+
+      def first_element_child
+        element_children.first
+      end
+
+      def last_element_child
+        element_children.last
+      end
+
+      def next_sibling
+        @document.__node(__xml("next"))
+      end
+
+      def previous_sibling
+        @document.__node(__xml("prev"))
+      end
+
+      def next_element
+        p = next_sibling
+        p = p.next_sibling until !p || p.element?
+        p
+      end
+
+      def previous_element
+        p = previous_sibling
+        p = p.previous_sibling until !p || p.element?
+        p
+      end
+
+      def unlink
+        __xml("unlink")
+        self
+      end
+
+      def attribute_nodes
+        __xml("attrs").unpack("L*").map { |id| @document.__node(id) }
+      end
+
+      def attribute(name)
+        @document.__node(__xml("attr", name))
+      end
+
+      def key?(name)
+        !get(name.to_s).nil?
+      end
+
+      def attribute_with_ns(name, uri)
+        attribute_nodes.find { |attr| attr.name == name && attr.namespace&.href == uri }
+      end
+
+      def namespaced_key?(name, uri)
+        !attribute_with_ns(name, uri).nil?
+      end
+
+      def namespace
+        uri = __xml("href")
+        Namespace.new(@document, __xml("prefix"), uri) if uri
+      end
+
+      def namespace_definitions
+        __namespaces("definitions")
+      end
+
+      def namespace_scopes
+        __namespaces("scopes").uniq(&:prefix)
+      end
+
+      def add_namespace_definition(prefix, href)
+        __xml("add_ns", prefix, href)
+        Namespace.new(@document, prefix, href)
+      end
+
+      def lang
+        __xml("lang")
+      end
+
+      protected
+
+      def __namespaces(op)
+        __xml(op).split("\0").each_slice(2).map { |prefix, href| Namespace.new(@document, prefix, href) }
+      end
+
+      def set_namespace(ns)
+        __xml("set_ns", ns&.prefix, ns&.href)
+      end
+
+      def get(name)
+        __xml("get", name)
+      end
+
+      def set(name, value)
+        __xml("set", name, value)
+        value
+      end
+
+      def compare(other)
+        return nil unless other.is_a?(Node) && other.document.equal?(@document)
+        __xml("compare", other.__token)&.to_i
+      end
+
+      def __attach(op, node)
+        raise ArgumentError, "expected a node" unless node.is_a?(Node)
+        source = node.document
+        token = @document.__request([op, @__token, node.__token], source).to_i
+        if source.equal?(@document)
+          @document.__remember(node, token)
+        else
+          node.unlink
+          @document.__remember(node, token)
+          @document.decorate(node)
+        end
+        node
+      end
+
+      def add_child_node(node)
+        __attach("append", node)
+      end
+
+      def add_previous_sibling_node(node)
+        __attach("before", node)
+      end
+
+      def add_next_sibling_node(node)
+        __attach("after", node)
+      end
+
+      def replace_node(node)
+        __attach("replace", node)
+      end
+
+      def native_write_to(io, encoding, indent, flags)
+        bytes = __xml("serialize", flags, encoding, indent)
+        io.write(bytes.force_encoding(encoding || "UTF-8"))
+      end
+    end
+
+    class Element < Node; end
+    class Document < Node
+      attr_writer :encoding
+
+      class << self
+        def new(*args)
+          doc = allocate
+          doc.__read(nil, nil, nil, 0, *args)
+          yield doc if block_given?
+          doc
+        end
+
+        def read_memory(input, url, encoding, options)
+          allocate.__read(input, url, encoding, options)
+        end
+
+        def read_io(input, url, encoding, options)
+          read_memory(input.read, url, encoding, options)
+        end
+      end
+
+      def __read(input, url, encoding, options, *args)
+        @document = self
+        @__nodes = {}
+        @encoding = encoding
+        @__token = __request([input ? "parse" : "open", is_a?(HTML4::Document) ? 1 : 0, options, encoding, url], nil, input).to_i
+        @__nodes[@__token] = self
+        initialize(*args)
+        if (message = __request(["error"]))
+          e = SyntaxError.new(message.chomp)
+          [:line, :column, :code, :level].each do |field|
+            e.instance_variable_set("@#{field}", __request(["error_#{field}"]).to_i)
+          end
+          @errors << e
+        end
+        self
+      end
+
+      def __request(fields, source = nil, input = nil)
+        data = +"".b
+        fields.each do |arg|
+          text = arg.to_s
+          raise ArgumentError, "invalid null byte" if text.include?("\0")
+          data << text.b << 0
+        end
+        data << input.b if input
+        BloodRuby::Nokogiri.__document(self, data, source)
+      end
+
+      def initialize_copy_with_args(original, level)
+        @__nodes = {}
+        @document = self
+        @__token = __request(["copy_doc", level], original).to_i
+        @__nodes[@__token] = self
+        @errors = original.errors.dup
+        self
+      end
+
+      def __remember(node, id)
+        node.__bind(self, id)
+        @__nodes[id] ||= node
+      end
+
+      def __create(klass, type, value)
+        id = __request(["create", type, value]).to_i
+        node = klass.allocate.__bind(self, id)
+        @__nodes[id] = node
+        decorate(node)
+        node
+      end
+
+      def __node(token)
+        return nil unless token
+        id = token.to_i
+        return @__nodes[id] if @__nodes.key?(id)
+        klass = case id & 31
+                when 1 then Element
+                when 2 then Attr
+                when 3 then Text
+                when 4 then CDATA
+                when 5 then EntityReference
+                when 7 then ProcessingInstruction
+                when 8 then Comment
+                when 11 then DocumentFragment
+                when 14 then DTD
+                else Node
+                end
+        node = klass.allocate.__bind(self, id)
+        @__nodes[id] = node
+        decorate(node)
+        node
+      end
+
+      def __nodes(bytes)
+        NodeSet.new(self, bytes.unpack("L*").map { |id| __node(id) })
+      end
+
+      def root
+        __node(__request(["root"]))
+      end
+
+      def root=(node)
+        current = root
+        return node if current.equal?(node)
+        if node.nil?
+          current&.unlink
+        elsif current
+          current.__send__(:replace_node, node)
+        else
+          add_child_node(node)
+        end
+        node
+      end
+
+      def encoding
+        @encoding || __request(["encoding"])
+      end
+
+      def url
+        __request(["url"])
+      end
+
+      def version
+        __request(["version"])
+      end
+
+      def internal_subset
+        __node(__request(["subset"]))
+      end
+
+      def external_subset
+        nil
+      end
+    end
+
+    class DocumentFragment < Node
+      def self.native_new(doc)
+        doc.__create(self, 11, "")
+      end
+    end
+    class CharacterData < Node; end
+    class Text < CharacterData
+      def self.new(text, parent)
+        parent.document.__create(self, 3, text)
+      end
+    end
+    class CDATA < Text
+      def self.new(doc, text)
+        doc.__create(self, 4, text)
+      end
+    end
+    class Comment < CharacterData
+      def self.new(doc, text)
+        doc.__create(self, 8, text)
+      end
+    end
+    class Attr < Node
+      def value=(value)
+        __xml("text", value)
+        value
+      end
+    end
+    class ProcessingInstruction < Node; end
+    class AttributeDecl < Node; end
+    class ElementDecl < Node; end
+    class EntityReference < Node; end
+    class EntityDecl < Node; end
+    class DTD < Node; end
+    class ElementContent; end
+
+    class Reader
+      def empty_element?
+        raise NotImplementedError, "XML reader unavailable"
+      end
+    end
+    class Schema; end
+    class RelaxNG < Schema; end
+    module SAX
+      class Parser; end
+      class ParserContext; end
+      class PushParser; end
+    end
+  end
+  module HTML4
+    class Document < XML::Document; end
+    class ElementDescription; end
+    class EntityLookup; end
+    module SAX
+      class Parser < XML::SAX::Parser; end
+      class ParserContext < XML::SAX::ParserContext; end
+      class PushParser < XML::SAX::PushParser; end
+    end
+  end
+  module XSLT
+    class Stylesheet; end
+  end
+end
+"##
+}

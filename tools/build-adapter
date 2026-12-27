@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build an opt-in native adapter from a pinned RubyGems source package.
-# Usage: tools/build-adapter prism|bcrypt [local-source.gem]
+# Build an opt-in native adapter from pinned sources.
+# Usage: tools/build-adapter prism|bcrypt|nokogiri [local-source.gem|libxml2.tar.xz]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 if (( $# < 1 || $# > 2 )); then
-  echo "usage: $0 prism|bcrypt [local-source.gem]" >&2
+  echo "usage: $0 prism|bcrypt|nokogiri [local-source.gem|libxml2.tar.xz]" >&2
   exit 2
 fi
 name=$1
@@ -17,23 +17,50 @@ case "$name" in
     version=3.1.22
     sha=1f0072e88c2d705d94aff7f2c5cb02eb3f1ec4b8368671e19112527489f29032
     ;;
-  *) echo "expected prism or bcrypt" >&2; exit 2 ;;
+  nokogiri)
+    version=2.15.4
+    sha=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+    ;;
+  *) echo "expected prism, bcrypt or nokogiri" >&2; exit 2 ;;
+esac
+case "$(uname -m)" in
+  x86_64|aarch64) arch="$(uname -m)" ;;
+  *) echo "unsupported architecture" >&2; exit 2 ;;
 esac
 out="$root/bin/libblood_ruby_$name.so"
 mkdir -p "$root/bin"
 work="$(mktemp -d "$root/bin/.build-$name.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
-gem="$name-$version.gem"
+if [[ $name == nokogiri ]]; then
+  archive="libxml2-$version.tar.xz"
+  url="https://download.gnome.org/sources/libxml2/2.15/$archive"
+else
+  archive="$name-$version.gem"
+  url="https://rubygems.org/gems/$archive"
+fi
 if [[ -n ${2:-} ]]; then
-  cp -- "$2" "$work/$gem"
+  cp -- "$2" "$work/$archive"
 else
   curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
-    "https://rubygems.org/gems/$gem" -o "$work/$gem"
+    "$url" -o "$work/$archive"
 fi
 cd "$work"
-echo "$sha  $gem" | sha256sum -c -
-tar -xOf "$gem" data.tar.gz | tar -xzf - --no-same-owner
+echo "$sha  $archive" | sha256sum -c -
+if [[ $name != nokogiri ]]; then
+  tar -xOf "$archive" data.tar.gz | tar -xzf - --no-same-owner
+fi
 case "$name" in
+  nokogiri)
+    tar -xJf "$archive" --no-same-owner
+    cd "libxml2-$version"
+    export CC="${ZIG:-zig} cc -target $arch-linux-gnu.2.31"
+    export CFLAGS="-O2 -DNDEBUG -fPIC -fvisibility=hidden"
+    ./configure --disable-shared --enable-static --without-python --with-minimum \
+      --with-html --with-xpath --with-output --with-iconv
+    make -j"${JOBS:-2}" libxml2.la
+    printf '%s\n' '{ global: br_nokogiri_v1; local: *; };' > "$work/exports.map"
+    files=(-Iinclude .libs/libxml2.a -lm -lpthread "-Wl,--version-script=$work/exports.map")
+    ;;
   prism)
     files=(-Iinclude src/*.c)
     ;;
@@ -42,12 +69,8 @@ case "$name" in
     files=(-I. -I"$root/ext/bcrypt/compat" -D__SKIP_GNU crypt_blowfish.c x86.S crypt_gensalt.c wrapper.c)
     ;;
 esac
-case "$(uname -m)" in
-  x86_64|aarch64) arch="$(uname -m)" ;;
-  *) echo "unsupported architecture" >&2; exit 2 ;;
-esac
 "${ZIG:-zig}" cc -target "$arch-linux-gnu.2.31" -O2 -DNDEBUG=1 -shared -fPIC \
-  -fvisibility=hidden -Wl,-Bsymbolic -Wl,-z,defs -lc "${files[@]}" \
-  "$root/ext/$name/adapter.c" -o "$work/adapter.so"
+  -fvisibility=hidden -Wl,-Bsymbolic -Wl,-z,defs -lc \
+  "$root/ext/$name/adapter.c" "${files[@]}" -o "$work/adapter.so"
 mv -f -- "$work/adapter.so" "$out"
 printf 'Built %s\n' "$out"

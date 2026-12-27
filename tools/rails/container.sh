@@ -45,8 +45,9 @@ case "$1" in
     export BLOOD_RUBY_PRISM_LIB=/blood-ruby/libblood_ruby_prism.so
     export BLOOD_RUBY_BCRYPT_LIB=/blood-ruby/libblood_ruby_bcrypt.so
     export BLOOD_RUBY_COMMONMARKER_LIB=/blood-ruby/libblood_ruby_commonmarker.so
+    export BLOOD_RUBY_NOKOGIRI_LIB=/blood-ruby/libblood_ruby_nokogiri.so
     br=/blood-ruby/blood-ruby
-    for test in markdown parser password; do
+    for test in markdown parser password documents fragments reparent scrub; do
       file=/work/rails/$test.rb
       taskset -c "$BR_CPU" ruby "$file" >"/out/$test.cruby"
       taskset -c "$BR_CPU" "$br" "$file" >"/out/$test.blood-ruby"

@@ -22,6 +22,7 @@ priv fn gem_script_path(spec: GemInfo, cmd: str) -> str {
 priv fn supported_extension(spec: GemInfo) -> bool {
     spec.extensions.len() == 1 && match spec.name {
         "blood-ruby-inflector" => (spec.version is "0.4.0" | "0.5.0" | "0.6.0" | "0.7.0" | "0.8.0" | "0.9.0" | "0.10.0" | "0.11.0" | "0.12.0" | "0.13.0.dev") && spec.extensions[0] == "ext/blood_ruby_inflector/extconf.rb",
+        "nokogiri" => std.os.target() is .Linux && spec.version == "1.19.8" && spec.extensions[0] == "ext/nokogiri/extconf.rb",
         "bcrypt" => std.os.target() is .Linux && spec.version == "3.1.22" && spec.extensions[0] == "ext/mri/extconf.rb",
         "prism" => std.os.target() is .Linux && spec.version == "2.3.0" && spec.extensions[0] == "ext/prism/extconf.rb",
         "commonmarker" => std.os.target() is .Linux && spec.version == "2.3.2" && spec.extensions[0] == "ext/commonmarker/extconf.rb",
@@ -30,6 +31,8 @@ priv fn supported_extension(spec: GemInfo) -> bool {
         // These gems ship working Ruby fallbacks and rescue LoadError
         // when the optional native escape helpers aren't available.
         "cgi" => spec.version == "0.5.2" && spec.extensions[0] == "ext/cgi/escape/extconf.rb",
+        // Racc ships its Ruby parser and rescues LoadError for cparse.
+        "racc" => spec.version == "1.8.1" && spec.extensions[0] == "ext/racc/cparse/extconf.rb",
         "erb" => spec.version == "6.1.0" && spec.extensions[0] == "ext/erb/escape/extconf.rb",
         _ => false,
     }
@@ -53,6 +56,14 @@ test "native substitutes match the component version and exact extension list" {
     assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.12.0", extensions: ["ext/other/extconf.rb"] })
     assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "99.0.0", extensions: [ext.clone()] })
     assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.4.0", extensions: [ext, "other.rb"] })
+    let nk = "ext/nokogiri/extconf.rb"
+    assert supported_extension(GemInfo { name: "nokogiri", version: "1.19.8", extensions: [nk.clone()] }) == (std.os.target() is .Linux)
+    assert !supported_extension(GemInfo { name: "nokogiri", version: "1.19.7", extensions: [nk.clone()] })
+    assert !supported_extension(GemInfo { name: "nokogiri", version: "1.19.8", extensions: [nk, "other.rb"] })
+    let racc = "ext/racc/cparse/extconf.rb"
+    assert supported_extension(GemInfo { name: "racc", version: "1.8.1", extensions: [racc.clone()] })
+    assert !supported_extension(GemInfo { name: "racc", version: "1.8.0", extensions: [racc.clone()] })
+    assert !supported_extension(GemInfo { name: "racc", version: "1.8.1", extensions: [racc, "other.rb"] })
     let bc = "ext/mri/extconf.rb"
     assert supported_extension(GemInfo { name: "bcrypt", version: "3.1.22", extensions: [bc.clone()] }) == (std.os.target() is .Linux)
     assert !supported_extension(GemInfo { name: "bcrypt", version: "3.1.21", extensions: [bc.clone()] })
