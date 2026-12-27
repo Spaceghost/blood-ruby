@@ -283,6 +283,7 @@ priv fn method_operation(mut vm: Vm, id: u64, name: str, args: [Value], block: V
     .None
 }
 priv fn native_identity(vm: Vm, receiver: Value, name: str) -> str {
+    if name == "format" { return "sprintf" }
     if receiver == .Class(vm.dir_class) {
         if name == "getwd" { return "pwd" }
         if name == "rmdir" || name == "unlink" { return "delete" }

@@ -1,7 +1,30 @@
 namespace blood_ruby
 
-// Shared by String#%, Kernel#format, sprintf and printf. Keep the format
-// cursor separate from the value index because %% consumes no argument.
+// A star consumes an argument just like a conversion. Mixing numbering
+// styles is an error across the entire string, including width and precision.
+@derive(Copy, Eq)
+priv enum PrintMode { Unset, Sequential, Numbered, Named }
+
+@derive(Copy)
+priv struct PrintCursor {
+    mode: PrintMode = .Unset
+    next: u64 = 0
+    pos: u64 = 0
+}
+
+@derive(Copy)
+priv struct PrintField {
+    code: u8 = 0
+    zero: bool = false
+    left: bool = false
+    plus: bool = false
+    space: bool = false
+    alternate: bool = false
+    width: u64 = 0
+    precise: bool = false
+    precision: u64 = 0
+}
+
 priv fn format_count(fmt: str, mut i: u64) -> u64 {
     let count: u64 = 0
     while digit(byte_at(fmt, i)) {
@@ -11,110 +34,347 @@ priv fn format_count(fmt: str, mut i: u64) -> u64 {
     count
 }
 
-priv fn ruby_format(mut vm: Vm, id: u64, args: [Value]) -> Value {
-    let fmt = vm.heap.cells[id].text.clone()
-    let out = ""
-    let start: u64 = 0
-    let at: u64 = 0
-    while start < fmt.len() {
-        let percent = fmt.find_from("%", start) ?? fmt.len()
-        out.push(fmt[start..percent])
-        if percent == fmt.len() { break }
-        let i = percent+1
-        if byte_at(fmt, i) == '%' { out.push("%"); start = i+1; continue }
-        let named = byte_at(fmt, i) is '<' | '{'
-        let literal = byte_at(fmt, i) == '{'
-        let value = Value.Nil
-        if named {
-            let end = fmt.find_from(if literal { "}" } else { ">" }, i+1) ?? fmt.len()
-            if end == fmt.len() { return problem(mut vm, "ArgumentError", "unterminated format name") }
-            let key = fmt[i+1..end].clone()
-            let .Hash(hash) = arg_at(args,0) else { return problem(mut vm, "ArgumentError", "named format requires a Hash") }
-            let symbol = symbol_id(mut vm, key)
-            let pos = dict_find(vm.heap, hash, .Symbol(symbol))
-            if pos == NO_SLOT { return problem(mut vm, "KeyError", "key not found: :$key") }
-            value = vm.heap.cells[hash].items[pos+1]
-            i = end+1
-        } else {
-            let index = at
-            let before = i
-            let arg = format_count(fmt, mut i)
-            if byte_at(fmt, i) == '$' && arg > 0 { index = arg-1; i += 1 }
-            else { i = before; at += 1 }
-            if index >= args.len() { return problem(mut vm, "ArgumentError", "too few arguments") }
-            value = args[index]
-        }
-        let zero = false
-        let left = false
-        let plus = false
-        let space = false
-        let alternate = false
-        while !literal && i < fmt.len() {
-            let c = fmt.byte(i)
-            if c == '-' { left = true }
-            else if c == '0' { zero = true }
-            else if c == '+' { plus = true }
-            else if c == ' ' { space = true }
-            else if c == '#' { alternate = true }
-            else { break }
-            i += 1
-        }
-        let width = if literal { 0 } else { format_count(fmt, mut i) }
-        let precise = !literal && byte_at(fmt, i) == '.'
-        let precision: u64 = 0
-        if precise { i += 1; precision = format_count(fmt, mut i) }
-        if width > 1048576 || precision > 1048576 || out.len() > 67108864 {
-            return problem(mut vm, "ArgumentError", "format width or precision too large")
-        }
-        let spec = if literal { 's' } else { byte_at(fmt, i) }
-        start = if literal { i } else { i+1 }
-        let prefix = ""
-        let field = ""
-        if spec == 's' || spec == 'p' {
-            field = show_value(vm, value, spec == 'p')
-            zero = false
-            if precise && precision < field.char_count() { field = field[..char_pos(field,precision)].clone() }
-        } else if spec is 'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'b' | 'B' {
-            let base: u64 = match spec { 'x' | 'X' => 16, 'o' => 8, 'b' | 'B' => 2, _ => 10 }
-            if value is .String(s) {
-                let text = vm.heap.cells[s].text.clone()
-                value = string_integer(mut vm, text, 0, true)
-                if vm.signal.kind != .Normal { return .Nil }
-            }
-            if value is .Int(n) { field = integer_text(n, base) }
-            else if value is .Big(j) { field = vm.heap.cells[j].large.to_str_radix(base.to_u32()) }
-            else if value is .Float(x) && x.is_finite() { field = integer_text(x.to_i64(), base) }
-            else { return problem(mut vm, "TypeError", "expected an integer") }
-            if spec == 'X' { field = field.upper() }
-            if field.starts_with("-") { prefix = "-"; field = field[1..].clone() }
-            else if plus { prefix = "+" }
-            else if space { prefix = " " }
-            if precise {
-                zero = false
-                if precision == 0 && field == "0" { field = "" }
-                if precision > field.len() {
-                    let padded = std.text.repeat("0", precision-field.len())
-                    padded.push(field)
-                    field = padded
-                }
-            }
-            if alternate && field != "0" {
-                if base == 8 && !field.starts_with("0") { prefix.push("0") }
-                else if base == 16 || base == 2 { prefix.push("0"); prefix.push_scalar(spec.to_u32()) }
-            }
-        } else if spec == 'c' {
-            if value is .Int(code) && code >= 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) {
-                field.push_scalar(code.to_u32())
-            } else if value is .String(j) && vm.heap.cells[j].text.char_count() == 1 { field = vm.heap.cells[j].text.clone() }
-            else { return problem(mut vm, "ArgumentError", "invalid character") }
-        } else { return problem(mut vm, "ArgumentError", "unsupported or incomplete format directive") }
-        let size = prefix.len()+field.char_count()
-        let pad = if width > size { width-size } else { 0 }
-        if !left && !zero { out.push(std.text.repeat(" ", pad)) }
-        out.push(prefix)
-        if !left && zero { out.push(std.text.repeat("0", pad)) }
-        out.push(field)
-        if left { out.push(std.text.repeat(" ", pad)) }
+priv fn print_argument(mut vm: Vm, args: [Value], mut cursor: PrintCursor, index: u64) -> Value {
+    let mode = if index == NO_SLOT { PrintMode.Sequential } else { PrintMode.Numbered }
+    if cursor.mode != .Unset && cursor.mode != mode {
+        return problem(mut vm, "ArgumentError", "cannot mix argument numbering styles")
     }
-    string_like(mut vm.heap, id, out)
+    cursor.mode = mode
+    if index == 0 { return problem(mut vm, "ArgumentError", "invalid index - 0$") }
+    let pos = cursor.next
+    if index == NO_SLOT { cursor.next += 1 }
+    else { pos = index-1 }
+    if pos >= args.len() { return problem(mut vm, "ArgumentError", "too few arguments") }
+    args[pos]
+}
+
+priv fn named_field(mut vm: Vm, args: [Value], mut cursor: PrintCursor, key: str, label: str) -> Value needs { RubyRuntime } {
+    if cursor.mode != .Unset && cursor.mode != .Named {
+        return problem(mut vm, "ArgumentError", "cannot mix named and positional arguments")
+    }
+    cursor.mode = .Named
+    if args.len() != 1 { return problem(mut vm, "ArgumentError", "one hash required") }
+    let hash = args[0]
+    if !(hash is .Hash(_)) {
+        hash = conversion(mut vm, hash, "to_hash") ?? Value.Nil
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let .Hash(id) = hash else { return problem(mut vm, "ArgumentError", "one hash required") }
+    let symbol = Value.Symbol(symbol_id(mut vm, key))
+    let pos = hash_find(mut vm, id, symbol)
+    if vm.signal.kind != .Normal { return .Nil }
+    if pos != NO_SLOT { return vm.heap.cells[id].items[pos+1] }
+    let default_value = hash_read(mut vm, id, symbol)
+    if vm.signal.kind != .Normal || default_value != .Nil { return default_value }
+    let _ = problem(mut vm, "KeyError", "key$label not found")
+    if vm.signal.value is .Object(error) { vm.heap.cells[error].items = [hash, symbol] }
+    .Nil
+}
+
+priv fn star_argument(mut vm: Vm, fmt: str, args: [Value], mut cursor: PrintCursor, mut i: u64) -> i64 needs { RubyRuntime } {
+    i += 1
+    let index = NO_SLOT
+    if digit(byte_at(fmt, i)) {
+        let start = i
+        let number = format_count(fmt, mut i)
+        if byte_at(fmt, i) == '$' { index = number; i += 1 }
+        else { i = start }
+    }
+    let value = print_argument(mut vm, args, mut cursor, index)
+    if vm.signal.kind != .Normal { return 0 }
+    let converted = implicit_int(mut vm, value)
+    if converted is .Int(n) && n >= -2147483648 && n <= 2147483647 { return n }
+    if vm.signal.kind == .Normal { let _ = problem(mut vm, "RangeError", "integer out of range of int") }
+    0
+}
+
+priv fn parse_print_field(mut vm: Vm, fmt: str, args: [Value], mut cursor: PrintCursor, mut field: PrintField) -> Value needs { RubyRuntime } {
+    let i = cursor.pos+1
+    let wide = false
+    let seen_precision = false
+    let value: Option<Value> = .None
+    while i < fmt.len() {
+        let c = fmt.byte(i)
+        if c is '<' | '{' {
+            if value is .Some(_) { return problem(mut vm, "ArgumentError", "value given twice") }
+            let end = fmt.find_from(if c == '{' { "}" } else { ">" }, i+1) ?? fmt.len()
+            if end == fmt.len() { return problem(mut vm, "ArgumentError", "unterminated format name") }
+            value = .Some(named_field(mut vm, args, mut cursor, fmt[i+1..end].clone(), fmt[i..end+1].clone()))
+            if vm.signal.kind != .Normal { return .Nil }
+            i = end+1
+            if c == '{' { field.code = 's'; break }
+            continue
+        }
+        if c is '#' | ' ' | '+' | '-' | '0' {
+            if wide || seen_precision { return problem(mut vm, "ArgumentError", "flag after width or precision") }
+            if c == '0' { field.zero = true }
+            else if c == '-' { field.left = true }
+            else if c == '+' { field.plus = true }
+            else if c == ' ' { field.space = true }
+            else { field.alternate = true }
+            i += 1
+            continue
+        }
+        if digit(c) {
+            let n = format_count(fmt, mut i)
+            if byte_at(fmt, i) == '$' {
+                if value is .Some(_) { return problem(mut vm, "ArgumentError", "value given twice") }
+                value = .Some(print_argument(mut vm, args, mut cursor, n))
+                if vm.signal.kind != .Normal { return .Nil }
+                i += 1
+            } else {
+                if wide || seen_precision { return problem(mut vm, "ArgumentError", "width given twice") }
+                wide = true
+                field.width = n
+            }
+            continue
+        }
+        if c == '*' {
+            if wide || seen_precision { return problem(mut vm, "ArgumentError", "width given twice") }
+            wide = true
+            let width = star_argument(mut vm, fmt, args, mut cursor, mut i)
+            if vm.signal.kind != .Normal { return .Nil }
+            if width < 0 { field.left = true; field.width = (-width).to_u64() }
+            else { field.width = width.to_u64() }
+            continue
+        }
+        if c == '.' {
+            if seen_precision { return problem(mut vm, "ArgumentError", "precision given twice") }
+            seen_precision = true
+            field.precise = true
+            i += 1
+            if byte_at(fmt, i) == '*' {
+                let n = star_argument(mut vm, fmt, args, mut cursor, mut i)
+                if vm.signal.kind != .Normal { return .Nil }
+                if n < 0 { field.precise = false }
+                else { field.precision = n.to_u64() }
+            } else { field.precision = format_count(fmt, mut i) }
+            continue
+        }
+        if !(c is 'b' | 'B' | 'o' | 'x' | 'X' | 'i' | 'd' | 'u' | 'e' | 'E' | 'f' | 'g' | 'G' | 'a' | 'A' | 's' | 'p' | 'c') {
+            return problem(mut vm, "ArgumentError", "malformed format string")
+        }
+        field.code = c
+        i += 1
+        break
+    }
+    if field.code == 0 {
+        let message = if cursor.pos+1 == i { "incomplete format specifier" } else { "malformed format string" }
+        return problem(mut vm, "ArgumentError", message)
+    }
+    if field.width > 1048576 || field.precision > 1048576 {
+        return problem(mut vm, "ArgumentError", "format width or precision too large")
+    }
+    cursor.pos = i
+    if value is .Some(v) { return v }
+    print_argument(mut vm, args, mut cursor, NO_SLOT)
+}
+
+priv struct PrintNumber {
+    prefix: str = ""
+    digits: str = ""
+    fill: str = "0"
+    zero: bool = false
+}
+
+priv fn print_sign(field: PrintField, negative: bool) -> str {
+    if negative { return "-" }
+    if field.plus { return "+" }
+    if field.space { return " " }
+    ""
+}
+
+priv fn integer_field(mut vm: Vm, field: PrintField, argument: Value) -> PrintNumber needs { RubyRuntime } {
+    let value = convert(mut vm, "Integer", [argument])
+    if vm.signal.kind != .Normal { return PrintNumber {} }
+    let code = field.code
+    let radix: u64 = match code { 'x' | 'X' => 16, 'o' => 8, 'b' | 'B' => 2, _ => 10 }
+    let digits = if value is .Big(j) { vm.heap.cells[j].large.to_str_radix(radix.to_u32()) }
+                 else { integer_text(int_or(value, 0), radix) }
+    let negative = digits.starts_with("-")
+    let extended = radix != 10 && negative && !field.plus && !field.space
+    let prefix = if extended { "" } else { print_sign(field, negative) }
+    let fill = "0"
+    if negative { digits = digits[1..].clone() }
+    let zero = digits == "0"
+    if field.alternate && !zero && (radix == 16 || radix == 2) {
+        prefix.push("0")
+        prefix.push_scalar(code.to_u32())
+    }
+    let precision = field.precision
+    if extended {
+        // Complement |n|-1 one radix digit at a time, retaining just one
+        // leading sign digit. The two dots count towards integer precision.
+        let alphabet = if code == 'X' { "0123456789ABCDEF" } else { "0123456789abcdef" }
+        let rest = wide(vm.heap, value).neg().sub(std.bigint.BigInt.one()).to_str_radix(radix.to_u32())
+        fill = alphabet[radix-1..radix].clone()
+        digits = fill.clone()
+        if rest != "0" {
+            for i in 0..rest.len() {
+                let index = radix-1-digit_value(rest.byte(i)).to_u64()
+                digits.push_scalar(alphabet.byte(index).to_u32())
+            }
+        }
+        prefix.push("..")
+        precision = if precision > 2 { precision-2 } else { 0 }
+    } else if code == 'X' { digits = digits.upper() }
+    if field.precise {
+        if precision == 0 && zero { digits = "" }
+        if precision > digits.len() {
+            let padded = std.text.repeat(fill, precision-digits.len())
+            padded.push(digits)
+            digits = padded
+        }
+    }
+    if field.alternate && !extended && radix == 8 && !digits.starts_with("0") { prefix.push("0") }
+    PrintNumber { prefix, digits, fill, zero: field.zero && !field.precise }
+}
+
+priv fn float_field(mut vm: Vm, field: PrintField, argument: Value) -> PrintNumber needs { RubyRuntime } {
+    let .Float(x) = convert(mut vm, "Float", [argument]) else { return PrintNumber {} }
+    let prefix = print_sign(field, !x.is_nan() && x.to_bits() >> 63 == 1)
+    if !x.is_finite() { return PrintNumber { prefix, digits: if x.is_nan() { "NaN" } else { "Inf" } } }
+    let code = field.code
+    let digits = if code is 'a' | 'A' {
+        prefix.push(if code == 'a' { "0x" } else { "0X" })
+        hexadecimal_field(x.abs(), code == 'A', field.precise, field.precision, field.alternate)
+    } else {
+        let precision = if field.precise { field.precision } else { 6 }
+        decimal_field(x.abs(), code, precision, field.alternate)
+    }
+    PrintNumber { prefix, digits, zero: field.zero }
+}
+
+priv fn print_padding(mut out: Vec<u8>, byte: u8, count: u64) {
+    for _ in 0..count { out.push(byte) }
+}
+
+priv fn append_number(mut out: Vec<u8>, field: PrintField, number: PrintNumber) {
+    let size = number.prefix.len()+number.digits.len()
+    let pad = if field.width > size { field.width-size } else { 0 }
+    if !field.left && !number.zero { print_padding(mut out, ' ', pad) }
+    append_bytes(mut out, number.prefix, false)
+    if !field.left && number.zero { print_padding(mut out, number.fill.byte(0), pad) }
+    append_bytes(mut out, number.digits, false)
+    if field.left { print_padding(mut out, ' ', pad) }
+}
+
+priv fn format_character(mut vm: Vm, value: Value, enc: Charset) -> Value needs { RubyRuntime } {
+    if value is .String(_) { return value }
+    if !(value is .Int(_) | .Big(_)) && conversion(mut vm, value, "to_str") is .Some(word) {
+        if vm.signal.kind != .Normal { return .Nil }
+        if word is .String(_) { return word }
+        if word != .Nil { return problem(mut vm, "TypeError", "can't convert ${class_name(vm,value)} into String") }
+    }
+    let number = implicit_int(mut vm, value)
+    if vm.signal.kind != .Normal { return .Nil }
+    let bytes = codepoint_bytes(int_or(number, -1), enc)
+    if bytes.is_empty() { return problem(mut vm, "RangeError", "out of char range") }
+    encoded_value(mut vm.heap, bytes, enc)
+}
+
+priv fn print_string(mut vm: Vm, code: u8, value: Value, enc: Charset) -> Value needs { RubyRuntime } {
+    if code == 'c' { return format_character(mut vm, value, enc) }
+    if code == 's' && value is .String(_) { return value }
+    let name = if code == 'p' { "inspect" } else { "to_s" }
+    let result = send_named(mut vm, value, name, [])
+    if vm.signal.kind != .Normal || result is .String(_) { return result }
+    let text = show_value(vm, if code == 'p' { result } else { value }, false)
+    string_value(mut vm.heap, text)
+}
+
+priv fn append_print_string(mut vm: Vm, mut out: Vec<u8>, mut dest: ReplacementEncoding, field: PrintField, value: Value) needs { RubyRuntime } {
+    let .String(id) = print_string(mut vm, field.code, value, dest.enc) else { return }
+    let src = replacement_encoding(vm.heap.cells[id])
+    let bytes = string_bytes(vm.heap.cells[id])
+    let size = bytes.len()
+    let count = size
+    let limit = if field.code == 'c' { 1 } else if field.precise { field.precision } else { NO_SLOT }
+    if src.ascii && ascii_compatible(src.enc) {
+        count = std.num.min(limit, size)
+        size = count
+    } else {
+        let ends = octet_indices(bytes, src.enc)
+        count = std.num.min(limit, ends.len()-1)
+        size = ends[count]
+    }
+    if src.enc != dest.enc && size != 0 {
+        if !ascii_compatible(dest.enc) || !ascii_compatible(src.enc) || (!dest.ascii && !src.ascii) {
+            let _ = problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings")
+            return
+        }
+        if !src.ascii { dest.enc = src.enc }
+    }
+    if size != 0 && !src.ascii { dest.ascii = false }
+    let pad = if field.width > count { field.width-count } else { 0 }
+    if !field.left { print_padding(mut out, ' ', pad) }
+    for i in 0..size { out.push(bytes[i]) }
+    if field.left { print_padding(mut out, ' ', pad) }
+}
+
+priv fn format_body(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let fmt = vm.heap.cells[id].text.clone()
+    let dest = replacement_encoding(vm.heap.cells[id])
+    let out: Vec<u8> = Vec.with_capacity(fmt.len())
+    let cursor = PrintCursor {}
+    while cursor.pos < fmt.len() {
+        let percent = fmt.find_from("%", cursor.pos) ?? fmt.len()
+        append_bytes(mut out, fmt[cursor.pos..percent], dest.octets)
+        if percent == fmt.len() { break }
+        if byte_at(fmt, percent+1) == '%' { out.push('%'); cursor.pos = percent+2; continue }
+        cursor.pos = percent
+        let field = PrintField {}
+        let value = parse_print_field(mut vm, fmt, args, mut cursor, mut field)
+        if vm.signal.kind != .Normal { return .Nil }
+        let top = vm.roots.len()
+        vm.roots.push(value)
+        if field.code is 's' | 'c' | 'p' {
+            append_print_string(mut vm, mut out, mut dest, field, value)
+        } else {
+            let number = if field.code is 'a' | 'A' | 'e' | 'E' | 'f' | 'g' | 'G' {
+                float_field(mut vm, field, value)
+            } else { integer_field(mut vm, field, value) }
+            append_number(mut out, field, number)
+        }
+        vm.roots.truncate(top)
+        if vm.signal.kind != .Normal { return .Nil }
+        if out.len() > 67108864 { return problem(mut vm, "ArgumentError", "formatted string too large") }
+    }
+    let unused_hash = cursor.mode == .Unset && args.len() == 1 && args[0] is .Hash(_)
+    if !unused_hash && (cursor.mode is .Unset | .Sequential) && cursor.next < args.len() {
+        if vm.code.symbols.lookup("$$DEBUG") is .Some(sym) && vm.globals.lookup(sym) == .Some(.True) {
+            return problem(mut vm, "ArgumentError", "too many arguments for format string")
+        }
+        if vm.code.symbols.lookup("$$VERBOSE") is .Some(sym) && vm.globals.lookup(sym) == .Some(.True) {
+            let msg = string_value(mut vm.heap, "warning: too many arguments for format string")
+            let _ = print_args(mut vm, .Nil, "warn", [msg])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+    }
+    encoded_value(mut vm.heap, out, dest.enc)
+}
+
+priv fn ruby_format(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    // Conversions can reenter Ruby and trigger collection even when the
+    // argument list is a temporary array supplied by #to_ary.
+    let base = vm.roots.len()
+    vm.roots.push(.String(id))
+    for arg in args { vm.roots.push(arg) }
+    let result = format_body(mut vm, id, args)
+    vm.roots.truncate(base)
+    result
+}
+
+priv fn format_modulo(mut vm: Vm, id: u64, arg: Value) -> Value needs { RubyRuntime } {
+    let list = arg
+    if !(arg is .Array(_)) {
+        list = conversion(mut vm, arg, "to_ary") ?? Value.Nil
+        if vm.signal.kind != .Normal { return .Nil }
+        if list == .Nil { return ruby_format(mut vm, id, [arg]) }
+    }
+    if list is .Array(j) {
+        let args = vm.heap.cells[j].items.clone()
+        return ruby_format(mut vm, id, args)
+    }
+    problem(mut vm, "TypeError", "can't convert ${class_name(vm,arg)} to Array")
 }

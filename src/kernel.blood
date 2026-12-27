@@ -99,7 +99,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if obj is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class && (name is "name" | "names" | "ascii_compatible?" | "dummy?") { return true }
     if is_regexp(vm, obj) && (name is "encoding" | "fixed_encoding?" | "source" | "options" | "casefold?" | "match" | "match?" | "names" | "named_captures") { return true }
     if obj is .Hash(_) && (name is "default" | "default=" | "default_proc" | "default_proc=" | "compact" | "compact!" | "slice" | "except" | "fetch_values" | "values_at") { return true }
-    if (name is "rand" | "srand") && obj == (vm.constants.lookup("Kernel") ?? Value.Nil) { return true }
+    if obj == .Class(vm.kernel) && kernel_functions().split_whitespace().contains(name) { return true }
     if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }
     if obj is .Class(k) && (k == vm.file_class || vm.classes[k].name == "FileTest") && file_test(name) { return true }
     if (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && (name is "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") { return true }
@@ -175,18 +175,35 @@ priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRunti
     if first is .Complex(_) && (name == "Integer" || name == "Float") {
         return complex_method(mut vm, first, if name == "Integer" { "to_i" } else { "to_f" }, [])
     }
-    if first is .Object(_) && (name == "Integer" || name == "Float") {
-        let hook = if name == "Float" { "to_f" } else { "to_int" }
-        if conversion(mut vm, first, hook) is .Some(value) {
+    if first is .Object(_) && name == "Float" {
+        if conversion(mut vm, first, "to_f") is .Some(value) {
             if vm.signal.kind != .Normal { return .Nil }
-            if (name == "Float" && value is .Float(_)) || (name == "Integer" && (value is .Int(_) | .Big(_))) { return value }
-            return problem(mut vm, "TypeError", "$hook did not return a $name")
+            if value is .Float(_) { return value }
+            return problem(mut vm, "TypeError", "to_f did not return a Float")
+        }
+    }
+    if first is .Object(_) && name == "Integer" {
+        let previous = vm.exception
+        if conversion(mut vm, first, "to_int") is .Some(value) {
+            if vm.signal.kind == .Raise { vm.signal = Signal {}; vm.exception = previous }
+            else if vm.signal.kind != .Normal { return .Nil }
+            else if value is .Int(_) | .Big(_) { return value }
+        }
+        if conversion(mut vm, first, "to_i") is .Some(value) {
+            if vm.signal.kind != .Normal { return .Nil }
+            if value is .Int(_) | .Big(_) { return value }
+            return problem(mut vm, "TypeError", "to_i did not return an Integer")
         }
     }
     if name == "Integer" {
         if first is .Int(_) | .Big(_) { return first }
         if first is .Rational(_) { return ratio_round(mut vm, first, "truncate", 0) }
-        if first is .Float(f) { return .Int(f.to_i64()) }
+        if first is .Float(f) {
+            if !f.is_finite() { return problem(mut vm, "FloatDomainError", format_float(f)) }
+            if f >= -9223372036854775808.0 && f < 9223372036854775808.0 { return .Int(f.to_i64()) }
+            let v = to_ratio(mut vm, first)
+            return ratio_round(mut vm, v, "truncate", 0)
+        }
         if first is .String(i) {
             let s = vm.heap.cells[i].text.clone()
             return string_integer(mut vm, s, int_or(arg_at(args, 1), 0), true)
@@ -195,9 +212,8 @@ priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRunti
     if name == "Float" {
         if numeric(first) { return .Float(floating(vm.heap, first)) }
         if first is .String(i) {
-            let text = vm.heap.cells[i].text.trim()
-            let n = std.num.parse_f64(text) catch {
-                std.Malformed { .. } => { return problem(mut vm, "ArgumentError", "invalid value for Float()") }
+            let .Some(n) = strict_float(vm.heap.cells[i].text) else {
+                return problem(mut vm, "ArgumentError", "invalid value for Float()")
             }
             return .Float(n)
         }

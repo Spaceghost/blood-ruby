@@ -1,0 +1,190 @@
+namespace blood_ruby
+
+// Decimal point position relative to the first nonzero digit. Keeping it
+// separate makes rounding through a power of ten the same for f, e and g.
+priv struct PrintDigits {
+    digits: str
+    point: i64
+}
+
+priv fn short_digits(x: f64) -> PrintDigits {
+    let raw = ""
+    std.text.push_f64_shortest(mut raw, x)
+    let end = raw.find("e") ?? raw.len()
+    let exponent = if end < raw.len() { std.num.parse_i64(raw[end+1..]) ?? 0 } else { 0 }
+    let point = (raw[..end].find(".") ?? end).to_i64() + exponent
+    let digits = raw[..end].clone().replace(".", "")
+    let start: u64 = 0
+    while start + 1 < digits.len() && digits.byte(start) == '0' { start += 1; point -= 1 }
+    let stop = digits.len()
+    while stop > start+1 && digits.byte(stop-1) == '0' { stop -= 1 }
+    PrintDigits { digits: digits[start..stop].clone(), point }
+}
+
+// For high precisions expand the IEEE significand exactly. A binary64
+// needs at most 1074 places, even when the requested field is much larger.
+priv fn exact_digits(x: f64) -> PrintDigits {
+    let bits = x.to_bits()
+    let exponent = (bits >> 52) & 2047
+    let mantissa = bits & 0xfffffffffffff
+    if exponent != 0 { mantissa += 1 << 52 }
+    let shift = std.num.max(exponent, 1).to_i64() - 1075
+    while shift < 0 && (mantissa & 1) == 0 { mantissa >>= 1; shift += 1 }
+    let n = std.bigint.BigInt.from_u64(mantissa)
+    if shift >= 0 {
+        n = n.shl(shift.to_u64())
+        shift = 0
+    } else {
+        n = n.mul(std.bigint.BigInt.from_i64(5).pow((-shift).to_u32()))
+    }
+    let digits = n.to_str_radix(10)
+    let point = digits.len().to_i64() + shift
+    PrintDigits { digits, point }
+}
+
+// CRuby treats a short decimal lying within the error of the scaled
+// binary value as a tie. Track the scale factors separately so neither
+// the largest exponent nor a subnormal needs an infinite multiplier.
+priv fn decimal_tie(x: f64, point: i64, keep: u64) -> bool {
+    let e = point-1
+    let scale = (if e < 0 { -e } else { e }).to_u64()
+    let factor: f64 = 1.0
+    for _ in 0..(scale % 16) { factor *= 10.0 }
+    let rest = scale / 16
+    let error: f64 = 2.0
+    let n = x
+    if e < 0 { n *= factor }
+    for power in [1e16f64, 1e32, 1e64, 1e128, 1e256] {
+        if (rest & 1) != 0 {
+            error += 1.0
+            if e < 0 { n *= power }
+            else if power == 1e256 { n /= power }
+            else { factor *= power }
+        }
+        rest >>= 1
+    }
+    if e > 0 { n /= factor }
+    let tolerance = (n*error+7.0)*2.220446049250313e-16
+    for _ in 1..keep {
+        n = (n-n.floor())*10.0
+        tolerance *= 10.0
+    }
+    ((n-n.floor()) - 0.5).abs() <= tolerance
+}
+
+priv fn round_digits(mut number: PrintDigits, keep: i64, near_half: bool) {
+    if keep >= number.digits.len().to_i64() { return }
+    if keep < 0 { number = PrintDigits { digits: "0", point: 1 }; return }
+    let n = keep.to_u64()
+    let tail = number.digits.byte(n)
+    let above = tail > '5' || (tail == '5' && n+1 < number.digits.len())
+    let odd = n != 0 && number.digits.byte(n-1) % 2 == 1
+    let up = if near_half { odd } else { above || (tail == '5' && odd) }
+    if up {
+        let last = n
+        while last > 0 && number.digits.byte(last-1) == '9' { last -= 1 }
+        if last == 0 { number.point += 1; number.digits = "1"; return }
+        let c = number.digits.byte(last-1)
+        number.digits = number.digits[..last-1].clone()
+        number.digits.push_scalar(c.to_u32()+1)
+    } else if n == 0 {
+        number = PrintDigits { digits: "0", point: 1 }
+    } else if near_half && above {
+        number.digits = number.digits[..n].clone()
+    } else {
+        let last = n
+        while last > 1 && number.digits.byte(last-1) == '0' { last -= 1 }
+        number.digits = number.digits[..last].clone()
+    }
+}
+
+priv fn decimal_field(x: f64, spec: u8, precision: u64, alternate: bool) -> str {
+    let general = spec is 'g' | 'G'
+    let p = if general { std.num.max(1, precision) } else { precision }
+    let number = if x == 0.0 { PrintDigits { digits: "0", point: 1 } } else { short_digits(x) }
+    let keep = p.to_i64()
+    if spec == 'f' { keep += number.point }
+    else if !general { keep += 1 }
+    if (keep >= 15 || keep == 0 || x.to_bits() >> 52 == 0) && x != 0.0 {
+        number = exact_digits(x)
+        if spec == 'f' { keep = p.to_i64()+number.point }
+    }
+    let half = keep > 0 && keep < 15 && keep < number.digits.len().to_i64() &&
+        decimal_tie(x, number.point, keep.to_u64())
+    round_digits(mut number, keep, half)
+    let scientific = (spec is 'e' | 'E') || (general && (number.point <= -4 || number.point > p.to_i64()))
+    let point = if scientific { 1 } else { number.point }
+    let digits = number.digits
+    let places = p
+    if general {
+        let count = if alternate { p } else { digits.len() }
+        places = if count.to_i64() > point { (count.to_i64()-point).to_u64() } else { 0 }
+    }
+    let field = ""
+    let split: u64 = 0
+    if point <= 0 { field.push("0") }
+    else {
+        split = std.num.min(point.to_u64(), digits.len())
+        field.push(digits[..split])
+        field.push(std.text.repeat("0", point.to_u64()-split))
+    }
+    if places > 0 || alternate { field.push(".") }
+    if places > 0 {
+        if point < 0 {
+            let zeros = std.num.min(places, (-point).to_u64())
+            field.push(std.text.repeat("0", zeros))
+            places -= zeros
+        }
+        let take = std.num.min(places, digits.len()-split)
+        field.push(digits[split..split+take])
+        field.push(std.text.repeat("0", places-take))
+    }
+    if scientific {
+        let exp = number.point-1
+        field.push(if spec is 'G' | 'E' { "E" } else { "e" })
+        field.push(if exp < 0 { "-" } else { "+" })
+        let magnitude = if exp < 0 { -exp } else { exp }
+        if magnitude < 10 { field.push("0") }
+        field.push("$magnitude")
+    }
+    field
+}
+
+// C's %a will often leave a rounded 2.x or a subnormal 0.x. Ruby
+// normalizes both cases to 1.x and adjusts the binary exponent.
+priv fn hexadecimal_field(x: f64, upper: bool, precise: bool, precision: u64, alternate: bool) -> str {
+    let bits = x.to_bits()
+    let exponent = (bits >> 52) & 2047
+    let mantissa = bits & 0xfffffffffffff
+    let power: i64 = 0
+    if x != 0.0 {
+        power = std.num.max(1, exponent).to_i64() - 1023
+        if exponent != 0 { mantissa += 1 << 52 }
+        while mantissa < 1 << 52 { mantissa <<= 1; power -= 1 }
+    }
+    if precise && precision < 13 {
+        let cut = 52-precision*4
+        let half = 1u64 << (cut-1)
+        let last = mantissa >> cut
+        let rest = mantissa & ((1u64 << cut)-1)
+        if rest > half || (rest == half && (last & 1) == 1) { last += 1 }
+        mantissa = last << cut
+        if mantissa == 1 << 53 { mantissa >>= 1; power += 1 }
+    }
+    let digits = integer_text(mantissa.to_i64(), 16)
+    if upper { digits = digits.upper() }
+    let n = digits.len()
+    if !precise {
+        while n > 1 && digits.byte(n-1) == '0' { n -= 1 }
+    }
+    let places = if precise { precision } else { n-1 }
+    let out = digits[..1].clone()
+    if places > 0 || alternate { out.push(".") }
+    let take = std.num.min(places, n-1)
+    out.push(digits[1..1+take])
+    out.push(std.text.repeat("0", places-take))
+    out.push(if upper { "P" } else { "p" })
+    if power >= 0 { out.push("+") }
+    out.push("$power")
+    out
+}

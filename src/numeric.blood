@@ -77,6 +77,7 @@ priv fn in_range(mut vm: Vm, range: u64, v: Value) -> bool needs { RubyRuntime }
 }
 
 priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    if op == .Mod && a is .String(id) { return format_modulo(mut vm, id, b) }
     if op == .Shl && a is .String(id) && vm.heap.cells[id].extra is .Symbol(_) {
         warn_symbol_write(mut vm, id)
         if vm.signal.kind != .Normal { return .Nil }
@@ -305,13 +306,6 @@ priv fn binary(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
         if op == .Xor { return boolean(truth(a) != truth(b)) }
     }
     if a is .String(i) {
-        if op == .Mod {
-            if b is .Array(j) {
-                let list = vm.heap.cells[j].items.clone()
-                return ruby_format(mut vm, i, list)
-            }
-            return ruby_format(mut vm, i, [b])
-        }
         if op == .Mul && b is .Int(times) {
             let s = vm.heap.cells[i].text
             if times < 0 { return problem(mut vm, "ArgumentError", "negative argument") }

@@ -1,0 +1,89 @@
+namespace blood_ruby
+
+test "format consumes numbered stars, named values and default procs with checked arity" {
+    check_ruby(r##"
+        class Size
+          def to_int; 5; end
+        end
+        p "%3$*1$.*2$f" % [-9, 2, 1.25]
+        p "%*.*s" % [Size.new, 2, "à雪b"]
+        p format("%+10.3<n>f %-4.2{v}", n: "1_2.75", v: "abcd")
+        p "%{name}" % Hash.new { |h,k| k.to_s.upcase }
+        h = {missing: nil}
+        p "%{missing}" % h
+        begin
+          p "%<absent>d" % h
+        rescue KeyError => ex
+          p [ex.key, ex.receiver.equal?(h)]
+        end
+        ["%d %1$d","%1$*d","%*.*.*f","%10000000000000000s","%#","%\0"].each do |fmt|
+          begin
+            p fmt % [1,2,3]
+          rescue => err
+            p err.class
+          end
+        end
+        "##, "\"1.25     \"\n\"   à雪\"\n\"   +12.750 ab  \"\n\"NAME\"\n\"\"\n[:absent, true]\nArgumentError\nArgumentError\nArgumentError\nArgumentError\nArgumentError\nArgumentError\n")?
+}
+
+test "negative integers use radix extension, exact conversion and custom argument lists" {
+    check_ruby(r##"
+        p [-1,-2,-16,-255,-256,0,1,16].map {|n| "%#08x|%.5o|%#B|%+.0d" % [n,n,n,n]}
+        p "%#6.0x %#.0o % .0d" % [0,0,0]
+        p "%X" % -(1<<80)
+        p "%d" % 1.0e25
+        class Quantity
+          def to_i; 18; end
+        end
+        class Amounts
+          def to_ary; [Quantity.new,"0xFE","0b1111"]; end
+        end
+        p "%d/%x/%#.6b" % Amounts.new
+        "##, "[\"0x..ffff|..777|0B..1|-1\", \"0x..fffe|..776|0B..10|-2\", \"0x..fff0|..760|0B..10000|-16\", \"0x..ff01|..7401|0B..100000001|-255\", \"0x..ff00|..7400|0B..100000000|-256\", \"00000000|00000|0|+\", \"0x000001|00001|0B1|+1\", \"0x000010|00020|0B10000|+16\"]\n\"       0  \"\n\"..F00000000000000000000\"\n\"10000000000000000905969664\"\n\"18/fe/0b001111\"\n")?
+}
+
+test "float formatting normalizes decimal and hex powers, ties and special values" {
+    check_ruby(r##"
+        p [1.225, 2.675, 2.5, 9.995, 999999.5, 0.00001, 0.0001, -0.0].map {|f| "%1$#.2f %1$g %1$#.4E" % f}
+        p ["0x1.4p+2", ".5", 1.5, 31.75, 5.0e-324].map {|f| "%1$a %1$#.0A" % f}
+        p "%.20f" % 0.1
+        p "%+08.1e %09g % f" % [Float::INFINITY, -Float::INFINITY, Float::NAN]
+        p [Kernel.method(:format)==Kernel.method(:sprintf),Kernel.instance_method(:format)==Kernel.instance_method(:sprintf)]
+        "##, "[\"1.22 1.225 1.2250E+00\", \"2.68 2.675 2.6750E+00\", \"2.50 2.5 2.5000E+00\", \"10.00 9.995 9.9950E+00\", \"999999.50 1e+06 1.0000E+06\", \"0.00 1e-05 1.0000E-05\", \"0.00 0.0001 1.0000E-04\", \"-0.00 -0 -0.0000E+00\"]\n[\"0x1.4p+2 0X1.P+2\", \"0x1p-1 0X1.P-1\", \"0x1.8p+0 0X1.P+1\", \"0x1.fcp+4 0X1.P+5\", \"0x1p-1074 0X1.P-1074\"]\n\"0.10000000000000000555\"\n\"    +Inf      -Inf  NaN\"\n[true, true]\n")?
+}
+
+test "character conversions preserve encoding and dispatch Ruby hooks" {
+    check_ruby(r##"
+        p "%3c|%3c|%-3c" % ["あいう", "", 97]
+        p ("%c".force_encoding("EUC-JP") % 9415601).bytes
+        p ("%s" % "\x80").valid_encoding?
+        p ("%s".encode("US-ASCII") % "雪").encoding.name
+        class Part
+          def to_str; "ab"; end
+          def to_s; "value"; end
+          def inspect; "custom"; end
+        end
+        p "%1$c %1$s %1$p" % Part.new
+        "##, "\"  あ|   |a  \"\n[143, 171, 177]\nfalse\n\"UTF-8\"\n\"a value custom\"\n")?
+}
+
+test "legacy pages round trip bytes and reject incompatible encodings" {
+    check_ruby(r##"
+        a = "Привет".encode("CP1251")
+        b = "Україна".encode("KOI8-U")
+        p [a.bytes,b.bytes,a.upcase.encode("UTF-8"),b.downcase.encode("UTF-8")]
+        p [Encoding::KOI8_U.name,Encoding::CP1251 == Encoding::Windows_1251,Encoding.find("ISO8859-15").name]
+        p "€".encode("ISO-8859-15").bytes
+        p ("\x98".force_encoding("Windows-1251").encode("UTF-8",undef: :replace,replace:"!"))
+        begin
+          p "࿊".encode("CP1251")
+        rescue => e
+          p e.class
+        end
+        begin
+          p "Ä %s".encode("Windows-1252") % "Ђ".encode("Windows-1251")
+        rescue => e
+          p e.class
+        end
+        "##, "[[207, 240, 232, 226, 229, 242], [245, 203, 210, 193, 167, 206, 193], \"ПРИВЕТ\", \"Україна\"]\n[\"KOI8-U\", true, \"ISO-8859-15\"]\n[164]\n\"!\"\nEncoding::UndefinedConversionError\nEncoding::CompatibilityError\n")?
+}
