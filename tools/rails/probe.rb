@@ -16,6 +16,7 @@ INFLECTION_LIBS = Dir["#{HOME_DIR}/gems/{i18n-*,concurrent-ruby-*,tzinfo-*}/lib"
                       "#{HOME_DIR}/gems/concurrent-ruby-*/lib/concurrent-ruby"].sort.freeze
 RUBY = [RbConfig.ruby, "--disable-gems"].freeze
 BLOOD = [BIN].freeze
+PREVIOUS = ENV["BR_PREVIOUS"]
 GEMS = { "GEM_HOME" => HOME_DIR, "GEM_PATH" => HOME_DIR }.freeze
 VM_GEMS = { "GEM_HOME" => ENV.fetch("VM_GEMS"), "GEM_PATH" => HOME_DIR }.freeze
 LOCAL_GEMS = VM_GEMS.merge("GEM_PATH" => ENV.fetch("VM_GEMS")).freeze
@@ -55,7 +56,9 @@ def direct(name, loops)
   paths = ["-Ilib", "-I#{AS}"]
   paths.concat(INFLECTION_LIBS.map { |lib| "-I#{lib}" }) if name == "inflector"
   results = { iterations: loops, processes: {}, output: nil }
-  runners = { "ruby" => RUBY, "blood-ruby" => BLOOD }
+  runners = { "ruby" => RUBY }
+  runners["previous"] = [PREVIOUS] if PREVIOUS
+  runners["blood-ruby"] = BLOOD
   runners["blood-ruby+adapter"] = ADAPTER if %w[inflector text keys].include?(name)
   runners.each_key { |key| results[:processes][key] = { process_ns: [], loops_ns: [] } }
   expected = nil
@@ -73,10 +76,13 @@ def direct(name, loops)
       results[:processes][key][:process_ns] << ns if i.positive?
     end
   end
-  # Two separate hot runs in reverse order to avoid always warming the
-  # CPU with the same implementation. Each process performs its own warmup.
-  [runners.keys, runners.keys.reverse].each do |keys|
-    keys.each do |key|
+  # Each new process performs its own warmup. Reverse each pair of
+  # sweeps and change the starting runner for the second pair.
+  keys = runners.keys
+  rotated = keys.rotate(keys.length / 2)
+  results[:warm_order] = [keys, keys.reverse, rotated, rotated.reverse]
+  results[:warm_order].each do |order|
+    order.each do |key|
       out, err, status = Open3.capture3(VM_GEMS, *runners.fetch(key), *paths, WORKLOAD, name, ROUNDS.to_s, loops.to_s)
       lines = out.lines
       raise "#{key} failed #{name}: #{err}" unless status.success? && lines.shift == expected
@@ -180,6 +186,12 @@ result = {
   ruby: RUBY_DESCRIPTION, binary_sha256: Digest::SHA256.file(BIN).hexdigest,
   parser: {}, load: {}, direct: {}
 }
+if PREVIOUS
+  version, err, status = Open3.capture3(PREVIOUS, "--version")
+  abort "invalid previous runtime: #{err}" unless status.success? && version.start_with?("blood-ruby ")
+  result[:previous] = { version: version.strip, sha256: Digest::SHA256.file(PREVIOUS).hexdigest }
+  abort "previous runtime is identical to the current build" if result[:previous][:sha256] == result[:binary_sha256]
+end
 unless ARGV.include?("--quick")
   # The installed libraries include Rails. Report each corpus independently.
   { redmine: [".", %w[app lib config]], activesupport: [AS, ["."]], railties: [RAILS, ["."]],
@@ -227,10 +239,10 @@ puts "BigDecimal #{result[:decimal][:version]} matches on #{result[:decimal][:ro
 puts "#{result[:installed][:observations]} stock and installed adapter observations match"
 result[:inflections] = inflections
 puts "#{result[:inflections][:comparisons]} direct inflector results match with and without adapter"
-{ "permissions" => 1000, "diff" => 200, "text" => 500, "keys" => 200, "grouping" => 1000, "concern" => 2500, "inflector" => 80 }.each do |name, loops|
+{ "permissions" => 6400, "diff" => 1600, "text" => 4000, "keys" => 1600, "grouping" => 8000, "concern" => 24_000, "inflector" => 320 }.each do |name, loops|
   data = direct(name, loops)
   result[:direct][name] = data
-  puts "#{name} verified across #{ROUNDS} fresh and #{ROUNDS * 2} warm samples per runtime"
+  puts "#{name} verified across #{ROUNDS} fresh and #{ROUNDS * data[:warm_order].size} warm samples per runtime"
 end
 destination = ARGV.include?("--quick") ? "/out/quick.json" : "/out/probe.json"
 File.write(destination, JSON.pretty_generate(result))

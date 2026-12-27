@@ -20,6 +20,30 @@ tools/rails/redmine probe
 tools/rails/redmine measure
 ```
 
+To compare two standalone VMs, set `BR_PREVIOUS` when running `probe`, `quick`
+or `all`. The release comparison used the Linux x86-64 binary from
+[0.11.0](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.11.0).
+From the repository root, after the setup step, run
+
+```sh
+previous=$(mktemp -d)
+gh release download v0.11.0 --repo Spaceghost/blood-ruby \
+  --pattern blood-ruby-linux-x64.tar.gz --dir "$previous"
+echo "92ca2153849d8d33fd8b80e2c8519ea7fa6b21389ac072abad21c29f0d842dbb  $previous/blood-ruby-linux-x64.tar.gz" | sha256sum -c -
+tar -xzf "$previous/blood-ruby-linux-x64.tar.gz" -C "$previous" blood-ruby
+echo "395acc45a707ddb1cd174b347a815d8a1f4777ca157c7a5e9050ae9637825835  $previous/blood-ruby" | sha256sum -c -
+BR_PREVIOUS="$previous/blood-ruby" tools/rails/redmine probe
+```
+
+The container mounts the previous binary read-only. It runs the same
+unmodified Ruby files on both VMs and checks every answer against CRuby.
+For each task the driver records nine fresh process samples and 36 warm
+samples per interpreter. Each of four fresh processes warms up with ten
+calls before starting nine timed loops. The driver reverses runner order
+within each pair of sweeps and rotates the starting runner for the second
+pair. `samples.direct` records the order, iteration count and raw times.
+The adapter is a separate run on the current VM.
+
 The optional `tools/rails/redmine quick` runs only the direct workloads, useful
 during VM development. Set `BR_CPU` to an allowed Linux CPU number to choose
 a benchmark core. Avoid running competing measurements at the same time.
@@ -96,8 +120,8 @@ The default command still requires a clean run.
   It checks the version, result types and exact bytes, including
   the integer quotient that BigDecimal 4 returns from `divmod`. The [installed adapter
   test](vm-adapter.rb) runs with just the two local source gems and seven
-  archives from the locked bundle. It checks 185 observations before, during
-  and after enabling all 30 methods. The script compares stock CRuby with
+  archives from the locked bundle. It checks 194 observations before, during
+  and after enabling all 31 methods. The script compares stock CRuby with
   Blood Ruby byte for byte. A separate check compresses and restores
   11,000 bytes with the actual `ActiveSupport::Gzip` wrapper.
   The parser check also includes the installed gems' `lib` trees, which

@@ -56,8 +56,13 @@ if [[ $mode == all || $mode == probe || $mode == quick ]]; then
 fi
 container() {
   local net=(--network=none)
+  local previous=()
+  if [[ -n ${BR_PREVIOUS:-} && ( $1 == probe || $1 == quick ) ]]; then
+    [[ -f $BR_PREVIOUS && -x $BR_PREVIOUS ]] || { echo "BR_PREVIOUS must be an executable" >&2; exit 1; }
+    previous=(-v "$(realpath "$BR_PREVIOUS"):/opt/previous-blood-ruby:ro" -e BR_PREVIOUS=/opt/previous-blood-ruby)
+  fi
   if [[ $1 == install ]]; then net=(); fi
-  "$engine" run --rm --pull=never "${net[@]}" --security-opt=label=disable \
+  "$engine" run --rm --pull=never "${net[@]}" "${previous[@]}" --security-opt=label=disable \
     --security-opt=no-new-privileges --cap-drop=all --pids-limit=256 \
     -e BUNDLE_PATH=/opt/gems -e BUNDLE_WITHOUT=development:minimagick -e BUNDLE_FROZEN=true \
     -e RAILS_ENV=test -e TZ=UTC -e LANG=C.UTF-8 -e BR_CPU="$cpu" \

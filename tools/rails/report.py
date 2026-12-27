@@ -51,16 +51,31 @@ def tests(log):
 
 def direct_summary(probe):
     rows = {}
+    if probe.get("previous"):
+        previous = probe["previous"]
+        verify(re.fullmatch(r"[0-9a-f]{64}", previous["sha256"]) and previous["sha256"] != probe["binary_sha256"] and
+               previous["version"].startswith("blood-ruby "), "Invalid previous runtime")
     for name, result in probe["direct"].items():
         verify(result["output"] and result["iterations"] > 0, f"No output from {name}")
         row = rows[name] = {}
         modes = {"ruby", "blood-ruby"}
+        if probe.get("previous"):
+            modes.add("previous")
         if name in ("text", "inflector", "keys"):
             modes.add("blood-ruby+adapter")
         verify(result["processes"].keys() == modes, f"Missing runner for {name}")
+        order = result.get("warm_order")
+        if order is not None:
+            verify(len(order) == 4 and all(len(r) == len(modes) and set(r) == modes for r in order)
+                   and order[0] == order[1][::-1] and order[2] == order[3][::-1]
+                   and order[0][0] != order[2][0], f"Unbalanced warm process order for {name}")
+        else:
+            verify(not probe.get("previous"), "Missing warm process order")
+        runs = len(order) if order else 2
         for mode in sorted(modes):
             samples = result["processes"][mode]
-            verify(len(samples["loops_ns"]) == 2 * len(samples["process_ns"]) >= 6, "Incomplete direct run")
+            verify(len(samples["loops_ns"]) == runs * len(samples["process_ns"]) >= runs * 3
+                   and all(t > 0 for t in samples["loops_ns"] + samples["process_ns"]), "Incomplete direct run")
             row[mode] = {
                 "process_ms": median(samples["process_ns"]) / 1e6,
                 "call_us": median(samples["loops_ns"]) / result["iterations"] / 1000,
@@ -274,6 +289,7 @@ def collect(directory, cpu):
         "utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "runtime_commit": revision, "sha256": probe["binary_sha256"], "cpu": cpu, "cpu_model": single["cpu_model"],
         "gems": gems, "lock_sha256": digest(ROOT / "tools/rails/Redmine.lock"),
+        **({"previous": probe["previous"]} if probe.get("previous") else {}),
         "versions": {k: runs["stock"][0][k] for k in ("ruby", "redmine", "rails", "sqlite", "fixtures", "psych")},
         "parser": probe["parser"], "load": probe["load"], "installed": probe["installed"], "inflections": probe["inflections"],
         "locales": probe["locales"], "decimal": probe["decimal"], "tests": suite, "comparisons": comparison, "yaml_test": yaml_test,
@@ -300,6 +316,26 @@ def locale_report(data):
     return (f"The [YAML comparison](../tools/rails/locales.rb) loads all **{locales['files']:,} Redmine locale files** "
             f"on each engine. It checks the order and nesting of {locales['keys']:,} keys and the types and "
             f"bytes of {locales['values']:,} scalar values. The two outputs match byte for byte.\n\n")
+
+
+def vm_comparison(data):
+    if not data.get("previous"):
+        return ""
+    previous = data["previous"]
+    lines = [
+        "### Change from the previous interpreter",
+        "",
+        f"Each task also ran on `{previous['version']}` using the same Ruby files and CPU.",
+        "Both standalone VMs returned the same answers as CRuby. Negative changes mean less time per call.",
+        "",
+        "| Task | Previous µs | Current µs | Time change |",
+        "|---|---:|---:|---:|",
+    ]
+    for name, row in data["summary"]["direct"].items():
+        before = row["previous"]["call_us"]
+        after = row["blood-ruby"]["call_us"]
+        lines.append(f"| {name} | {before:.3f} | {after:.3f} | {(after / before - 1) * 100:+.1f}% |")
+    return "\n".join(lines) + "\n\n"
 
 
 def markdown(data):
@@ -390,11 +426,11 @@ timings. CRuby runs with RubyGems disabled and no JIT. These are individual libr
 {warm}
 
 Fresh times include startup, source parsing, loading, one result, output and exit.
-We discard the first pair and report the median of nine subsequent pairs in alternating order.
-Warm times are medians of 18 samples from two processes, divided by loop count.
+We discard the first run and report the median of nine subsequent runs in alternating order.
+Warm times are medians of 36 samples from four processes, divided by loop count.
 Each process warms up with ten calls. Only the loop runs inside the monotonic timer.
 
-### Installed gems on Blood Ruby
+{vm_comparison(data)}### Installed gems on Blood Ruby
 
 This experiment installs the same source packages in a fresh Blood Ruby gem directory.
 The interpreter supplies the compiled Blood methods and loads the Ruby wrappers.
