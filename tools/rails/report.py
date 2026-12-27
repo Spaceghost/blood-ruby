@@ -481,14 +481,26 @@ def markdown(data):
     skipped = "\n".join(f"- `{s}`" for s in tests["skipped"])
     notes = "There was no overall page speedup in this run." if adapter["six_pages_ms"] >= stock["six_pages_ms"] else \
         "The adapter's median was lower in this run. Small differences can reflect run-to-run variation."
+    artifacts = {"bin/blood-ruby": data["sha256"], **data["gems"], "tools/rails/Redmine.lock": data["lock_sha256"]}
+    checksums = "\n".join(f"{digest}  {name}" for name, digest in artifacts.items())
     return f"""# Running Redmine with blood-ruby
 
-Measured on {data['utc'][:10]} UTC with blood-ruby {commit} on {data['cpu_model']}, logical CPU {data['cpu']}.
+Measured on {data['utc'][:10]} UTC on {data['cpu_model']}, logical CPU {data['cpu']}.
+The standalone interpreter was built from {commit}. The ActiveSupport adapter was installed separately.
 [Raw measurements](redmine.json) · [Reproduce the experiment](../tools/rails/README.md) · [Four-way comparison](README.md)
 
 The app is [Redmine {v['redmine']}](https://www.redmine.org/projects/redmine/wiki/Download)
 on Rails {v['rails']} and SQLite {v['sqlite']}. The reference is `{v['ruby']}`.
 Tests use the app's own fixtures and run offline without a web server or external database.
+
+<details>
+<summary>Verify the interpreter, gems and Redmine bundle with SHA-256</summary>
+
+```text
+{checksums}
+```
+
+</details>
 
 ## Direct interpreter
 

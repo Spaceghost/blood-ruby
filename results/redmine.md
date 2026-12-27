@@ -1,11 +1,24 @@
 # Running Redmine with blood-ruby
 
-Measured on 2026-12-27 UTC with blood-ruby [`91bb783`](https://github.com/Spaceghost/blood-ruby/commit/91bb7837150581f23073701ddb89fe250f0df982) on Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, logical CPU 3.
+Measured on 2026-12-27 UTC on Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, logical CPU 3.
+The standalone interpreter was built from [`91bb783`](https://github.com/Spaceghost/blood-ruby/commit/91bb7837150581f23073701ddb89fe250f0df982). The ActiveSupport adapter was installed separately.
 [Raw measurements](redmine.json) · [Reproduce the experiment](../tools/rails/README.md) · [Four-way comparison](README.md)
 
 The app is [Redmine 6.1.7.stable](https://www.redmine.org/projects/redmine/wiki/Download)
 on Rails 7.2.4 and SQLite 3.47.2. The reference is `ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +PRISM [x86_64-linux]`.
 Tests use the app's own fixtures and run offline without a web server or external database.
+
+<details>
+<summary>Verify the interpreter, gems and Redmine bundle with SHA-256</summary>
+
+```text
+493efde031186551f8e00671469a472ee26dc01b48bef454390d394116e6ce2f  bin/blood-ruby
+97e9ecf9dc09222ba20c9eecc01ed1b40a4bd803a3dd342b8718604fa2a05cc2  blood-ruby-inflector-0.12.0.gem
+c43e3857ba7692380411c9918bae2f08ae25b6353e978deb361c5052c3c547ad  blood-ruby-activesupport-0.12.0.gem
+cdd57c88d0b3a1c05e733529de1ef4d9af0cb3e1e5dade434c8d5dd80878789e  tools/rails/Redmine.lock
+```
+
+</details>
 
 ## Direct interpreter
 
