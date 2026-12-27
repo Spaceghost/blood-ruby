@@ -174,13 +174,10 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
            vm.frames[fi].refinements == 0 {
             while ins.fusion != .None {
                 let dst = base + ins.x
-                if ins.op == .Float { vm.regs[dst] = .Float(std.f64.from_bits(ins.y)) }
-                else if ins.op == .Int { vm.regs[dst] = .Int(ins.y.to_i64()) }
-                else if ins.op == .Move { vm.regs[dst] = vm.regs[base+ins.y] }
-                else {
+                if ins.heat == HOT {
                     let left = vm.regs[base+ins.y]
                     let right = if ins.immediate { Value.Int(ins.z.to_i64()) } else { vm.regs[base+ins.z] }
-                    if ins.heat == HOT && ins.shape == .Integers && left is .Int(a) && right is .Int(b) {
+                    if ins.shape == .Integers && left is .Int(a) && right is .Int(b) {
                         let result: Value = match ins.op {
                             .Add => .Int(a.checked_add(b) catch { std.Overflow { .. } => { break } }),
                             .Sub => .Int(a.checked_sub(b) catch { std.Overflow { .. } => { break } }),
@@ -191,7 +188,7 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                             _ => { break },
                         }
                         vm.regs[dst] = result
-                    } else if ins.heat == HOT && ins.shape == .Floats && left is .Float(a) && right is .Float(b) {
+                    } else if ins.shape == .Floats && left is .Float(a) && right is .Float(b) {
                         let result: Value = match ins.op {
                             .Add => .Float(a + b), .Sub => .Float(a - b), .Mul => .Float(a * b),
                             .Lt => boolean(a < b), .Le => boolean(a <= b),
@@ -204,6 +201,51 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                         train_number(mut vm, function, pc-1, ins, left, right)
                         break
                     }
+                } else if ins.op == .Float { vm.regs[dst] = .Float(std.f64.from_bits(ins.y)) }
+                else if ins.op == .Int { vm.regs[dst] = .Int(ins.y.to_i64()) }
+                else if ins.op == .Move { vm.regs[dst] = vm.regs[base+ins.y] }
+                else if ins.fusion == .Load {
+                    // Only non-allocating reads stay in the fused sequence.
+                    // A guard miss resumes at this instruction's original PC.
+                    match ins.op {
+                        .Up => vm.regs[dst] = read_outer(vm, vm.frames[fi], ins.y, ins.z),
+                        .Receiver => vm.regs[dst] = vm.frames[fi].receiver,
+                        .Symbol => vm.regs[dst] = .Symbol(ins.y),
+                        .Nil => vm.regs[dst] = .Nil,
+                        .True => vm.regs[dst] = .True,
+                        .False => vm.regs[dst] = .False,
+                        .Ivar => {
+                            if vm.code.names[ins.y].starts_with("@@") { break }
+                            vm.regs[dst] = get_field(vm, vm.frames[fi].receiver, ins.y)
+                        },
+                        .Destructure => {
+                            if ins.w != 0 { break }
+                            let source = vm.regs[base+ins.y]
+                            vm.regs[dst] = if source is .Array(i) { item_at(vm.heap.cells[i].items, ins.z) }
+                                           else if ins.z == 0 { source } else { .Nil }
+                        },
+                        .Const => {
+                            if ins.w == 0 || ins.z != 0 { break }
+                            let cached = vm.constants.sites[ins.w-1]
+                            if cached.owner != lexical_scope(vm.frames[fi]) || cached.version != vm.constants.version { break }
+                            vm.regs[dst] = .Class(cached.klass)
+                        },
+                        .Get => {
+                            let .Array(id) = vm.regs[base+ins.y] else { break }
+                            let .Int(index) = vm.regs[base+ins.z] else { break }
+                            if vm.custom_index && ((vm.builtin_indexes & 1) == 0 || vm.heap.cells[id].klass != 0 ||
+                               vm.heap.cells[id].singleton != NO_SLOT) { break }
+                            let pos = offset(vm.heap.cells[id].items.len(), index)
+                            vm.regs[dst] = item_at(vm.heap.cells[id].items, pos)
+                        },
+                        _ => { break },
+                    }
+                }
+                else {
+                    let left = vm.regs[base+ins.y]
+                    let right = if ins.immediate { Value.Int(ins.z.to_i64()) } else { vm.regs[base+ins.z] }
+                    train_number(mut vm, function, pc-1, ins, left, right)
+                    break
                 }
                 ins = vm.code.functions[function].code[pc]
                 pc += 1

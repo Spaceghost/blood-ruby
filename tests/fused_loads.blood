@@ -1,0 +1,80 @@
+namespace blood_ruby
+
+test "captured reads and destructuring retain their register positions" {
+    check_ruby(r##"
+        def reader(items)
+          i=-1
+          proc do
+            a,b=items[i]
+            i+=1
+            i=-1 if i==items.length-1
+            [a,b]
+          end
+        end
+        r=reader([[1,2],[3],[4,5]])
+        p 6.times.map { r.call }
+        GC.start
+        p r.call
+        "##, "[[4, 5], [1, 2], [3, nil], [4, 5], [1, 2], [3, nil]]\n[4, 5]\n")?
+}
+
+test "indexed expressions use Ruby overrides and fall back for ranges" {
+    check_ruby(r##"
+        class Bucket
+          @@total = 4
+          def initialize(data)
+            @data=data
+          end
+          def head
+            [@data[-1], @data[3], @@total, @data[0..1]]
+          end
+        end
+        a=[1,2]
+        b=Bucket.new(a)
+        12.times { b.head }
+        p b.head
+        def a.[](i)
+          return :range if i.is_a?(Range)
+          8+i
+        end
+        p b.head
+        p Bucket.new({-1=>:last,3=>:three}).head
+        "##, "[2, nil, 4, [1, 2]]\n[7, 11, 4, :range]\n[:last, :three, 4, nil]\n")?
+}
+
+test "branches enter mixed reads and preserve destructuring rest arguments" {
+    check_ruby(r##"
+        def read(list)
+          out=[]
+          list.each do |x|
+            next unless x
+            a,b,*rest=x
+            out << (a ? b : rest)
+          end
+          out
+        end
+        p read([[1,2],nil,[nil,4,5],false,[0]])
+        x = [1,2]
+        p [x[-5], x[-2],x[4],x[1.0.to_i], x[0..1]]
+        "##, "[2, [5], nil]\n[nil, 1, nil, 2, [1, 2]]\n")?
+}
+
+test "a cached class match sees a replaced constant" {
+    check_ruby(r##"
+        class Config
+          Shape = Array
+          def call(x)
+            case x
+            when Shape then :hit
+            else :miss
+            end
+          end
+        end
+        c=Config.new
+        12.times {c.call([])}
+        p c.call([])
+        Config.send(:remove_const,:Shape)
+        Config.const_set(:Shape,Hash)
+        p [c.call([]),c.call({})]
+        "##, ":hit\n[:miss, :hit]\n")?
+}
