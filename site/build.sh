@@ -11,23 +11,29 @@ python3 tools/rubyspec/examples.py --site "$dir/results"
 cp -a site/public/. "$dir/"
 # Keep the archive available when a new announcement goes live. Each cut has
 # an independent cache entry and a pinned release digest.
-while read -r film_sha film; do
-    dest="$dir/files/$film"
-    [[ -f "$dest" && $(sha256sum "$dest" | cut -d' ' -f1) == "$film_sha" ]] && continue
-    if [[ -f "film/out/$film" && $(sha256sum "film/out/$film" | cut -d' ' -f1) == "$film_sha" ]]; then
-        cp "film/out/$film" "$dest"
-    else
-        version=${film#blood-ruby-}
-        version=${version%-portrait.mp4}
-        version=${version%.mp4}
-        curl --fail --location --retry 3 --silent --show-error \
-            "https://github.com/Spaceghost/blood-ruby/releases/download/blood-ruby-film-v$version/$film" \
-            -o "$dest.part" </dev/null
-        printf '%s  %s\n' "$film_sha" "$dest.part" | sha256sum --check --quiet
-        mv "$dest.part" "$dest"
-    fi
-done < site/film.sha256
-(cd "$dir/files" && sha256sum --check --quiet ../../film.sha256)
+for manifest in site/film.sha256 site/assay.sha256; do
+    while read -r film_sha film; do
+        dest="$dir/files/$film"
+        [[ -f "$dest" && $(sha256sum "$dest" | cut -d' ' -f1) == "$film_sha" ]] && continue
+        if [[ -f "film/out/$film" && $(sha256sum "film/out/$film" | cut -d' ' -f1) == "$film_sha" ]]; then
+            cp "film/out/$film" "$dest"
+        else
+            if [[ $manifest == site/assay.sha256 ]]; then
+                release=activesupport-film-v0.11.0
+            else
+                version=${film#blood-ruby-}
+                version=${version%-portrait.mp4}
+                release=blood-ruby-film-v${version%.mp4}
+            fi
+            curl --fail --location --retry 3 --silent --show-error \
+                "https://github.com/Spaceghost/blood-ruby/releases/download/$release/$film" \
+                -o "$dest.part" </dev/null
+            printf '%s  %s\n' "$film_sha" "$dest.part" | sha256sum --check --quiet
+            mv "$dest.part" "$dest"
+        fi
+    done < "$manifest"
+    (cd "$dir/files" && sha256sum --check --quiet "../../${manifest#site/}")
+done
 cp bin/blood-ruby.wasm "$dir/"
 tools/build-components.sh
 mkdir -p "$dir/gems"
@@ -64,6 +70,7 @@ sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
          tools/rails/{redmine,Redmine.lock,*.sh,*.rb,*.py,README.md} docs/*.md blood-ruby-*.gemspec lib/*.rb lib/blood_ruby/*.rb
          ext/blood_ruby_inflector/{*.rb,*.c,*.blood.in} gem/RELEASE.md
          film/{README.md,*.sh,*.rb,*.py,*.mjs,*.in,*.ffgraph,*.frag,*.glsl,*.c,clang,Containerfile,contact.flac}
+         film/assay/{*.rb,*.sh,*.c,*.mjs,*.md,carmine.flac}
          site/public/{film/announce.rb.txt,live.html,live.css,reel.js,cut.js,optics.js,favicon.svg,mark.svg,fonts/*}
          motion/*.gemspec motion/README.md motion/examples/*.rb motion/lib/*.rb motion/lib/blood_motion/*.rb motion/test/*.rb motion/exe/*
          gem/*.gemspec gem/README.md gem/examples/*.rb gem/lib/*.rb gem/lib/bloodshot/*.rb gem/test/*.rb gem/exe/*)

@@ -57,7 +57,7 @@ for(const root of ['blood.rb','blood-ruby']){
 console.log('Checked single ranges, suffixes, If-Range, invalid offsets and full responses on both roots')
 // Production Workers can know the asset length only after returning a
 // response. The pinned file must support ranges in that case as well.
-for (const [cut,size] of [['0.2.0',22705488],['0.10.0',21805383],['0.10.0-portrait',10401005]]) {
+for (const [cut,size] of [['activesupport-0.11.0',22328106],['0.2.0',22705488],['0.10.0',21805383],['0.10.0-portrait',10401005]]) {
   const short=new Request('https://spacegho.st/blood.rb/files/blood-ruby-'+cut+'.mp4',{
     headers:{Range:'bytes=1-3'}
   })

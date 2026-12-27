@@ -252,6 +252,7 @@ try {
   assert((await page.textContent('#parser-summary')).includes('Installed gems'))
   assert.equal(await page.textContent('#rail-figure'), progress.summary.replay.underscore.speedup.toFixed(2)+'×')
   for (const metric of ['pages','fresh','warm','replay']) {
+    await page.setViewportSize({width:1180,height:820})
     await page.click('[data-rails="'+metric+'"]')
     const expectedRows = metric==='pages' ? 7 : Object.keys(progress.summary[metric==='replay'?'replay':'direct']).length
     assert.equal(await page.locator('#rail-values tr').count(),expectedRows)
@@ -284,7 +285,24 @@ try {
         }
       }
     }
-    if (metric==='warm') assert.equal(await page.textContent('#rail-figure'),progress.summary.direct.diff['blood-ruby'].call_us.toFixed(2))
+    const vmMode = metric==='fresh' || metric==='warm'
+    assert.equal(await page.isVisible('#rail-direct'),vmMode)
+    if (vmMode) {
+      const key = metric==='fresh'?'process_ms':'call_us'
+      for (const type of ['adapter','stock']) {
+        await page.click('[data-direct="'+type+'"]')
+        const engine = type==='adapter'?'blood-ruby+adapter':'blood-ruby'
+        const measured = Object.values(progress.summary.direct).filter(r=>r[engine])
+        const focus = progress.summary.direct[type==='adapter'?'inflector':'diff']
+        assert.equal(await page.textContent('#rail-figure'),(focus[engine][key]/focus.ruby[key]).toFixed(2)+'×')
+        assert.deepEqual(await page.locator('#rail-values tr').evaluateAll(rs=>rs.map(r=>
+          [...r.querySelectorAll('td')].map(td=>td.textContent))),
+          measured.map(r=>[r.ruby[key].toFixed(3), r[engine][key].toFixed(3), (r[engine][key]/r.ruby[key]).toFixed(2)+'×']))
+        assert((await page.textContent('#rail-caption')).includes(focus[engine][key].toFixed(3)))
+        await page.setViewportSize({width:320,height:760})
+        assert(await page.locator('#rail-values td').evaluateAll(cells=>cells.every(td=>td.scrollWidth<=td.clientWidth+1)))
+      }
+    }
     for (const width of [320,375,720,940,1440]) {
       await page.setViewportSize({width,height:800})
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,metric+' overflow at '+width)

@@ -218,6 +218,14 @@ progress::-moz-progress-bar{background:repeating-linear-gradient(-55deg,currentC
 #rail-configs button[aria-pressed=true]{color:var(--red);background:#241211;box-shadow:inset 0 3px currentColor}
 #rail-configs [aria-pressed=true] span{color:inherit}
 @media(max-width:680px){#rail-configs:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr));font-size:11px}#rail-configs>*{padding:10px 9px}#rail-configs span{font-size:15px}}
+#rail-direct:not([hidden]){display:flex;gap:22px;font:13px var(--mono);align-items:center;margin:8px 0 16px}
+#rail-direct button{padding:7px 0;color:var(--dim)}
+#rail-direct [aria-pressed=true]{color:var(--paper);border-bottom:2px solid var(--red)}
+#rail-direct button:hover{color:var(--red)}
+.rail-chart .direct th:first-child{width:31%}
+.rail-chart .direct th{overflow-wrap:anywhere}
+.rail-chart .direct td{padding-left:5px}
+@media(max-width:480px){.rail-chart .direct th:first-child{width:28%}.rail-chart .direct th{font-size:11px}}
 .rail-sheet{border-block:1px solid var(--rule);display:grid;grid-template-columns:34% 1fr;gap:7%;align-items:center;padding:34px 0}
 .rail-highlight{display:grid;justify-items:start;position:relative;padding:4px 0 12px;isolation:isolate}
 .rail-highlight::before{content:"";position:absolute;inset:0 -6% 0 -4%;pointer-events:none;z-index:-1;

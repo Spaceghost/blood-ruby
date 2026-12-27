@@ -467,6 +467,7 @@ blood-ruby gem exec bloodshot-rb --demo</code></pre>
 <span class="kw">end</span></code></pre>
     </div>
     <div class="links">
+      <a class="text-link" href="/blood-ruby/activesupport">Watch &amp; share the 16s issue card film ↗</a>
       <a class="text-link" href="#blood-rails">Install blood-rails ↑</a>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/results/components.md">Method report ↗</a>
       <a class="text-link" href="/blood-ruby/results/components.json">Raw samples ↓</a>
@@ -505,6 +506,10 @@ blood-ruby gem exec bloodshot-rb --demo</code></pre>
         <button data-config="yaml" aria-pressed="false">YAML only<span></span></button>
         <button data-config="adapter" aria-pressed="true">Full adapter<span></span></button>
       </div>
+      <div id="rail-direct" role="group" aria-label="Compare standalone interpreters" hidden>
+        <button type="button" data-direct="stock" aria-pressed="true">VM only</button>
+        <button type="button" data-direct="adapter" aria-pressed="false">VM + adapter</button>
+      </div>
       <div class="rail-sheet" aria-live="polite">
         <div class="rail-highlight">
           <span class="micro" id="rail-kicker"></span>
@@ -514,7 +519,7 @@ blood-ruby gem exec bloodshot-rb --demo</code></pre>
         <div class="rail-chart">
           <p class="micro" id="rail-units"></p>
           <table aria-labelledby="rail-units">
-            <thead><tr><th scope="col" id="rail-task"></th><th scope="col">CRuby</th><th scope="col" id="rail-engine"></th></tr></thead>
+            <thead><tr><th scope="col" id="rail-task"></th><th scope="col">CRuby</th><th scope="col" id="rail-engine"></th><th scope="col" id="rail-ratio" hidden>Time ratio</th></tr></thead>
             <tbody id="rail-values"></tbody>
           </table>
         </div>

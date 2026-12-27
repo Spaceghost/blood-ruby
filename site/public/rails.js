@@ -8,7 +8,7 @@ const names = {
 }
 const modes = [...document.querySelectorAll('[data-rails]')]
 
-function row(label, a, b, digits) {
+function row(label, a, b, digits, ratio=false) {
   const tr = document.createElement('tr')
   const th = document.createElement('th')
   th.scope = 'row'
@@ -22,6 +22,12 @@ function row(label, a, b, digits) {
     bar.value = value
     bar.setAttribute('aria-hidden','true')
     cell.append(bar)
+    tr.append(cell)
+  }
+  if (ratio) {
+    const cell = document.createElement('td')
+    cell.textContent = fixed(b/a)+'×'
+    cell.title = 'blood-ruby time / CRuby time'
     tr.append(cell)
   }
   return tr
@@ -77,11 +83,23 @@ async function render() {
   $('adapter-summary').textContent = `Stock CRuby and CRuby with the adapter each ran ${number(checks.tests)} Redmine tests and ${number(checks.assertions)} assertions. Both had zero failures, zero errors and ${checks.skipped.length} skips.`
   $('page-summary').textContent = `The median for six pages went from ${fixed(stock,1)} ms on stock CRuby to ${fixed(requests.adapter.six_pages_ms,1)} ms with the full adapter (${signed(diff(requests.adapter.six_pages_ms))}). Select Pages to isolate the YAML change.`
 
+  const directButtons = [...document.querySelectorAll('[data-direct]')]
+  let adapter = false
+  let currentMode
+  for (const button of directButtons) button.onclick=()=>{
+    adapter = button.dataset.direct==='adapter'
+    update(currentMode)
+  }
   function update(mode) {
+    currentMode = mode
+    for (const button of directButtons) button.setAttribute('aria-pressed', (button.dataset.direct==='adapter')===adapter)
     for (const btn of modes) btn.setAttribute('aria-pressed', btn.dataset.rails === mode)
     $('rail-configs').hidden = mode!=='pages'
     let kicker, figure, caption, unit, task, note, rows
     const component = mode==='replay'||mode==='pages'
+    $('rail-direct').hidden = component
+    $('rail-ratio').hidden = component
+    $('rail-values').closest('table').classList.toggle('direct',!component)
     if (mode==='replay') {
       const sample = replay.underscore
       kicker = 'CRuby + Blood / underscore'
@@ -108,27 +126,33 @@ async function render() {
     } else {
       const fresh = mode==='fresh'
       const metric = fresh?'process_ms':'call_us'
-      const sample = direct.diff['blood-ruby'][metric]
-      kicker = 'blood-ruby / diff + patch'
-      figure = fixed(sample)
-      caption = fresh?'Milliseconds from launch to exit, including parsing and loading the original Redmine files.':'Microseconds per call after loading the original Redmine files and warming up.'
+      const engine = adapter?'blood-ruby+adapter':'blood-ruby'
+      const focus = adapter?'inflector':'diff'
+      const sample = direct[focus][engine][metric]
+      const stock = direct[focus].ruby[metric]
+      const scale = fresh?'ms':'µs'
+      kicker = names[focus]+' / time vs CRuby'
+      figure = fixed(sample/stock)+'×'
+      caption = `blood-ruby${adapter?' with the adapter':''} took ${fixed(sample,3)} ${scale} ${fresh?'from launch to exit':'per call after warmup'}. CRuby took ${fixed(stock,3)} ${scale}.`
       unit = fresh?'Median ms per process':'Median µs per call'
       task = 'Workload'
-      const sampleInflections = direct.inflector
-      if (sampleInflections?.['blood-ruby+adapter']) {
-        const gain = sampleInflections['blood-ruby'][metric]/sampleInflections['blood-ruby+adapter'][metric]
-        caption += ` On Blood Ruby, stock Rails inflection time divided by adapter time was ${fixed(gain)}×.`
+      if (adapter) {
+        const bare = direct[focus]['blood-ruby'][metric]
+        caption += ` The standalone VM took ${fixed(bare,3)} ${scale} without the adapter.`
       }
-      rows = Object.entries(direct).map(([key,r])=>row(names[key]||key,r.ruby[metric],r['blood-ruby'][metric],3))
-      note = (fresh?'Nine timed processes per runtime and workload.':'18 timed loops per runtime and workload. Each process warms up with ten calls.')+
-        ' Both interpreters ran the same Ruby code with identical answers. CRuby ran with automatic RubyGems loading disabled.'
+      rows = Object.entries(direct).filter(([,r])=>r[engine]).map(([key,r])=>
+        row(names[key]||key,r.ruby[metric],r[engine][metric],3,true))
+      note = 'Time ratio = blood-ruby time / CRuby time. Above 1× means blood-ruby took longer. '+
+        (adapter?'Only workloads measured with the adapter are shown. ':'')+
+        (fresh?'Nine timed processes per runtime include parsing and loading the original files.':'18 timed loops per runtime after loading the files and warming up with ten calls.')+
+        ' The same Ruby code produced identical answers. CRuby ran with automatic RubyGems loading disabled.'
     }
     $('rail-kicker').textContent = kicker
     $('rail-figure').textContent = figure
     $('rail-caption').textContent = caption
     $('rail-units').textContent = unit+' · lower is faster'
     $('rail-task').textContent = task
-    $('rail-engine').textContent = mode==='pages'?configNames[selected]:component?'+ Adapter':'blood-ruby'
+    $('rail-engine').textContent = mode==='pages'?configNames[selected]:component?'+ Adapter':adapter?'VM + adapter':'blood-ruby'
     $('rail-values').replaceChildren(...rows)
     $('rail-note').textContent = note
   }

@@ -90,3 +90,12 @@ Keep credentials out of the tree. After local tests, run
 `node site/deploy.mjs` and verify both public URLs with
 `node site/test-browser.mjs https://spacegho.st/blood.rb` and
 `node site/test-browser.mjs https://spacegho.st/blood-ruby`.
+
+## ActiveSupport share page
+
+The two URLs ending in `/activesupport` serve a static Open Graph card and
+a captioned 16-second film. The homepage anchor `#activesupport` opens the
+interactive results. The builder verifies both renders and stills against
+`site/assay.sha256`. See [the rendering instructions](../film/assay/README.md)
+for a new edition. Run `node site/test-assay.mjs https://spacegho.st` to
+check both route prefixes, crawler previews, links and responsive playback.

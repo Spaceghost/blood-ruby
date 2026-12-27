@@ -38,6 +38,7 @@ async function copySpan(body,destination,start,end) {
 // The binding can omit Content-Length on an otherwise fixed-size stream.
 // Keep the pinned release length in sync with site/check-build.py.
 const movieSizes={
+  '/files/blood-ruby-activesupport-0.11.0.mp4':22328106,
   '/files/blood-ruby-0.10.0.mp4':21805383,
   '/files/blood-ruby-0.10.0-portrait.mp4':10401005,
   '/files/blood-ruby-0.2.0.mp4':22705488
@@ -78,6 +79,7 @@ export default {
     }
     const file = url.pathname.slice(base.length)
     url.pathname = !file || file==='/' ? '/index.html' : file
+    if(file==='/activesupport' || file==='/activesupport/') url.pathname='/activesupport.html'
     const asset = await env.ASSETS.fetch(new Request(url, request))
     const response = new Response(asset.body, asset)
     const ext = url.pathname.split('.').at(-1)
