@@ -12,7 +12,7 @@ priv fn string_width(cell: Cell) -> u64 {
     if cell.octets && multibyte(cell.encoding) {
         return octet_indices(string_bytes(cell), cell.encoding).len() - 1
     }
-    cell.text.char_count()
+    scalar_count(cell)
 }
 
 priv fn justify(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {

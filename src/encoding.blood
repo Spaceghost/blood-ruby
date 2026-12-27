@@ -184,7 +184,7 @@ priv fn string_bytes(cell: Cell) -> Vec<u8> {
 }
 
 priv fn bytesize(cell: Cell) -> u64 {
-    if cell.octets { cell.text.char_count() } else { cell.text.len() }
+    if cell.octets { scalar_count(cell) } else { cell.text.len() }
 }
 
 priv fn replace_bytes(mut cell: Cell, bytes: [u8], enc: Charset) {

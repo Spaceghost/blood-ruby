@@ -9,6 +9,44 @@ priv fn char_pos(s: str, index: u64) -> u64 {
     pos
 }
 
+// Long strings keep an optional sparse index in their own bins. The first
+// three entries identify this exact representation and cache its scalar
+// count. A replacement changes meta, and an append changes the byte length.
+// Reusing a heap slot drops the whole index. No references cross a GC.
+priv fn indexed_text(cell: Cell) -> bool {
+    cell.bins.len() >= 3 && cell.bins[0] == cell.meta && cell.bins[1] == cell.text.len()
+}
+
+priv fn scalar_count(cell: Cell) -> u64 {
+    if indexed_text(cell) { return cell.bins[2] }
+    cell.text.char_count()
+}
+
+priv fn index_scalars(mut cell: Cell) -> u64 {
+    if indexed_text(cell) { return cell.bins[2] }
+    let n = cell.text.char_count()
+    if cell.text.len() < 256 { return n }
+    cell.bins = [cell.meta, cell.text.len(), n]
+    if n == cell.text.len() { return n }
+    // One UTF-8 byte offset per 64 scalars. Continuation bytes cannot
+    // begin a scalar in Blood's UTF-8 representation, even for raw octets.
+    let chars: u64 = 0
+    for i in 0..cell.text.len() {
+        if (cell.text.byte(i) & 192) == 128 { continue }
+        if chars % 64 == 0 { cell.bins.push(i) }
+        chars += 1
+    }
+    n
+}
+
+priv fn scalar_position(cell: Cell, at: u64, len: u64) -> u64 {
+    if len == cell.text.len() { return at }
+    if at == len { return cell.text.len() }
+    if cell.text.len() < 256 { return char_pos(cell.text, at) }
+    let base = cell.bins[3 + at/64]
+    base + char_pos(cell.text[base..], at%64)
+}
+
 // Returns a half-open interval even for an inclusive Ruby range. A start
 // exactly at len means an empty slice, whereas a start past len means nil.
 priv fn interval(h: Heap, key: Value, length: Value, len: u64) -> Option<(u64, u64)> {
@@ -120,7 +158,7 @@ priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value 
         if vm.heap.cells[id].octets && multibyte(vm.heap.cells[id].encoding) {
             return malformed_slice(mut vm, id, key, length)
         }
-        let len = vm.heap.cells[id].text.char_count()
+        let len = index_scalars(mut vm.heap.cells[id])
         let lo: u64 = 0
         let hi: u64 = 0
         if key is .Int(x) && length == .Nil {
@@ -132,8 +170,10 @@ priv fn index_read(mut vm: Vm, recv: Value, key: Value, length: Value) -> Value 
             lo = bounds.0
             hi = bounds.1
         }
-        let start = char_pos(vm.heap.cells[id].text, lo)
-        let stop = char_pos(vm.heap.cells[id].text, hi)
+        let start = scalar_position(vm.heap.cells[id], lo, len)
+        let stop = if hi-lo < 64 && len != vm.heap.cells[id].text.len() {
+            start + char_pos(vm.heap.cells[id].text[start..], hi-lo)
+        } else { scalar_position(vm.heap.cells[id], hi, len) }
         let value = vm.heap.cells[id].text[start..stop].clone()
         return string_like(mut vm.heap, id, value)
     }

@@ -58,3 +58,47 @@ test "hot string and block probes preserve subclass and method lookup" {
         p report("foo")
         "##, "[\"foo\", false, :ok, :ok, false]\n[\"\", true, :ok, :ok, true]\n[\"name\", false, :ok, :ok, false]\n[\"foo\", :no, :override, :ok, false]\n")?
 }
+test "Long string indexes survive changes of encoding and equal byte length replacements" {
+    check_ruby(r##"
+        def signature(s)
+          p [s.length, s.bytesize, s[63, 4]&.bytes, s[-1]&.bytes, s[s.length, 0], s[s.length+1]]
+        end
+        s = ("aЖc💎" * 80)
+        signature(s)
+        signature(s.dup)
+        s << "é"
+        signature(s)
+        s.reverse!
+        signature(s)
+        s[0, 2] = "Жa"
+        signature(s)
+        s.gsub!("💎", "🔥")
+        signature(s)
+        s.force_encoding("ASCII-8BIT")
+        signature(s)
+        s.setbyte(63, 0)
+        signature(s)
+        s.replace("a" * 256)
+        signature(s)
+        s.replace("é" * 128)
+        signature(s)
+        s.replace("a" * 255)
+        signature(s)
+        s.clear
+        signature(s)
+        sample = ("a" * 63 + "💎") * 4
+        p [sample[64, -1], sample[256, 0], sample[256...], sample[255..-1], sample[257,1], sample[...0]]
+        b = ("\x80a\xff".b * 300).freeze
+        GC.start
+        signature(b)
+        p [b.encoding.name, b[128..131].encoding.name, b[127,4].bytes]
+        "##, "[320, 640, [240, 159, 146, 142, 97, 208, 150, 99], [240, 159, 146, 142], \"\", nil]\n[320, 640, [240, 159, 146, 142, 97, 208, 150, 99], [240, 159, 146, 142], \"\", nil]\n[321, 642, [240, 159, 146, 142, 97, 208, 150, 99], [195, 169], \"\", nil]\n[321, 642, [208, 150, 97, 240, 159, 146, 142, 99], [97], \"\", nil]\n[321, 639, [208, 150, 97, 240, 159, 146, 142, 99], [97], \"\", nil]\n[321, 639, [208, 150, 97, 240, 159, 148, 165, 99], [97], \"\", nil]\n[639, 639, [240, 159, 148, 165], [97], \"\", nil]\n[639, 639, [0, 159, 148, 165], [97], \"\", nil]\n[256, 256, [97, 97, 97, 97], [97], \"\", nil]\n[128, 256, [195, 169, 195, 169, 195, 169, 195, 169], [195, 169], \"\", nil]\n[255, 255, [97, 97, 97, 97], [97], \"\", nil]\n[0, 0, nil, nil, \"\", nil]\n[nil, \"\", \"\", \"💎\", nil, \"\"]\n[900, 900, [128, 97, 255, 128], [255], \"\", nil]\n[\"ASCII-8BIT\", \"ASCII-8BIT\", [97, 255, 128, 97]]\n")?
+}
+test "In-place translations still update names constructed from negative hash values" {
+    check_ruby(r##"
+        name = +"_template__-1234"
+        p [name.tr!("-", "_").equal?(name), name]
+        p [name.tr!("_", "_").equal?(name), name]
+        p [name.tr!("-", "_"), name]
+        "##, "[true, \"_template___1234\"]\n[true, \"_template___1234\"]\n[nil, \"_template___1234\"]\n")?
+}

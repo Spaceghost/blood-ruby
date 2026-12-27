@@ -22,7 +22,7 @@ priv enum Callback { Ruby, Bound, Curry, Iterate, Predicate, Entry, Product, Laz
 
 // A cell's items are always traced. They hold array elements, alternating
 // hash keys and values, or the links in a closure environment.
-// Hashes use bins for indexing and Random for words of generator state.
+// Hashes and long strings use bins for indexing and Random for words of generator state.
 // Empty vectors allocate nothing.
 priv struct Cell {
     text: str = ""
