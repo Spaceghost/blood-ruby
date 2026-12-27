@@ -600,10 +600,11 @@ priv fn operator_send(mut vm: Vm, ins: Instruction, a: Value, b: Value) -> Value
         if !visible(vm, m, vm.frames[vm.frames.len()-1].receiver) { return no_method(mut vm, a, vm.code.names[ins.w]) }
         return invoke_method(mut vm, m, a, [b], .Nil)
     }
-    if ins.op == .Ne && target is .Builtin {
-        let eq = symbol_id(mut vm, "==")
-        let same = send(mut vm, a, eq, [b], .Nil)
-        return boolean(!truth(same))
+    if target is .Builtin && (ins.op == .Ne || (ins.op == .CaseEq && a is .Array(_) | .Hash(_)) ||
+                              (ins.op == .NotMatch && a is .String(_) | .Array(_) | .Hash(_))) {
+        let sym = symbol_id(mut vm, if ins.op == .NotMatch { "=~" } else { "==" })
+        let same = send(mut vm, a, sym, [b], .Nil)
+        return boolean(truth(same) == (ins.op == .CaseEq))
     }
     if target is .Hidden || ins.op is .Add | .Sub | .Div | .Mul | .Mod | .Pow | .Cmp {
         return no_method(mut vm, a, vm.code.names[ins.w])

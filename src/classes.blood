@@ -402,7 +402,8 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     }
     if name == "deprecate_constant" || name == "private_constant" || name == "public_constant" { return constant_visibility(mut vm, k, name, args) }
     if name == "constants" { return constant_names(mut vm, k, args) }
-    if name == "const_defined?" || name == "remove_const" || name == "const_get" || name == "const_set" {
+    if name is "const_source_location" | "const_get" | "const_defined?" { return constant_reference(mut vm, k, name, args) }
+    if name is "remove_const" | "const_set" {
         return constant_method(mut vm, k, name, args)
     }
     if name == "attr" { return define_attributes(mut vm, k, "attr_reader", args) }
@@ -509,11 +510,11 @@ priv fn bind_class_name(mut vm: Vm, value: Value, name: str) {
     }
     for key in nested {
         let new_name = "$name::${key[old.len()..]}"
-        let child = vm.constants.remove(key) ?? Value.Nil
-        if child is .Class(k) && vm.classes[k].name == key { vm.classes[k].name = new_name.clone() }
+        let .Some(child) = take_constant(mut vm.constants, key) else { continue }
+        if child.value is .Class(k) && vm.classes[k].name == key { vm.classes[k].name = new_name.clone() }
         if vm.private_constants.remove(key).is_some() { vm.private_constants.insert(new_name.clone(), true) }
         if vm.features.autoloads.remove(key) is .Some(path) { vm.features.autoloads.insert(new_name.clone(), path) }
-        vm.constants.insert(new_name, child)
+        store_constant(mut vm.constants, new_name, child)
     }
 }
 
@@ -528,41 +529,32 @@ priv fn qualified(vm: Vm, k: u64, name: str) -> str {
 }
 
 priv fn constant_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
-    let simple_name = method_text(vm, arg_at(args, 0))
+    let line = vm.line
+    let count: u64 = if name == "const_set" { 2 } else { 1 }
+    if args.len() != count { return wrong_count(mut vm, args.len(), count) }
+    let input = if args[0] is .Symbol(_) { args[0] } else { implicit_string(mut vm, args[0]) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let simple_name = method_text(vm, input)
+    if !valid_constant(simple_name) { return problem(mut vm, "NameError", "wrong constant name $simple_name") }
     let key = qualified(vm, k, simple_name)
-    if (name == "const_get" || name == "const_defined?") && !vm.constants.contains(key) && (args.len() == 1 || truth(args[1])) {
-        for owner in ancestors(vm, k) {
-            if owner == k { continue }
-            let inherited = qualified(vm, owner, simple_name)
-            if vm.constants.contains(inherited) { key = inherited; break }
-        }
-        if vm.classes[k].is_module && vm.constants.contains(simple_name) && !vm.constants.contains(key) {
-            key = simple_name.clone()
-        }
-    }
-    if name == "const_defined?" { return boolean(vm.constants.contains(key)) }
-    if (name is "const_set" | "remove_const") && class_locked(mut vm, k) { return .Nil }
+    if class_locked(mut vm, k) { return .Nil }
     if name == "const_set" {
         let v = arg_at(args, 1)
-        bind_class_name(mut vm, v, key)
-        let _ = vm.features.autoloads.remove(key)
-        vm.constants.insert(key, v)
+        assign_constant(mut vm, k, key, v, line)
         return v
     }
     // The default Gem is observable as an existing module, even when
     // its first use is to remove the constant and save the old value.
-    if name == "remove_const" && pending_gems(vm, key) {
+    if pending_gems(vm, key) {
         let _ = require_gem_api(mut vm)
         if vm.signal.kind != .Normal { return .Nil }
     }
     if vm.constants.lookup(key) is .Some(v) {
-        if name == "remove_const" {
-            let _ = vm.features.autoloads.remove(key)
-            let _ = vm.constants.remove(key)
-            let _ = vm.private_constants.remove(key)
-            let _ = vm.deprecated.remove(key)
-        }
-        return resolve_autoload(mut vm, key, v)
+        let pending = vm.features.autoloads.remove(key)
+        let _ = vm.constants.remove(key)
+        let _ = vm.private_constants.remove(key)
+        let _ = vm.deprecated.remove(key)
+        return if pending.is_some() { .Nil } else { v }
     }
     missing_constant(mut vm, k, simple_name, arg_at(args, 0) is .Symbol(_))
 }

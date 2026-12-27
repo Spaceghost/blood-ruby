@@ -200,7 +200,7 @@ priv fn require_openssl(mut vm: Vm) -> Value needs { RubyRuntime } {
     if !vm.constants.contains("OpenSSL::Digest") {
         let _ = require_digest(mut vm, "digest")
         if vm.signal.kind != .Normal { return .Nil }
-        eval_library(mut vm, "<internal:openssl>", r##"
+        return require_embedded(mut vm, "openssl.rb", r##"
 module OpenSSL
   # Identify the implementation honestly to libraries detecting libssl.
   VERSION = "#{RUBY_ENGINE_VERSION}.blood".freeze
@@ -462,7 +462,6 @@ module OpenSSL
   end
 end
         "##)
-        if vm.signal.kind != .Normal { return .Nil }
     }
     digest_loaded(mut vm, "openssl")
 }

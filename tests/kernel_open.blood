@@ -1,0 +1,60 @@
+namespace blood_ruby
+
+test "Kernel.open forwards positional and keyword arguments and closes yielded resources" {
+    check_ruby(r##"
+        p [Kernel.private_instance_methods.include?(:open), Kernel.respond_to?(:open), Kernel.method(:open).owner.equal?(Kernel.singleton_class)]
+        p [self.respond_to?(:open), self.respond_to?(:open, true)]
+        o = Object.new
+        def o.to_open(*args, **kw); p [args, kw, block_given?]; self; end
+        def o.close; puts "close"; end
+        p open(o, 1, 2, 3, a: 4).equal?(o)
+        p Kernel.open(o, 'r') { |f| p f.equal?(o); 23 }
+        begin
+          open(o) { raise 'oops' }
+        rescue => e
+          p e.message
+        end
+        def o.to_open; :sym; end
+        p open(o) { |f| f.to_s }
+        class Host
+          class << self
+            undef open
+          end
+          undef open
+        end
+        p [Host.respond_to?(:open, true),Host.new.respond_to?(:open, true)]
+        class Host
+          def self.open; :scope; end
+        end
+        p Host.open
+        "##, "[true, true, true]\n[false, true]\n[[1, 2, 3], {a: 4}, false]\ntrue\n[[\"r\"], {}, false]\ntrue\nclose\n23\n[[], {}, false]\nclose\n\"oops\"\n\"sym\"\n[false, false]\n:scope\n")?
+}
+test "Kernel.open respects method visibility and preserves close errors" {
+    check_ruby(r##"
+        o = Object.new
+        def o.to_open; self; end
+        def o.close; raise "bad-close"; end
+        begin
+          p open(o){:ok}
+        rescue => x
+          p x.message
+        end
+        begin
+          p open(o){raise "block"}
+        rescue => x
+          p x.message
+        end
+        p Kernel.private_method_defined?(:open)
+        begin
+          Object.new.open("none")
+        rescue => x
+          p x.class
+        end
+        class Inner
+          def self.implicit(obj)
+            open(obj)
+          end
+        end
+        p Inner.implicit(o).equal?(o)
+        "##, "\"bad-close\"\n\"bad-close\"\ntrue\nNoMethodError\ntrue\n")?
+}

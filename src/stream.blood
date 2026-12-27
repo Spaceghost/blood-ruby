@@ -1245,3 +1245,51 @@ priv fn encoding_by_bom(mut vm: Vm, id: u64, args: [Value]) -> Value needs { Rub
     if state.encoding != .Binary { return problem(mut vm, "ArgumentError", "encoding is set to ${encoding_name(state.encoding)} already") }
     read_bom(mut vm, id, state)
 }
+
+// File, IO, Dir and StringIO expose public singleton constructors with
+// the same name as Kernel's private method. Keep their argument rules.
+priv fn kernel_open_receiver(vm: Vm, recv: Value) -> bool {
+    if recv is .Class(k) && (k == vm.dir_class || stream_class(vm, k) || inherits(vm, k, vm.io_class)) { return false }
+    true
+}
+
+priv fn kernel_open(mut vm: Vm, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+    let obj = args[0]
+    let to_open = symbol_id(mut vm, "to_open")
+    let custom = send_named(mut vm, obj, "respond_to?", [.Symbol(to_open)])
+    if vm.signal.kind != .Normal { return .Nil }
+    if truth(custom) {
+        let stream = send(mut vm, obj, to_open, args[1..], .Nil)
+        if block == .Nil || vm.signal.kind != .Normal { return stream }
+        let top = vm.roots.len()
+        vm.roots.push(stream)
+        let result = call_block(mut vm, block, [stream])
+        let pending = vm.signal
+        vm.roots.push(result)
+        vm.roots.push(pending.value)
+        vm.signal = Signal {}
+        let method = symbol_id(mut vm, "close")
+        let close = send_named(mut vm, stream, "respond_to?", [.Symbol(method)])
+        if truth(close) { let _ = send_named(mut vm, stream, "close", []) }
+        if vm.signal.kind == .Normal { vm.signal = pending }
+        vm.roots.truncate(top)
+        return result
+    }
+    let .Some(path) = path_text(mut vm, obj) else { return .Nil }
+    let pipe = path.starts_with("|")
+    if pipe && (vm.warnings.lookup("deprecated") ?? false) {
+        ruby_warning(mut vm, "warning: Kernel#open with a leading '|' is deprecated; use IO.popen instead")
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let file = vm.file_class
+    let io = vm.io_class
+    let forwarded = args.to_vec()
+    if pipe { forwarded[0] = string_value(mut vm.heap, path[1..].clone()) }
+    else if !(obj is .String(_)) { forwarded[0] = string_value(mut vm.heap, move path) }
+    vm.roots.push(forwarded[0])
+    let result = if pipe { io_popen(mut vm, io, forwarded, block) }
+                 else { stream_constructor(mut vm, file, forwarded, block, false) }
+    let _ = vm.roots.pop() ?? Value.Nil
+    result
+}

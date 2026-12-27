@@ -116,6 +116,7 @@ priv fn array_fill(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value ne
 priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.Array(id)
     if name is "bsearch" | "bsearch_index" { return search_array(mut vm, id, name, args, block) }
+    if name == "insert" { return array_insert(mut vm, id, args) }
     if name == "fill" { return array_fill(mut vm, id, args, block) }
     if name == "values_at" { return array_values_at(mut vm, id, args) }
     if name == "transpose" {
@@ -642,4 +643,28 @@ priv fn walk_array(mut vm: Vm, id: u64, name: str, block: Value) -> Value needs 
         i += 1
     }
     out
+}
+
+// Negative positions count slots after elements, so -1 appends. Coercion
+// may mutate or freeze the receiver before the insertion point is known.
+priv fn array_insert(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+    let .Int(index) = slice_index(mut vm, args[0]) else { return .Nil }
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+    let extra = args.len()-1
+    if extra == 0 { return .Array(id) }
+    let n = vm.heap.cells[id].items.len()
+    let at = offset(n+1, index)
+    if at == NO_SLOT { return problem(mut vm, "IndexError", "index $index too small for array; minimum: -${n+1}") }
+    if at > 16777216 { return problem(mut vm, "IndexError", "array index too large") }
+    let size = std.num.max(at, n) + extra
+    while vm.heap.cells[id].items.len() < size { vm.heap.cells[id].items.push(.Nil) }
+    let i = n
+    while i > at {
+        i -= 1
+        let item = vm.heap.cells[id].items[i]
+        vm.heap.cells[id].items[i+extra] = item
+    }
+    for j in 0..extra { vm.heap.cells[id].items[at+j] = args[1+j] }
+    .Array(id)
 }

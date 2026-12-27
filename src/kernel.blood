@@ -137,6 +137,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         (inherits(vm, vm.heap.cells[i].klass, vm.enum_class) &&
          (native_visibility(vm, vm.enum_class, name) == .Some(.Public) || native_visibility(vm, vm.enumerable, name) == .Some(.Public)))) { return true }
     if (name is "first" | "take" | "drop" | "member?" | "include?" | "lazy" | "cycle" | "minmax" | "minmax_by" | "find_all") && object_is_a(vm, obj, vm.enumerable) { return true }
+    if obj is .Class(_) && native_visibility(vm, 14, name) == .Some(.Public) { return true }
     if obj == .Class(7) && name == "all_symbols" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
     if obj is .Class(k) && (name is "compile" | "escape" | "quote" | "last_match" | "union" | "timeout" | "timeout=") &&
@@ -175,9 +176,9 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         }
     }
     match name {
-        "to_s" | "class" | "inspect" | "nil?" | "hash" | "object_id" | "dup" | "respond_to?" | "freeze" |
+        "===" | "to_s" | "class" | "inspect" | "nil?" | "hash" | "object_id" | "dup" | "respond_to?" | "freeze" |
         "instance_variable_get" | "instance_variable_set" | "instance_variable_defined?" | "instance_variables" |
-        "require" | "eval" | "binding" | "puts" | "print" | "p" | "tap" | "then" | "extend" | "send" | "is_a?" | "kind_of?" | "equal?" | "frozen?" => true,
+        "tap" | "then" | "extend" | "send" | "is_a?" | "kind_of?" | "equal?" | "frozen?" => true,
         "attached_object" | "subclasses" => (obj is .Class(k)) && !vm.classes[k].is_module,
         "allocate" => obj is .Class(k) && allocator_visible(vm, k),
         "new" | "name" | "singleton_class?" | "superclass" | "ancestors" | "included_modules" | "include" | "method_defined?" | "public_method_defined?" |
@@ -355,11 +356,12 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             // but cannot be called even by a caller including private APIs.
             if key is "fork" | "system" { return .Some(.False) }
             if responds(vm, recv, key) { return .Some(.True) }
-            if truth(arg_at(args, 1)) && vm.code.symbols.lookup(key) is .Some(sym) &&
+            let include_private = truth(arg_at(args, 1))
+            if include_private && vm.code.symbols.lookup(key) is .Some(sym) &&
                instance_definition(vm, dispatch_class(vm, recv), sym).is_some() { return .Some(.True) }
             if vm.code.symbols.lookup("respond_to_missing?") is .Some(hook) && find_method(vm, recv, hook) is .Some(method) {
                 let sym = symbol_id(mut vm, key)
-                let result = invoke_method(mut vm, method, recv, [.Symbol(sym), boolean(truth(arg_at(args, 1)))], .Nil)
+                let result = invoke_method(mut vm, method, recv, [.Symbol(sym), boolean(include_private)], .Nil)
                 return .Some(boolean(truth(result)))
             }
             .Some(.False)

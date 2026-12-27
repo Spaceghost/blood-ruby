@@ -1,0 +1,96 @@
+namespace blood_ruby
+
+test "container operators respect subclass methods, super, edits, and removal" {
+    check_ruby(r##"
+        class Steps < Array
+          def +(others)
+            self.class.new(super(others) << :combined)
+          end
+          def <<(v)
+            super([v])
+          end
+        end
+        class Label < String
+          def +(other); [:concat,super]; end
+          def <<(value); super(value.upcase); end
+          def %(args); [super]; end
+          def =~(word); word == :yes ? 0 : nil; end
+        end
+        class Ordered < Hash
+          def ==(other); other == :permitted; end
+          def <(other); [:smaller, other]; end
+        end
+        def pair(a,b)
+          (a+b)
+        end
+        set = Steps.new([1])
+        set += [2]
+        p [set, set.class, set << 3]
+        p pair(Label.new("x"),"!")
+        p Label.new("a") << "b"
+        p Label.new("-%d-") % 42
+        p [Label.new("x") =~ :yes, Label.new("x") !~ :no]
+        h=Ordered.new
+        p [h == :permitted,h != :permitted,h === :permitted,h < 3]
+        3.times { p pair([1],[2]) }
+        obj=[4]
+        def obj.+(rhs); [:singleton,super]; end
+        p [pair(obj,[5]),pair([1],[2])]
+        class Array
+          def +(rhs); :replaced; end
+        end
+        p pair([1],[2])
+        class Array
+          remove_method :+
+        end
+        begin
+          p pair([1],[2])
+        rescue NoMethodError
+          p :missing
+        end
+        "##, "[[1, 2, :combined, [3]], Steps, [1, 2, :combined, [3]]]\n[:concat, \"x!\"]\n\"aB\"\n[\"-42-\"]\n[0, true]\n[true, false, true, [:smaller, 3]]\n[1, 2]\n[1, 2]\n[1, 2]\n[[:singleton, [4, 5]], [1, 2]]\n:replaced\n:missing\n")?
+}
+test "binary instructions follow prepended, private, and singleton methods" {
+    check_ruby(r##"
+        def test(x)
+          [x + "post", x << "end"]
+        end
+        2.times { p test(+"a") }
+        module Wrap
+          def +(s); [:wrap,super]; end
+        end
+        String.prepend(Wrap)
+        p test(+"b")
+        module Wrap
+          def +(s); [:new,super]; end
+          def <<(s); [:end,super]; end
+        end
+        p test(+"c")
+        a = +"solo"
+        def a.<<(v); [:solo, super]; end
+        p test(a)
+        class Side < String
+          private
+          def +(s); :hidden; end
+        end
+        begin
+          p Side.new + "x"
+        rescue NoMethodError
+          p :private
+        end
+        "##, "[\"apost\", \"aend\"]\n[\"apost\", \"aend\"]\n[[:wrap, \"bpost\"], \"bend\"]\n[[:new, \"cpost\"], [:end, \"cend\"]]\n[[:new, \"solopost\"], [:solo, [:end, \"soloend\"]]]\n:private\n")?
+}
+test "reflection sees class case equality and keeps private Kernel helpers private" {
+    check_ruby(r##"
+        p [StandardError, Module.new, Class.new, Object.new].map { |x| x.respond_to?(:===) }
+        p %i[const_get const_defined? const_source_location const_set].map { |m| StandardError.respond_to?(m) }
+        p %i[puts binding eval require].map { |m| [respond_to?(m),respond_to?(m,true)] }
+        class Matcher
+          class << self
+            undef ===
+          end
+        end
+        p Matcher.respond_to?(:===)
+        p Module.new.respond_to?(:===)
+        "##, "[true, true, true, true]\n[true, true, true, true]\n[[false, true], [false, true], [false, true], [false, true]]\nfalse\ntrue\n")?
+}

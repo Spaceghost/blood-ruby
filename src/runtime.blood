@@ -114,6 +114,7 @@ priv struct Vm {
     features: Features = Features {}
     basic: u64 = 0
     kernel: u64 = 0
+    open_symbol: u64 = NO_SLOT
     refinement_class: u64 = NO_SLOT
     refinement_modules: Vec<u64> = []
     refinement_scopes: Vec<Vec<u64>> = []
@@ -153,6 +154,7 @@ priv struct Vm {
     masked: Map<u64, bool> = Map.new()
     custom_index: bool = false
     builtin_indexes: u64 = 0
+    builtin_operators: u64 = 0
     set_loaded: bool = false
     time_loaded: bool = false
     decimal_util: bool = false
@@ -321,6 +323,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.constants.insert("Math::E", .Float(std.f64.E))
     let kernel = create_class(mut vm, "Kernel", 0, true)
     vm.kernel = kernel
+    vm.open_symbol = symbol_id(mut vm, "open")
     vm.classes[0].mixins.push(kernel)
     init_gc(mut vm)
     let _ = create_class(mut vm, "Warning", 0, true)
@@ -640,7 +643,7 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     }
     vm.globals.for_each { _k, v => mark(mut work, v) }
     vm.traces.for_each { _k, v => mark(mut work, v) }
-    vm.constants.entries.for_each { _k, v => mark(mut work, v) }
+    vm.constants.entries.for_each { _k, entry => mark(mut work, entry.value) }
     vm.symbol_names.for_each { _k, v => mark(mut work, v) }
     mark(mut work, vm.exception)
     mark(mut work, vm.signal.value)

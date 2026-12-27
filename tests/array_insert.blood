@@ -1,0 +1,27 @@
+namespace blood_ruby
+
+test "Array insert uses the live receiver after coercion and preserves recursive references" {
+    check_ruby(r##"
+        a = [1,2,3]
+        p a.insert(-2,4,5).equal?(a)
+        p a
+        p a.insert(8,6)
+        p a.insert(-a.length-1,0)
+        p a.insert(30)
+        i=Object.new
+        i.define_singleton_method(:to_int) { a.clear; a << 8; -2 }
+        p a.insert(i,0)
+        b=[7]
+        j=Object.new
+        j.define_singleton_method(:to_int) { b.freeze; 0 }
+        [[a,[]],[a,[-9,4]],[a,[1 << 120,1]],[a,["1",0]],[a,[nil]],[b,[j,2]],[[].freeze,[1]],[[].freeze,[]]].each do |t,args|
+          begin
+            p t.insert(*args)
+          rescue => e
+            p e.class
+          end
+        end
+        a.insert(-1,a)
+        p a.last.equal?(a)
+        "##, "true\n[1, 2, 4, 5, 3]\n[1, 2, 4, 5, 3, nil, nil, nil, 6]\n[0, 1, 2, 4, 5, 3, nil, nil, nil, 6]\n[0, 1, 2, 4, 5, 3, nil, nil, nil, 6]\n[0, 8]\nArgumentError\nIndexError\nRangeError\nTypeError\nTypeError\nFrozenError\nFrozenError\nArgumentError\ntrue\n")?
+}

@@ -47,6 +47,8 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     } else {
         if class_locked(mut vm, owner) { return .Nil }
         cls = create_class(mut vm, name, parent_id, ins.z & 1 != 0)
+        define_constant(mut vm, owner, name, .Class(cls), ins.line)
+        if vm.signal.kind != .Normal { return .Nil }
         if ins.z & 1 == 0 {
             notify_inherited(mut vm, parent_id, cls)
             if vm.signal.kind != .Normal { return .Nil }
@@ -416,9 +418,8 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 }
                 if class_locked(mut vm, owner) { continue }
                 let name = qualified(vm, owner, vm.code.names[y])
-                bind_class_name(mut vm, vm.regs[x], name)
-                let _ = vm.features.autoloads.remove(name)
-                vm.constants.insert(name, vm.regs[x])
+                let value = vm.regs[x]
+                assign_constant(mut vm, owner, name, value, ins.line)
             },
             .Array => {
                 let items = vm.regs.slice(x, x + y)
@@ -630,6 +631,8 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                     } else {
                         operator_send(mut vm, ins, a, b)
                     }
+                } else if ins.w != 0 && (a is .String(_) | .Array(_) | .Hash(_)) && container_override(mut vm, a, ins, scope) {
+                    operator_send(mut vm, ins, a, b)
                 } else if ins.w != 0 && (a is .Object(_) | .Class(_)) && (find_method(vm, a, ins.w).is_some() ||
                           (a is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
                     send(mut vm, a, ins.w, [b], .Nil)

@@ -1,0 +1,112 @@
+namespace blood_ruby
+
+test "constant declarations, assignments, and autoloads notify their namespace before inherited" {
+    check_ruby(r##"
+        $events = []
+        module Root
+          def self.const_added(name)
+            $events << [name, const_defined?(name, false), autoload?(name), name.class]
+            super
+          end
+          A = 1
+          const_set(:B, Object.new)
+          class Child; $events << :body; end
+          class Child; $events << :reopen; end
+          module Stuff; end
+          autoload :Future, "future.rb"
+          autoload :Future, "second.rb"
+          autoload :A, "too_late"
+          Future = 3
+        end
+        Root::C = :other
+        class Base
+          def self.inherited(sub); $events << [:inherited,sub.name]; end
+        end
+        class Root::Derived < Base; end
+        module Root::Stuff; end
+        $VERBOSE = nil
+        Root.const_set("A", 2)
+        p $events
+        p [Module.public_method_defined?(:const_added),Module.private_method_defined?(:const_added)]
+        module Broken
+          def self.const_added(name)
+            raise "stop" if name == :BrokenChild
+          end
+        end
+        begin
+          class Broken::BrokenChild
+            puts "bad"
+          end
+        rescue => e
+          p [e.message,Broken.const_defined?(:BrokenChild)]
+        end
+        "##, "[[:A, true, nil, Symbol], [:B, true, nil, Symbol], [:Child, true, nil, Symbol], :body, :reopen, [:Stuff, true, nil, Symbol], [:Future, true, \"future.rb\", Symbol], [:Future, true, \"second.rb\", Symbol], [:Future, true, nil, Symbol], [:C, true, nil, Symbol], [:Derived, true, nil, Symbol], [:inherited, \"Root::Derived\"], [:A, true, nil, Symbol]]\n[false, true]\n[\"stop\", true]\n")?
+}
+test "scoped constant queries resolve aliases, conversions, private names and anonymous modules" {
+    check_ruby(r##"
+        base = __LINE__
+        module Scope
+          module Parent
+            class Leaf; end
+            Tag = 27
+            private_constant :Tag
+          end
+          Other = Parent
+        end
+        name=Object.new
+        def name.to_str; "Other::Leaf"; end
+        p [Scope.const_get(name),Scope.const_defined?(name),Scope.const_get("Parent::Tag", false)]
+        p [Scope.const_source_location("Other::Leaf").last - base, Scope.const_source_location("Parent::Tag").last - base]
+        p Scope.const_get("::Scope::Parent::Leaf")
+        p [Scope.const_defined?("Parent::String"),Scope.const_defined?("Parent::Leaf::String")]
+        p Scope.const_source_location(:String)
+        m=Module.new
+        m.const_set(:Flag, false)
+        line=__LINE__-1
+        Scope.const_set(:NewModule,m)
+        p Scope.const_source_location("NewModule::Flag") == [__FILE__, line]
+        p Scope.const_get("NewModule::Flag")
+        p Scope.const_set(:Unloaded, nil)
+        p Scope.const_defined?(:Unloaded)
+        [:const_source_location,:const_defined?,:const_get].each do |meth|
+          ["bad", "::", :"A::B", "Parent::::Leaf", nil].each do |name|
+            begin
+              p Scope.public_send(meth,name)
+            rescue => e
+              p [name,e.class]
+            end
+          end
+        end
+        "##, "[Scope::Parent::Leaf, true, 27]\n[3, 4]\nScope::Parent::Leaf\n[false, false]\n[]\ntrue\nfalse\nnil\ntrue\n[\"bad\", NameError]\n[\"::\", NameError]\n[:\"A::B\", NameError]\n[\"Parent::::Leaf\", NameError]\n[nil, TypeError]\n[\"bad\", NameError]\n[\"::\", NameError]\n[:\"A::B\", NameError]\n[\"Parent::::Leaf\", NameError]\n[nil, TypeError]\n[\"bad\", NameError]\n[\"::\", NameError]\n[:\"A::B\", NameError]\n[\"Parent::::Leaf\", NameError]\n[nil, TypeError]\n")?
+}
+test "reentrant warning output keeps the constant assignment location" {
+    check_ruby(r##"
+        class WarningCapture
+          def write(*value)
+            @messages ||= []
+            @messages.concat(value)
+            value.first.bytesize
+          end
+          def seen?
+            @messages && @messages.join.include?("already initialized constant")
+          end
+        end
+        class Namespace
+          A=0
+        end
+        original = $stderr
+        begin
+          capture = WarningCapture.new
+          $stderr = capture
+          marker=__LINE__
+          Namespace::A=1
+          p Namespace.const_source_location(:A)==[__FILE__,marker+1]
+          marker=__LINE__
+          Namespace.const_set(:A, 2)
+          p Namespace.const_source_location(:A)==[__FILE__,marker+1]
+          p capture.seen?
+        ensure
+          $stderr = original
+        end
+        "##, "true\ntrue\ntrue\n")?
+}

@@ -1,9 +1,16 @@
 namespace blood_ruby
 
+@derive(Copy)
+priv struct ConstantEntry {
+    value: Value
+    file: u64 = NO_SLOT
+    line: u64 = 0
+}
+
 // Ruby can publish a constant through const_set, class definitions, autoload
 // or a bytecode assignment. Keep the invalidation on the table itself.
 pub struct ConstantTable {
-    priv entries: Map<str, Value> = Map.new()
+    priv entries: Map<str, ConstantEntry> = Map.new()
     priv sites: Vec<ConstantSite> = []
     priv version: u64 = 1
 }
@@ -24,17 +31,27 @@ pub fn ConstantTable.changed(mut table: ConstantTable) {
 }
 
 pub fn ConstantTable.insert(mut table: ConstantTable, key: str, value: Value) {
+    store_constant(mut table, key, ConstantEntry { value })
+}
+
+priv fn store_constant(mut table: ConstantTable, key: str, entry: ConstantEntry) {
     table.changed()
-    table.entries.insert(key.clone(), value)
+    table.entries.insert(key.clone(), entry)
 }
 
 pub fn ConstantTable.remove(mut table: ConstantTable, key: str) -> Option<Value> {
+    if take_constant(mut table, key) is .Some(entry) { .Some(entry.value) } else { .None }
+}
+
+priv fn take_constant(mut table: ConstantTable, key: str) -> Option<ConstantEntry> {
     table.changed()
     table.entries.remove(key)
 }
 
 pub fn ConstantTable.contains(table: ConstantTable, key: str) -> bool { table.entries.contains(key) }
-pub fn ConstantTable.lookup(table: ConstantTable, key: str) -> Option<Value> { table.entries.lookup(key) }
+pub fn ConstantTable.lookup(table: ConstantTable, key: str) -> Option<Value> {
+    if table.entries.lookup(key) is .Some(entry) { .Some(entry.value) } else { .None }
+}
 
 // A live cache entry borrows its value from the constant table, a GC root.
 // Removing or replacing a constant invalidates the entry before its object
@@ -62,4 +79,109 @@ priv fn resolved_constant(mut vm: Vm, owner: u64, fun: u64, pc: u64, key: str, v
         return value
     }
     resolve_autoload(mut vm, key, value)
+}
+
+// The constant (or autoload placeholder) is observable in const_added.
+// Opening an existing class does not define another constant. New classes
+// notify their namespace before inherited and before executing their body.
+priv fn define_constant(mut vm: Vm, owner: u64, key: str, value: Value, line: u64) needs { RubyRuntime } {
+    let file = vm.code.functions[vm.frames[vm.frames.len()-1].fun].file
+    store_constant(mut vm.constants, key, ConstantEntry { value, file, line })
+    let .Some(sym) = vm.code.symbols.lookup("const_added") else { return }
+    let target = Value.Class(owner)
+    let start: u64 = 0
+    if (try key.rfind("::")) is .Ok(at) {
+        if vm.constants.lookup(key[..at]) is .Some(.Class(k)) { target = .Class(k) }
+        start = at+2
+    } else { target = .Class(0) }
+    if find_method(vm, target, sym) is .Some(callback) {
+        let name = symbol_id(mut vm, key[start..].clone())
+        let _ = invoke_method(mut vm, callback, target, [.Symbol(name)], .Nil)
+    }
+}
+
+priv fn assign_constant(mut vm: Vm, owner: u64, key: str, value: Value, line: u64) needs { RubyRuntime } {
+    if vm.features.autoloads.remove(key).is_none() && vm.constants.entries.lookup(key) is .Some(old) {
+        let file = vm.code.functions[vm.frames[vm.frames.len()-1].fun].file
+        let at = vm.code.names[file].clone()
+        ruby_warning(mut vm, "$at:$line: warning: already initialized constant $key")
+        if vm.signal.kind != .Normal { return }
+        if old.file != NO_SLOT {
+            ruby_warning(mut vm, "${vm.code.names[old.file]}:${old.line}: warning: previous definition of $key was here")
+            if vm.signal.kind != .Normal { return }
+        }
+    }
+    bind_class_name(mut vm, value, key)
+    define_constant(mut vm, owner, key, value, line)
+}
+
+priv fn valid_constant(text: str) -> bool {
+    if !is_const(text) { return false }
+    for i in 0..text.len() { if !ident(text.byte(i)) { return false } }
+    true
+}
+
+priv fn constant_key(vm: Vm, scope: u64, part: str, inherit: bool, top: bool, location: bool) -> Option<str> {
+    let direct = qualified(vm, scope, part)
+    if vm.constants.contains(direct) || (location && vm.features.loading_constants.contains(direct)) {
+        return .Some(direct)
+    }
+    if !inherit { return .None }
+    for parent in ancestors(vm, scope) {
+        if parent == scope || (!top && parent == 0) { continue }
+        let path = qualified(vm, parent, part)
+        if vm.constants.contains(path) || (location && vm.features.loading_constants.contains(path)) {
+            return .Some(path)
+        }
+    }
+    if top && vm.classes[scope].is_module && vm.constants.contains(part) { return .Some(part.clone()) }
+    .None
+}
+
+// Only intermediate namespaces need loading for const_source_location
+// and const_defined?. A string may name a path through several autoloads.
+priv fn constant_reference(mut vm: Vm, owner: u64, query: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() || args.len() > 2 { return wrong_count(mut vm, args.len(), 1) }
+    let symbol = args[0] is .Symbol(_)
+    let name = if symbol { args[0] } else { implicit_string(mut vm, args[0]) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let text = method_text(vm, name)
+    if text.is_empty() || text.ends_with("::") || (symbol && text.contains("::")) {
+        return problem(mut vm, "NameError", "wrong constant name $text")
+    }
+    let absolute = text.starts_with("::")
+    let path = if absolute { text[2..].clone() } else { text.clone() }
+    let parts = path.split("::")
+    let scope = if absolute { 0 } else { owner }
+    let inherit = args.len() == 1 || truth(args[1])
+    let location = query == "const_source_location"
+    for i in 0..parts.len() {
+        let part = parts[i].clone()
+        if !valid_constant(part) { return problem(mut vm, "NameError", "wrong constant name $part") }
+        let last = i+1 == parts.len()
+        let key = constant_key(vm, scope, part, inherit, i == 0, location && last)
+        if last && query == "const_defined?" { return boolean(key.is_some()) }
+        let value = Value.Nil
+        if key is .Some(label) {
+            if last && location {
+                let entry = vm.constants.entries.lookup(label) ?? (vm.features.loading_constants.lookup(label) ?? ConstantEntry { value: .Nil })
+                if entry.file == NO_SLOT { return array_value(mut vm.heap, []) }
+                let file = string_value(mut vm.heap, vm.code.names[entry.file].clone())
+                return array_value(mut vm.heap, [file, .Int(entry.line.to_i64())])
+            }
+            let raw = vm.constants.lookup(label) ?? Value.Nil
+            value = resolve_autoload(mut vm, label, raw)
+        } else if query == "const_defined?" { return .False }
+        else if location { return .Nil }
+        else if vm.code.symbols.lookup("const_missing") is .Some(hook) &&
+                lookup_method(vm, scope, hook, true) is .Some(method) {
+            let sym = symbol_id(mut vm, part)
+            value = invoke_method(mut vm, method, .Class(scope), [.Symbol(sym)], .Nil)
+        } else { return missing_constant(mut vm, scope, part, symbol) }
+        if vm.signal.kind != .Normal { return .Nil }
+        if last { return value }
+        let .Class(k) = value else { return problem(mut vm, "TypeError", "$part does not refer to class/module") }
+        scope = k
+    }
+    .Nil
 }

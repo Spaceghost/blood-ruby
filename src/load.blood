@@ -17,6 +17,7 @@ priv struct Features {
     loaded: u64 = 0
     loading: Map<str, u64> = Map.new()
     autoloads: Map<str, str> = Map.new()
+    loading_constants: Map<str, ConstantEntry> = Map.new()
     catalog: GemCatalog = GemCatalog {}
     gems: Vec<str> = []
 }

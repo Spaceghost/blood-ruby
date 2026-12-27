@@ -25,6 +25,7 @@ priv fn invalidate_calls(mut vm: Vm) {
         vm.method_epoch = 0
     }
     vm.builtin_indexes = 0
+    vm.builtin_operators = 0
     vm.method_epoch += 1
 }
 
@@ -38,6 +39,9 @@ priv fn write_method(mut vm: Vm, owner: u64, sym: u64, method: Method) {
 priv fn resolve_target(vm: Vm, recv: Value, sym: u64) -> CallTarget {
     if find_method(vm, recv, sym) is .Some(m) { return .Resolved(m) }
     if native_hidden(vm, recv, sym) { return .Hidden }
+    if sym == vm.open_symbol && recv != .Class(vm.kernel) && kernel_open_receiver(vm, recv) {
+        return .Resolved(Method { owner: vm.kernel, id: sym, kind: .Native, visibility: .Private })
+    }
     .Builtin
 }
 
@@ -484,6 +488,33 @@ priv fn custom_index(mut vm: Vm, recv: Value, sym: u64, write: bool) -> bool {
     }
     if find_method(vm, recv, sym).is_some() || native_hidden(vm, recv, sym) { return true }
     vm.builtin_indexes |= bit
+    false
+}
+// The specialized Array/String/Hash opcodes must not bypass an override.
+// Cache only a proven builtin for an exact receiver. A method table edit,
+// prepend or change to the ancestor chain clears every bit in invalidate_calls.
+priv fn container_override(mut vm: Vm, recv: Value, ins: Instruction, scope: u64) -> bool {
+    let id = cell_id(recv)
+    let bit: u64 = 0
+    if scope == 0 && vm.heap.cells[id].klass == 0 && vm.heap.cells[id].singleton == NO_SLOT {
+        let shift: u64 = if recv is .String(_) { 0 } else if recv is .Array(_) { 21 } else { 42 }
+        let slot: u64 = match ins.op {
+            .Eq => 0, .Add => 1, .Shl => 2, .Ne => 3, .CaseEq => 4, .Cmp => 5,
+            .Sub => 6, .Mul => 7, .Div => 8, .Mod => 9, .Pow => 10, .Lt => 11,
+            .Gt => 12, .Le => 13, .Ge => 14, .BitAnd => 15, .BitOr => 16,
+            .Xor => 17, .Shr => 18, .Match => 19, .NotMatch => 20, _ => { return true },
+        }
+        bit = 1 << (shift + slot)
+        if (vm.builtin_operators & bit) != 0 { return false }
+    }
+    if !(resolve_target(vm, recv, ins.w) is .Builtin) { return true }
+    if ins.op == .Ne || (ins.op == .CaseEq && !(recv is .String(_))) {
+        if vm.code.symbols.lookup("==") is .Some(eq) && !(resolve_target(vm, recv, eq) is .Builtin) { return true }
+    }
+    if ins.op == .NotMatch {
+        if vm.code.symbols.lookup("=~") is .Some(m) && !(resolve_target(vm, recv, m) is .Builtin) { return true }
+    }
+    vm.builtin_operators |= bit
     false
 }
 // Cache only the absence of a custom Module#===. Always ask for current

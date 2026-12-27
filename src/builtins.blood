@@ -82,7 +82,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Object(id) && name == "to_a" && n == 0 && vm.heap.cells[id].klass == vm.enum_class &&
        collect_array_windows(mut vm, id) is .Some(rows) { return rows }
     if (name is "singleton_method_added" | "singleton_method_removed" | "singleton_method_undefined") ||
-       (recv is .Class(_) && (name is "method_added" | "method_removed" | "method_undefined")) {
+       (recv is .Class(_) && (name is "const_added" | "method_added" | "method_removed" | "method_undefined")) {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         return .Nil
     }
@@ -281,10 +281,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         },
         "rand" | "srand" => { return random_method(mut vm, .Nil, name, args) },
         "sprintf" | "printf" | "format" => { return format_output(mut vm, recv, name, args) },
-        "open" if !(recv is .Class(_)) => {
-            let file = vm.file_class
-            return stream_constructor(mut vm, file, args, block, false)
-        },
+        "open" if kernel_open_receiver(vm, recv) => { return kernel_open(mut vm, args, block) },
         "gets" | "readline" | "readlines" if recv != .Class(vm.file_class) && recv != .Class(vm.io_class) => {
             return argf_call(mut vm, name, args)
         },

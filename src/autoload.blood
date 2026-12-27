@@ -5,6 +5,7 @@ namespace blood_ruby
 priv fn autoload_active(mut vm: Vm, path: str) -> bool needs { RubyRuntime } {
     if vm.features.loading.is_empty() { return false }
     let name = if path.ends_with(".rb") { path.clone() } else { "$path.rb" }
+    if vm.features.loading.contains(name) { return true }
     if path.starts_with("/") || path.starts_with("./") || path.starts_with("../") {
         return vm.features.loading.contains(expanded_feature(name))
     }
@@ -20,6 +21,7 @@ priv fn autoload_active(mut vm: Vm, path: str) -> bool needs { RubyRuntime } {
 // A placeholder in the constant table makes autoloads visible to defined?,
 // Module#constants and const_defined? without executing the feature.
 priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let line = vm.line
     let query = name == "autoload?"
     if args.is_empty() || args.len() > 2 || (!query && args.len() != 2) {
         return wrong_count(mut vm, args.len(), if query { 1 } else { 2 })
@@ -48,7 +50,7 @@ priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Val
     if pending_gems(vm, key) { return .Nil }
     if !vm.constants.contains(key) || vm.features.autoloads.contains(key) {
         vm.features.autoloads.insert(key.clone(), path)
-        vm.constants.insert(key, .Nil)
+        define_constant(mut vm, owner, key, .Nil, line)
     }
     .Nil
 }
@@ -73,8 +75,9 @@ priv fn trigger_autoload(mut vm: Vm, key: str) needs { RubyRuntime } {
     let .Some(path) = vm.features.autoloads.remove(key) else { return }
     // Remove the placeholder before loading. A circular reference must not
     // re-enter the feature or silently return a nil value for a missing name.
-    let _ = vm.constants.remove(key)
+    let placeholder = take_constant(mut vm.constants, key) ?? ConstantEntry { value: .Nil }
     if !autoload_active(mut vm, path) && vm.signal.kind == .Normal {
+        vm.features.loading_constants.insert(key.clone(), placeholder)
         let main = vm.frames[0].receiver
         if vm.code.symbols.lookup("require") is .Some(sym) && find_method(vm, main, sym) is .Some(method) {
             let feature = string_value(mut vm.heap, path.clone())
@@ -82,11 +85,12 @@ priv fn trigger_autoload(mut vm: Vm, key: str) needs { RubyRuntime } {
         } else {
             let _ = load_feature(mut vm, path, LoadOptions {})
         }
+        let _ = vm.features.loading_constants.remove(key)
     }
     if vm.signal.kind != .Normal {
         if !vm.constants.contains(key) {
             vm.features.autoloads.insert(key.clone(), path)
-            vm.constants.insert(key, .Nil)
+            store_constant(mut vm.constants, key, placeholder)
         }
     }
 }

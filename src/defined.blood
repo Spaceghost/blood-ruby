@@ -114,6 +114,8 @@ priv fn is_defined(vm: Vm, f: Frame, ins: Instruction) -> bool {
                 obj = constant
             }
             if find_method(vm, obj, key) is .Some(m) { return ins.w == 0 || m.visibility != .Private }
+            if ins.w == 0 && listed_native(kernel_functions(), text) &&
+               instance_definition(vm, dispatch_class(vm, obj), key).is_some() { return true }
             responds(vm, obj, text)
         },
         _ => false,
