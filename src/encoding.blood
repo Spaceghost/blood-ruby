@@ -289,8 +289,20 @@ priv fn bytes_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
         replace_bytes(mut vm.heap.cells[id], bytes, enc)
         return .Int(byte)
     }
-    let .Some(target) = charset(vm, first) else { return problem(mut vm, "ArgumentError", "unknown encoding name") }
     if name != "encode" && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+    if name != "force_encoding" && (args.is_empty() || (args.len() == 1 && first is .Hash(h) && vm.heap.cells[h].keywords)) {
+        // With no explicit destination Ruby uses Encoding.default_internal
+        // and replaces undefined characters when converting to it.
+        let dest = vm.internal ?? enc
+        if dest == enc && !replace_option(vm, first, "invalid") {
+            if name == "encode!" { return .String(id) }
+            return encoded_value(mut vm.heap, bytes, enc)
+        }
+        return transcode_string(mut vm, id, bytes, enc, dest, first, name == "encode!", dest != enc)
+    }
+    if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+    if first == .Nil { return problem(mut vm, "TypeError", "no implicit conversion of nil into String") }
+    let .Some(target) = charset(vm, first) else { return problem(mut vm, "ArgumentError", "unknown encoding name") }
     if name != "force_encoding" {
         let second = arg_at(args, 1)
         let source = enc

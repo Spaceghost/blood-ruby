@@ -156,3 +156,39 @@ test "variadic concat, byte wrapping, coercion and split UTF-8 sequences" {
         p("ok " << o)
         "##, "\"rubyrubyruby\"\n\"rubyrubyruby\"\n[[255, 0, 1], \"UTF-8\", false]\n[false, [120, 226, 130]]\n[true, \"x€\"]\n[[255, 2, 255, 2, 255, 2, 255, 2, 255, 2, 255, 2], \"ASCII-8BIT\"]\n\"ok done\"\n")?
 }
+test "No-argument encode and encode! honor the default internal encoding" {
+    check_ruby(r##"
+        old = Encoding.default_internal
+        begin
+          Encoding.default_internal = nil
+          v = (+"\342\200\250").force_encoding(Encoding::UTF_8)
+          p [v.bytes, v.encode!.equal?(v), v.encode.bytes, v.encode.equal?(v)]
+          raw = "\xff".b
+          [nil,Encoding::US_ASCII,Encoding::UTF_8].each do |dest|
+            Encoding.default_internal = dest
+            [+"π",raw.dup,raw.dup.force_encoding("UTF-8")].each do |v|
+              begin
+                out = v.encode
+                p [dest&.name, v.encoding.name, out.encoding.name, out.bytes, v.encode!.equal?(v),v.bytes]
+              rescue => e
+                p [dest&.name, e.class]
+              end
+            end
+          end
+          Encoding.default_internal = nil
+          begin
+            ("".freeze).encode!
+          rescue => e
+            p e.class
+          end
+          begin
+            "a".encode(nil)
+          rescue => e
+            p e.class
+          end
+          p "\xff".force_encoding("UTF-8").encode(invalid: :replace).bytes
+        ensure
+          Encoding.default_internal = old
+        end
+        "##, "[[226, 128, 168], true, [226, 128, 168], false]\n[nil, \"UTF-8\", \"UTF-8\", [207, 128], true, [207, 128]]\n[nil, \"ASCII-8BIT\", \"ASCII-8BIT\", [255], true, [255]]\n[nil, \"UTF-8\", \"UTF-8\", [255], true, [255]]\n[\"US-ASCII\", \"UTF-8\", \"US-ASCII\", [63], true, [63]]\n[\"US-ASCII\", \"ASCII-8BIT\", \"US-ASCII\", [63], true, [63]]\n[\"US-ASCII\", \"UTF-8\", \"US-ASCII\", [63], true, [63]]\n[\"UTF-8\", \"UTF-8\", \"UTF-8\", [207, 128], true, [207, 128]]\n[\"UTF-8\", \"ASCII-8BIT\", \"UTF-8\", [239, 191, 189], true, [239, 191, 189]]\n[\"UTF-8\", \"UTF-8\", \"UTF-8\", [255], true, [255]]\nFrozenError\nTypeError\n[239, 191, 189]\n")?
+}

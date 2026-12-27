@@ -54,6 +54,10 @@ priv fn decode_scalar(vm: Vm, enc: Charset, table: u64, span: [u8]) -> u32 {
 // unmapped characters have distinct exceptions and replacement options.
 // No mutation is visible until the entire input has been converted.
 priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charset, options: Value, change: bool) -> Value {
+    transcode_string(mut vm, id, input, enc, target, options, change, false)
+}
+
+priv fn transcode_string(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charset, options: Value, change: bool, implicit: bool) -> Value {
     if enc == .Utf7 || target == .Utf7 {
         return problem(mut vm, "Encoding::ConverterNotFoundError", "code converter not found (${encoding_name(enc)} to ${encoding_name(target)})")
     }
@@ -72,8 +76,8 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
     }
     let replacement = if pack_option(vm, options, "replace") is .String(s) { vm.heap.cells[s].text.clone() }
                       else if target == .Utf8 || (target is .Utf16 | .Utf32) || wide_encoding(target) { "�" } else { "?" }
-    let replace_invalid = replace_option(vm, options, "invalid")
-    let replace_unknown = replace_option(vm, options, "undef")
+    let replace_invalid = implicit || replace_option(vm, options, "invalid")
+    let replace_unknown = implicit || replace_option(vm, options, "undef")
     let text = ""
     if iso2022_encoding(enc) {
         text = decode_iso2022jp(mut vm, input, source_table, replace_invalid, replace_unknown, replacement)
