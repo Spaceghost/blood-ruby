@@ -111,7 +111,7 @@ priv fn anchored_expression(expr: str, after: u64) -> str {
     result
 }
 
-priv fn previous_capture(pat: Pattern, text: str, end: u64) -> Option<RubyHit> fails { regex.MatchLimitExceeded } {
+priv fn previous_capture(mut work: Vec<regex.PcreScratch>, pat: Pattern, text: str, end: u64, timeout: u64) -> Option<RubyHit> needs { std.sys.Clock } fails { regex.MatchLimitExceeded } {
     // Double the window towards the left on a miss. Recheck overlapping
     // matches within the first non-empty window, advancing one scalar at
     // a time from the match start, including for zero-length matches.
@@ -123,7 +123,7 @@ priv fn previous_capture(pat: Pattern, text: str, end: u64) -> Option<RubyHit> f
         let last: Option<RubyHit> = .None
         let pos = left
         loop {
-            let .Some(found) = capture_at(pat, text, pos)? else { break }
+            let .Some(found) = capture_at(mut work, pat, text, pos, timeout)? else { break }
             let .Some(span) = capture_group(found, 0) else { break }
             if span.lo > right || span.lo < pos { break }
             let begin = span.lo
@@ -137,7 +137,7 @@ priv fn previous_capture(pat: Pattern, text: str, end: u64) -> Option<RubyHit> f
     }
 }
 
-priv fn search_regexp(mut vm: Vm, id: u64, pattern: Value, start: u64, reverse: bool, bytes: bool) -> Value {
+priv fn search_regexp(mut vm: Vm, id: u64, pattern: Value, start: u64, reverse: bool, bytes: bool) -> Value needs { std.sys.Clock } {
     vm.last_match = .Nil
     let source = Value.String(id)
     let k = cell_id(pattern)
@@ -156,10 +156,11 @@ priv fn search_regexp(mut vm: Vm, id: u64, pattern: Value, start: u64, reverse: 
         let text = if input.original.is_empty() { input.text } else { input.unicode }
         let pos = char_pos(text, start)
         let slot = vm.heap.cells[k].meta
+        let timeout = regexp_timeout_ns(vm, k)
         let hit: Option<RubyHit> = .None
         if vm.matchers[slot].anchor.is_empty() {
-            hit = previous_capture(vm.matchers[slot], text, pos) catch {
-                regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+            hit = previous_capture(mut vm.match_work, vm.matchers[slot], text, pos, timeout) catch {
+                regex.MatchLimitExceeded { .. } => { return match_error(mut vm, timeout) }
             }
         } else {
             let body = anchored_expression(vm.matchers[slot].anchor, text[pos..].char_count())
@@ -167,8 +168,8 @@ priv fn search_regexp(mut vm: Vm, id: u64, pattern: Value, start: u64, reverse: 
                 regex.Refused { why, .. } => { return problem(mut vm, "RegexpError", why) }
             }
             let anchored = Pattern { engine, calls: vm.matchers[slot].calls.clone() }
-            hit = previous_capture(anchored, text, pos) catch {
-                regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+            hit = previous_capture(mut vm.match_work, anchored, text, pos, timeout) catch {
+                regex.MatchLimitExceeded { .. } => { return match_error(mut vm, timeout) }
             }
         }
         let .Some(raw) = hit else { return .Nil }

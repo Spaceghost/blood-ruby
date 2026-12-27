@@ -70,3 +70,80 @@ test "collection keeps live matcher indices and remaps survivors after rules die
         p Regexp.new("^id-53-(.*)$").match?("id-53-joined")
         "##, "[true, \"ABC\"]\n[true, false, false, true]\n\"tail\"\n\"ab\"\n\"ab\"\n\"ab\"\ntrue\n")?
 }
+test "Balanced whole-pattern recursion retains captures and leftmost complete subtrees" {
+    check_ruby(r##"
+        functions = /
+          ([a-z0-9-]+)    # capture the last participating label
+          (?> \(
+                (?: \g<0> | [^()a-z0-9]++ | [a-z0-9-]++ (?!\() )*
+              \) )
+        /ix
+        ["foo(1)", "π = clamp(20px, calc(100% - var(--gap)), 2em)!", "f(g(h())i())", "f(g(h())i()", "a(", "f(aa(bar())", "h(dd (bad) ok()", "bad(π--(x a)xbπ"].each do |source|
+          m = functions.match(source)
+          p [m.to_a, m && m.offset(0), m && m.offset(1)]
+        end
+        braces = /\{(?:[^{}]|\g<0>)*\}/
+        p "x{a{b}c}y{d}z".scan(braces)
+        p "α(β(δ)γ)ω".gsub(/\((?:\g<0>|[^()]++)*\)/, "-")
+        p braces.match?("{" * 180 + "}" * 180)
+        p braces.match?("{" * 180)
+        p /\((?:[^()]|\g<0>)*\)/.match("(unclosed (a) ()").to_a
+        p functions.names
+        begin
+          Regexp.new('\g<0>')
+        rescue => e
+          p e.class
+        end
+        "##, "[[\"foo(1)\", \"foo\"], [0, 6], [0, 3]]\n[[\"clamp(20px, calc(100% - var(--gap)), 2em)\", \"var\"], [4, 45], [28, 31]]\n[[\"f(g(h())i())\", \"i\"], [0, 12], [8, 9]]\n[[\"g(h())\", \"h\"], [2, 8], [4, 5]]\n[[], nil, nil]\n[[\"aa(bar())\", \"bar\"], [2, 11], [5, 8]]\n[[\"ok()\", \"ok\"], [11, 15], [11, 13]]\n[[\"--(x a)\", \"--\"], [5, 12], [5, 7]]\n[\"{a{b}c}\", \"{d}\"]\n\"α-ω\"\ntrue\nfalse\n[\"(a)\"]\n[]\nRegexpError\n")?
+}
+test "Per-instance and global regexp timeouts stay separate from cached programs" {
+    check_ruby(r##"
+        p [Regexp.timeout, Regexp::TimeoutError.superclass, /abc/.timeout]
+        [0.01,nil,1,0,-100,false,"1"].each do |n|
+          begin
+            r = Regexp.new("ab", Regexp::IGNORECASE, timeout: n)
+            p [n,r.timeout,r.match?("AB"),r.options,r.dup.timeout, Regexp.new(r).timeout]
+          rescue Exception => e
+            p [n,e.class,e.message]
+          end
+        end
+        [0.02,1,nil,0.000000001,0,-0.1,"1"].each do |n|
+          begin
+            Regexp.timeout = n
+            p [n,Regexp.timeout,/abc/.timeout]
+          rescue Exception => e
+            p [n,e.class,e.message]
+          end
+        end
+        Regexp.timeout = nil
+        r1 = Regexp.new("xx", timeout: 1.5)
+        r2 = Regexp.new("xx", timeout: 3.0)
+        r3 = Regexp.new("xx")
+        GC.start
+        p [r1.timeout, r2.timeout, r3.timeout, r1.match?("xyzxx"), r1 == r2]
+        p [Regexp.new(/abc/i, timeout: 0.2).timeout, Regexp.compile('x',timeout: 0.01).timeout]
+        begin
+          Regexp.new('x',foo: 2)
+        rescue => e
+          p [e.class,e.message]
+        end
+        "##, "[nil, RegexpError, nil]\n[0.01, 0.01, true, 1, 0.01, nil]\n[nil, nil, true, 1, nil, nil]\n[1, 1.0, true, 1, 1.0, nil]\n[0, ArgumentError, \"invalid timeout: 0\"]\n[-100, ArgumentError, \"invalid timeout: -100\"]\n[false, TypeError, \"no implicit conversion to float from false\"]\n[\"1\", TypeError, \"no implicit conversion to float from string\"]\n[0.02, 0.02, nil]\n[1, 1.0, nil]\n[nil, nil, nil]\n[1.0e-09, 1.0e-09, nil]\n[0, ArgumentError, \"invalid timeout: 0\"]\n[-0.1, ArgumentError, \"invalid timeout: -0.1\"]\n[\"1\", TypeError, \"no implicit conversion to float from string\"]\n[1.5, 3.0, nil, true, true]\n[0.2, 0.01]\n[ArgumentError, \"unknown keyword: :foo\"]\n")?
+}
+test "Extended matcher state does not leak between capture layouts and block callbacks" {
+    check_ruby(r##"
+        # These all take the extended matcher but need different capture counts.
+        short = /(a)(?=b)/
+        long = /(?<=x)(\w)(\d+)(?:([.])(\d+))?/
+        other = /(?<=:)(\w+)\1/
+        samples = []
+        75.times do |n|
+          left = long.match(n.odd? ? "xa17" : "xp2.3")
+          rewritten = "ab ab".gsub(short) do |value|
+            other.match(":toto")[1] + value
+          end
+          GC.start if n == 20
+          samples << [left.to_a, rewritten, short.match?("bb"), other.match(":aha"), long.match?("xb91")]
+        end
+        p samples.uniq
+        "##, "[[[\"p2.3\", \"p\", \"2\", \".\", \"3\"], \"toab toab\", false, nil, true], [[\"a17\", \"a\", \"17\", nil, nil], \"toab toab\", false, nil, true]]\n")?
+}

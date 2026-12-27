@@ -1,0 +1,157 @@
+namespace blood_ruby
+
+// Whole-pattern recursion with paired delimiters is a pushdown language.
+// Compile its opening token and nonrecursive alternatives with Blood's
+// bounded PCRE engine, then count open groups on an explicit stack. This
+// avoids expanding a pattern once per level or using the host call stack.
+priv struct BalancedPattern {
+    programs: Vec<regex.PcreMatcher>
+    open: u8
+    close: u8
+    prefixed: bool
+}
+
+priv fn compact_extended(text: str) -> str {
+    let out = ""
+    let in_set = false
+    let at: u64 = 0
+    let begin: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        if c == '\\' { at += 2; continue }
+        if c == '[' { in_set = true }
+        if c == ']' { in_set = false }
+        if !in_set && (c == '#' || ascii_space(c)) {
+            out.push(text[begin..at])
+            if c == '#' {
+                while at < text.len() && text.byte(at) != '\n' { at += 1 }
+            } else { at += 1 }
+            begin = at
+        } else { at += 1 }
+    }
+    out.push(text[begin..])
+    out
+}
+
+// Recognize a single branch of the form prefix \( (?: \g<0> | atoms )* \).
+// Only accept character-set atoms with no captures. Alternatives cannot
+// eat an opening or closing delimiter, so a failed nested expression
+// cannot become plain text by retrying it as an atom.
+priv fn balanced_form(source: str, extended: bool) -> Option<(str, str, u8, u8)> {
+    let text = if extended { compact_extended(source) } else { source.clone() }
+    if text.len() > 65536 || text.contains("\\k") || text.contains("\\G") { return .None }
+    let marker = text.find("(?:\\g<0>|") ?? NO_SLOT
+    let reverse = marker == NO_SLOT
+    if reverse {
+        marker = text.find("(?:") ?? NO_SLOT
+        if marker == NO_SLOT || !text.contains("|\\g<0>)*") { return .None }
+    }
+    if marker < 2 || text.byte(marker-2) != '\\' { return .None }
+    let open = text.byte(marker-1)
+    let close: u8 = match open { '(' => ')', '{' => '}', '[' => ']', _ => { return .None } }
+    let atomic = text[..marker-2].ends_with("(?>")
+    let prefix = text[..if atomic { marker-5 } else { marker-2 }]
+    if prefix.contains("\\g<") || prefix.contains("|") || prefix.contains("(?") { return .None }
+    if reverse && !prefix.is_empty() { return .None }
+    let tail = if atomic { text.len()-1 } else { text.len() }
+    if tail < marker+14 || (atomic && text.byte(tail) != ')') ||
+       text.byte(tail-1) != close || !text[..tail-1].ends_with(")*\\") { return .None }
+    let start = marker + if reverse { 3 } else { 9 }
+    let end = tail-4 - if reverse { 6 } else { 0 }
+    if start >= end || (reverse && !text[..tail-4].ends_with("|\\g<0>")) { return .None }
+    let atoms = text[start..end]
+    let i: u64 = 0
+    while i < atoms.len() {
+        if atoms.byte(i) != '[' { return .None }
+        i += 1
+        let negative = byte_at(atoms, i) == '^'
+        let saw_open = false
+        let saw_close = false
+        while i < atoms.len() && atoms.byte(i) != ']' {
+            if atoms.byte(i) == '\\' { i += 1 }
+            if i >= atoms.len() { return .None }
+            if atoms.byte(i) == open { saw_open = true }
+            if atoms.byte(i) == close { saw_close = true }
+            i += 1
+        }
+        if i >= atoms.len() || negative != saw_open || negative != saw_close { return .None }
+        i += 1
+        if byte_at(atoms, i) == '+' {
+            i += 1
+            if byte_at(atoms, i) == '+' { i += 1 }
+        }
+        if atoms[i..].starts_with("(?!\\") && byte_at(atoms,i+4) == open && byte_at(atoms,i+5) == ')' { i += 6 }
+        if i == atoms.len() { break }
+        if byte_at(atoms, i) != '|' || i+1 >= atoms.len() { return .None }
+        i += 1
+    }
+    .Some(("$prefix${text[marker-2..marker]}", atoms.clone(), open, close))
+}
+
+priv fn compile_ruby_pattern(flags: str, nested: Option<(str, str, u8, u8)>) -> RegexEngine fails { regex.Refused } {
+    let .Some(form) = nested else { return compile_pattern(flags)? }
+    let head = form.0
+    let body = form.1
+    let first = regex.compile_pcre("$flags$head")?
+    let token = regex.compile_pcre("$flags\\G(?:($head)|(?:$body))")?
+    .Balanced(BalancedPattern { programs: [first, token], open: form.2, close: form.3, prefixed: head.len() > 2 })
+}
+
+priv fn match_balanced(pattern: BalancedPattern, text: str, from: u64, timer: MatchTimer) -> Option<RubyHit> needs { std.sys.Clock } fails { regex.MatchLimitExceeded } {
+    if from > text.len() { return .None }
+    let cursor = from
+    let search = pattern.programs[0].scratch()
+    let tokens = pattern.programs[1].scratch()
+    let budget: u64 = 1024 + (text.len()-from)*4
+    while cursor < text.len() {
+        let .Some(groups) = pattern.programs[0].try_captures_at_scratch(text, cursor, mut search)? else { break }
+        let .Some(first) = groups[0] else { break }
+        let starts: Vec<u64> = [first.lo]
+        if first.hi <= cursor || first.hi > text.len() { fail regex.MatchLimitExceeded {} }
+        cursor = first.hi
+        let fallback: Vec<Option<regex.Span>> = []
+        let retry = NO_SLOT
+        while cursor < text.len() {
+            if budget == 0 || starts.len() >= 65536 { fail regex.MatchLimitExceeded {} }
+            if budget & 63 == 0 { check_match_time(timer)? }
+            budget -= 1
+            if text.byte(cursor) == pattern.close {
+                let lo = starts.pop() ?? 0
+                cursor += 1
+                groups[0] = .Some(regex.Span { lo, hi: cursor })
+                if starts.is_empty() { return .Some(RubyHit { raw: .Extended(groups), calls: [] }) }
+                if fallback.is_empty() || (fallback[0] is .Some(prev) && lo < prev.lo) { fallback = groups.clone() }
+                continue
+            }
+            let .Some(item) = pattern.programs[1].try_captures_at_scratch(text, cursor, mut tokens)? else { break }
+            let .Some(span) = item[0] else { break }
+            if span.lo != cursor || span.hi <= cursor { break }
+            if span.hi > text.len() || (span.hi < text.len() && text.byte(span.hi) & 192 == 128) {
+                fail regex.MatchLimitExceeded {}
+            }
+            if item[1] is .Some(_) {
+                starts.push(cursor)
+                for slot in 1..groups.len() {
+                    if item[slot+1] is .Some(hit) { groups[slot] = .Some(hit) }
+                }
+            } else {
+                // A possessive text run can consume part of a later
+                // opening label. If the outer search fails, a fresh
+                // search must reconsider that text as a potential label.
+                if pattern.prefixed && retry == NO_SLOT { retry = cursor }
+                for i in cursor..span.hi {
+                    let c = text.byte(i)
+                    if c == pattern.open || c == pattern.close { fail regex.MatchLimitExceeded {} }
+                }
+            }
+            cursor = span.hi
+        }
+        // An incomplete outer expression may still contain a complete
+        // match. Return its leftmost complete subtree before searching on.
+        if !fallback.is_empty() && fallback[0] is .Some(best) && best.lo < retry {
+            return .Some(RubyHit { raw: .Extended(fallback), calls: [] })
+        }
+        if retry != NO_SLOT && retry < cursor { cursor = retry }
+    }
+    .None
+}

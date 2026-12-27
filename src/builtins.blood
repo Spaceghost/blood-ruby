@@ -249,13 +249,17 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         if k != NO_SLOT { return struct_method(mut vm, recv, k, name, args, block) }
     }
     if recv is .Object(i) && !vm.heap.cells[i].regexp &&
-       (name is "source" | "options" | "encoding" | "fixed_encoding?" | "casefold?") &&
+       (name is "source" | "options" | "timeout" | "encoding" | "fixed_encoding?" | "casefold?") &&
        inherits(vm, vm.heap.cells[i].klass, vm.regexp_class) {
         return problem(mut vm, "TypeError", "uninitialized Regexp")
     }
     if is_regexp(vm, recv) {
         let id = cell_id(recv)
         if name == "encoding" { return vm.constants.lookup(encoding_key(vm.heap.cells[id].encoding)) ?? .Nil }
+        if name == "timeout" {
+            if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+            return vm.heap.cells[id].extra
+        }
         if name == "fixed_encoding?" { return boolean(vm.heap.cells[id].home & 16 != 0) }
         if name == "source" {
             let text = vm.heap.cells[id].text.clone()

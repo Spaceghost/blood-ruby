@@ -3,10 +3,10 @@ namespace blood_ruby
 // StringScanner positions are byte offsets. A moving anchor treats the
 // unread suffix as a new subject. fixed_anchor instead preserves context
 // for ^, \A, lookbehind and word boundaries. Neither form changes $~.
-priv fn scanner_spans(p: Pattern, text: str, pos: u64, fixed: bool, head: bool) -> Vec<Option<regex.Span>> fails { regex.MatchLimitExceeded } {
+priv fn scanner_spans(mut work: Vec<regex.PcreScratch>, p: Pattern, text: str, pos: u64, fixed: bool, head: bool, timeout: u64) -> Vec<Option<regex.Span>> needs { std.sys.Clock } fails { regex.MatchLimitExceeded } {
     if pos > text.len() || (pos < text.len() && text.byte(pos) & 192 == 128) { return [] }
     let base = if fixed { 0 } else { pos }
-    let .Some(raw) = capture_at(p, text[base..], pos-base)? else { return [] }
+    let .Some(raw) = capture_at(mut work, p, text[base..], pos-base, timeout)? else { return [] }
     let .Some(first) = capture_group(raw, 0) else { return [] }
     if head && first.lo != pos-base { return [] }
     let spans: Vec<Option<regex.Span>> = []
@@ -18,7 +18,7 @@ priv fn scanner_spans(p: Pattern, text: str, pos: u64, fixed: bool, head: bool) 
     spans
 }
 
-priv fn scan_bytes(mut vm: Vm, args: [Value]) -> Value {
+priv fn scan_bytes(mut vm: Vm, args: [Value]) -> Value needs { std.sys.Clock } {
     if args.len() != 5 { return wrong_count(mut vm, args.len(), 5) }
     let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
     let .Int(start) = args[1] else { return problem(mut vm, "TypeError", "expected a position") }
@@ -27,6 +27,7 @@ priv fn scan_bytes(mut vm: Vm, args: [Value]) -> Value {
     if wide_encoding(vm.heap.cells[id].encoding) {
         return problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding regexp match")
     }
+    let timeout = regexp_timeout_ns(vm, cell_id(args[2]))
     let index = vm.heap.cells[cell_id(args[2])].meta
     let octets = vm.heap.cells[id].octets
     let pos = start.to_u64()
@@ -48,10 +49,10 @@ priv fn scan_bytes(mut vm: Vm, args: [Value]) -> Value {
         }
     }
     let spans = try {
-        if map.is_empty() { scanner_spans(vm.matchers[index], vm.heap.cells[id].text, pos, fixed, head)? }
-        else { scanner_spans(vm.matchers[index], decoded, pos, fixed, head)? }
+        if map.is_empty() { scanner_spans(mut vm.match_work, vm.matchers[index], vm.heap.cells[id].text, pos, fixed, head, timeout)? }
+        else { scanner_spans(mut vm.match_work, vm.matchers[index], decoded, pos, fixed, head, timeout)? }
     } catch {
-        regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+        regex.MatchLimitExceeded { .. } => { return match_error(mut vm, timeout) }
     }
     if spans.is_empty() { return .Nil }
     let groups: Vec<Value> = []

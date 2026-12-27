@@ -3,7 +3,7 @@ namespace blood_ruby
 // The linear engine handles ordinary patterns. Blood's bounded PCRE
 // backend supplies backreferences, lookarounds and atomic groups when the
 // same expression is outside the linear engine's grammar.
-priv enum RegexEngine { Linear(regex.Matcher), Extended(regex.PcreMatcher) }
+priv enum RegexEngine { Linear(regex.Matcher), Extended(regex.PcreMatcher), Balanced(BalancedPattern) }
 
 priv struct Pattern {
     engine: RegexEngine
@@ -56,14 +56,18 @@ priv fn capture_group(hit: RubyHit, index: u64) -> Option<regex.Span> {
     span
 }
 
-priv fn capture_at(p: Pattern, text: str, from: u64) -> Option<RubyHit> fails { regex.MatchLimitExceeded } {
+priv fn run_matcher(mut work: Vec<regex.PcreScratch>, p: Pattern, text: str, from: u64, timer: MatchTimer) -> Option<RubyHit> needs { std.sys.Clock } fails { regex.MatchLimitExceeded } {
     match p.engine {
+        .Balanced(m) => match_balanced(m, text, from, timer)?,
         .Linear(m) => {
             let .Some(raw) = m.captures_at(text, from) else { return .None }
             .Some(RubyHit { raw: .Linear(raw), calls: p.calls.clone() })
         },
         .Extended(m) => {
-            let .Some(raw) = m.try_captures_at(text, from)? else { return .None }
+            // Scratch holds offsets and no Ruby references. Captures are
+            // copied out by the matcher before any Ruby callback can run.
+            if work.is_empty() { work.push(m.scratch()) }
+            let .Some(raw) = m.try_captures_at_scratch(text, from, mut work[0])? else { return .None }
             // Blood strings can only be sliced at scalar boundaries, even
             // if a byte-oriented expression produced a partial capture.
             if raw.len() <= p.calls.len() { return .None }

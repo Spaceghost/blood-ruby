@@ -34,7 +34,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              named_captures names size length match match_length regexp string pre_match post_match values_at
         """,
         "Encoding" => " to_s name names ascii_compatible? dummy? ",
-        "Regexp" => " == eql? hash source encoding fixed_encoding? casefold? options match match? names named_captures ",
+        "Regexp" => " == eql? hash source timeout encoding fixed_encoding? casefold? options match match? names named_captures ",
         "Kernel" => """
              to_s class inspect nil? object_id dup clone respond_to? freeze frozen? instance_variable_get
              instance_variable_set instance_variable_defined? instance_variables tap then extend send

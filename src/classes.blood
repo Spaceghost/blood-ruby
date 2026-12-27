@@ -363,6 +363,16 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         let text = vm.classes[k].name.clone()
         return string_value(mut vm.heap, text)
     }
+    if (name is "timeout" | "timeout=") && inherits(vm, k, vm.regexp_class) {
+        if name == "timeout" {
+            if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+            return vm.regexp_timeout
+        }
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let seconds = regexp_seconds(mut vm, args[0])
+        if vm.signal.kind == .Normal { vm.regexp_timeout = seconds }
+        return args[0]
+    }
     if name == "compile" && inherits(vm, k, vm.regexp_class) { return construct(mut vm, k, args, block) }
     if name == "union" && inherits(vm, k, vm.regexp_class) { return regexp_combine(mut vm, args) }
     if (name is "escape" | "quote") && inherits(vm, k, vm.regexp_class) {

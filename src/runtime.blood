@@ -233,6 +233,8 @@ priv struct Vm {
     composite_depth: u64 = 0
     output: str = ""
     errors: str = ""
+    regexp_timeout: Value = .Nil
+    match_work: Vec<regex.PcreScratch> = []
 }
 
 priv fn symbol_id(mut vm: Vm, name: str) -> u64 {
@@ -356,7 +358,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let _ = create_class(mut vm, "UncaughtThrowError", std_error + 2, false)
     vm.regexp_class = create_class(mut vm, "Regexp", 0, false)
     vm.match_class = create_class(mut vm, "MatchData", 0, false)
-    let _ = create_class(mut vm, "RegexpError", std_error, false)
+    let regexp_error = create_class(mut vm, "RegexpError", std_error, false)
+    let _ = create_class(mut vm, "Regexp::TimeoutError", regexp_error, false)
     vm.constants.insert("Regexp::IGNORECASE", .Int(1))
     vm.constants.insert("Regexp::EXTENDED", .Int(2))
     vm.constants.insert("Regexp::MULTILINE", .Int(4))
@@ -657,6 +660,7 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
         }
     }
     reap_closed(mut vm)
+    if vm.heap.collections & 15 == 0 { vm.match_work.clear() }
     if vm.matchers.len() > 32 { sweep_patterns(mut vm) }
     if vm.gc_measure || vm.gc_profile {
         let elapsed = monotonic_ns() - start

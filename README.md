@@ -208,8 +208,15 @@ p m.byteoffset(:name)  # [4, 8]
 Ordinary expressions use Blood's linear matcher. A bounded PCRE matcher
 handles lookaround, backreferences and atomic groups. The VM retains frozen
 literals across garbage collections, evaluates interpolated `/o` patterns
-once and keeps encoding flags through Marshal round trips. Ruby's regexp
-syntax is still incomplete.
+once and keeps encoding flags through Marshal round trips.
+
+On `main`, the VM also handles a subset of recursive patterns such as
+`/\((?:\g<0>|[^()]++)*\)/`. These patterns use a stack of paired delimiters
+and nonrecursive character sets. General recursive subroutines remain
+unsupported. Native `Regexp.timeout` and `Regexp.new(..., timeout: seconds)`
+check elapsed time between matcher calls and during nested scans. A single
+library search can overrun its deadline before the VM raises
+`Regexp::TimeoutError`. The browser uses the matcher's work limits only.
 
 The development build exposes 70 encodings through `Encoding.list`, including
 UTF-7 as a dummy encoding. It supports `unicode_normalize`,

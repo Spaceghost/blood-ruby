@@ -139,7 +139,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if (name is "first" | "take" | "drop" | "member?" | "include?" | "lazy" | "cycle" | "minmax" | "minmax_by" | "find_all") && object_is_a(vm, obj, vm.enumerable) { return true }
     if obj == .Class(7) && name == "all_symbols" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
-    if obj is .Class(k) && (name is "compile" | "escape" | "quote" | "last_match" | "union") &&
+    if obj is .Class(k) && (name is "compile" | "escape" | "quote" | "last_match" | "union" | "timeout" | "timeout=") &&
        inherits(vm, k, vm.regexp_class) { return true }
     if obj == .Class(vm.encoding_class) && (name is "aliases" | "compatible?" | "name_list" | "list" |
        "locale_charmap" | "default_external" | "default_external=" | "default_internal" | "default_internal=" | "find") { return true }

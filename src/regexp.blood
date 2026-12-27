@@ -28,6 +28,26 @@ priv fn regexp_literal_options(flags: str) -> u64 {
 }
 
 priv fn regexp_constructor(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    let count = args.len()
+    let timeout = Value.Nil
+    if count != 0 && args[count-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        count -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let opt = vm.heap.cells[h].items[2*i]
+            if !(opt is .Symbol(k) && vm.code.names[k] == "timeout") {
+                let label = show_value(vm, opt, true)
+                return problem(mut vm, "ArgumentError", "unknown keyword: $label")
+            }
+            timeout = regexp_seconds(mut vm, vm.heap.cells[h].items[2*i+1])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+    }
+    let value = regexp_from_args(mut vm, args[..count])
+    if value is .Object(id) { vm.heap.cells[id].extra = timeout }
+    value
+}
+
+priv fn regexp_from_args(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
     if args.is_empty() || args.len() > 2 { return wrong_count(mut vm, args.len(), 1) }
     let option = arg_at(args, 1)
     if is_regexp(vm, args[0]) {
@@ -92,11 +112,14 @@ priv fn regexp_build(mut vm: Vm, id: u64, bits: u64) -> Value {
         let .Some(normal) = named_pattern(escaped, options & 2 != 0, mut names) else {
             return problem(mut vm, "RegexpError", "invalid capture group name or numbered reference with named groups")
         }
-        let .Some(body) = lower_subcalls(normal, mut calls) else {
-            return problem(mut vm, "RegexpError", "unsupported or too large subexpression call")
+        let nested: Option<(str, str, u8, u8)> = if normal.contains("\\g<0>") { balanced_form(normal, options & 2 != 0) } else { .None }
+        if nested is .None {
+            let .Some(body) = lower_subcalls(normal, mut calls) else {
+                return problem(mut vm, "RegexpError", "unsupported or too large subexpression call")
+            }
+            expr.push(matcher_options(body))
         }
-        expr.push(matcher_options(body))
-        let engine = compile_pattern(expr) catch {
+        let engine = compile_ruby_pattern(expr, nested) catch {
             regex.Refused { why, .. } => {
                 if why.contains("unclosed") && text.contains("[") {
                     return problem(mut vm, "RegexpError", "premature end of char-class: /$text/")
@@ -203,22 +226,23 @@ priv fn record_match(mut vm: Vm, text: str, groups: RubyHit, source: Value, patt
     vm.last_match
 }
 
-priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predicate: bool) -> Value {
+priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predicate: bool) -> Value needs { std.sys.Clock } {
     if !predicate { vm.last_match = .Nil }
     if !is_regexp(vm, pattern) || string == .Nil { return if predicate { .False } else { .Nil } }
     if !(string is .String(_) | .Symbol(_)) { return problem(mut vm, "TypeError", "expected a String") }
     if string is .String(s) && wide_encoding(vm.heap.cells[s].encoding) {
         return problem(mut vm, "Encoding::CompatibilityError", "incompatible encoding regexp match")
     }
+    let timeout = regexp_timeout_ns(vm, cell_id(pattern))
     // A predicate at the start of an ordinary string needs neither a
     // Unicode position conversion nor a frozen MatchData subject.
     if predicate && from == 0 && string is .String(id) && !vm.heap.cells[id].octets {
         let slot = vm.heap.cells[cell_id(pattern)].meta
-        if vm.matchers[slot].engine is .Linear(m) {
+        if timeout == 0 && vm.matchers[slot].engine is .Linear(m) {
             return boolean(regex.find_at(m, vm.heap.cells[id].text, 0).is_some())
         }
-        let hit = capture_at(vm.matchers[slot], vm.heap.cells[id].text, 0) catch {
-            regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+        let hit = capture_at(mut vm.match_work, vm.matchers[slot], vm.heap.cells[id].text, 0, timeout) catch {
+            regex.MatchLimitExceeded { .. } => { return match_error(mut vm, timeout) }
         }
         return boolean(hit.is_some())
     }
@@ -230,9 +254,9 @@ priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predic
     let start = offset(text.char_count(), from)
     if start > text.char_count() { return if predicate { .False } else { .Nil } }
     let pos = char_pos(text, start)
-    if predicate && vm.matchers[index].engine is .Linear(m) { return boolean(regex.find_at(m, text, pos).is_some()) }
-    let result = capture_at(vm.matchers[index], text, pos) catch {
-        regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+    if timeout == 0 && predicate && vm.matchers[index].engine is .Linear(m) { return boolean(regex.find_at(m, text, pos).is_some()) }
+    let result = capture_at(mut vm.match_work, vm.matchers[index], text, pos, timeout) catch {
+        regex.MatchLimitExceeded { .. } => { return match_error(mut vm, timeout) }
     }
     if predicate { return boolean(result.is_some()) }
     let .Some(raw) = result else { return .Nil }
@@ -241,7 +265,7 @@ priv fn regexp_find(mut vm: Vm, pattern: Value, string: Value, from: i64, predic
     record_match(mut vm, input.text, hit, subject, pattern)
 }
 
-priv fn regexp_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
+priv fn regexp_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { std.sys.Clock } {
     let pattern = if is_regexp(vm, a) { a } else { b }
     let string = if is_regexp(vm, a) { b } else { a }
     if op == .CaseEq && !(string is .String(_) | .Symbol(_)) {
@@ -298,11 +322,12 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     // bytes before preparing replacement storage. A hit is consumed once by
     // the normal loop, which owns captures, interpolation and later matches.
     let initial: Option<RubyHit> = .None
+    let timeout = if is_regexp(vm, args[0]) { regexp_timeout_ns(vm, cell_id(args[0])) } else { 0u64 }
     if (name is "sub!" | "gsub!") && args.len() == 2 && args[1] is .String(_) && is_regexp(vm, args[0]) &&
        !vm.heap.cells[id].frozen && !vm.heap.cells[id].octets && !wide_encoding(vm.heap.cells[id].encoding) {
         let index = vm.heap.cells[cell_id(args[0])].meta
-        initial = capture_at(vm.matchers[index], vm.heap.cells[id].text, 0) catch {
-            regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+        initial = capture_at(mut vm.match_work, vm.matchers[index], vm.heap.cells[id].text, 0, timeout) catch {
+            regex.MatchLimitExceeded { .. } => { return match_error(mut vm, timeout) }
         }
         if initial.is_none() {
             vm.last_match = .Nil
@@ -363,8 +388,8 @@ priv fn regexp_string(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             initial = .None
         } else {
             let index = vm.heap.cells[cell_id(pattern)].meta
-            found = capture_at(vm.matchers[index], search, pos) catch {
-                regex.MatchLimitExceeded { .. } => { return problem(mut vm, "RegexpError", "regular expression match limit exceeded") }
+            found = capture_at(mut vm.match_work, vm.matchers[index], search, pos, timeout) catch {
+                regex.MatchLimitExceeded { .. } => { return match_error(mut vm, timeout) }
             }
         }
         let .Some(raw) = found else { break }
@@ -648,5 +673,6 @@ priv fn copy_pattern(mut h: Heap, id: u64, pattern: u64) {
     h.cells[id].octets = h.cells[pattern].octets
     h.cells[id].meta = h.cells[pattern].meta
     h.cells[id].home = h.cells[pattern].home
+    h.cells[id].extra = h.cells[pattern].extra
     h.cells[id].regexp = true
 }

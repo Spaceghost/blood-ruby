@@ -1,0 +1,58 @@
+namespace blood_ruby
+
+// A Regexp's own timeout takes priority over Regexp.timeout even when
+// several instances use the same compiled program.
+priv fn regexp_seconds(mut vm: Vm, arg: Value) -> Value needs { RubyRuntime } {
+    if arg == .Nil { return .Nil }
+    let value = arg
+    if !(arg is .Int(_) | .Big(_) | .Float(_)) {
+        if arg is .String(_) | .True | .False {
+            let label = if arg is .String(_) { "string" } else { show_value(vm, arg, false) }
+            return problem(mut vm, "TypeError", "no implicit conversion to float from $label")
+        }
+        value = conversion(mut vm, arg, "to_f") ?? Value.Nil
+        if vm.signal.kind != .Normal { return .Nil }
+        if !(value is .Float(_)) { return problem(mut vm, "TypeError", "can't convert ${class_name(vm,arg)} into Float") }
+    }
+    let seconds = floating(vm.heap, value)
+    if seconds <= 0.0 || seconds.is_nan() {
+        return problem(mut vm, "ArgumentError", "invalid timeout: ${show_value(vm, arg, true)}")
+    }
+    if seconds >= 18446744073.709553 { return .Float(18446744073.709553) }
+    let nanos = (seconds * 1000000000.0).to_u64()
+    .Float(std.num.max(nanos, 1u64).to_f64() / 1000000000.0)
+}
+
+priv fn regexp_timeout_ns(vm: Vm, id: u64) -> u64 {
+    let timeout = vm.heap.cells[id].extra
+    if timeout == .Nil { timeout = vm.regexp_timeout }
+    let .Float(seconds) = timeout else { return 0 }
+    if seconds >= 18446744073.709553 { return NO_SLOT }
+    std.num.max((seconds * 1000000000.0).to_u64(), 1u64)
+}
+
+priv fn match_error(mut vm: Vm, timeout: u64) -> Value {
+    if timeout != 0 { return problem(mut vm, "Regexp::TimeoutError", "regexp match timeout") }
+    problem(mut vm, "RegexpError", "regular expression match limit exceeded")
+}
+
+@derive(Copy)
+priv struct MatchTimer {
+    started: u64 = 0
+    duration: u64 = 0
+}
+
+priv fn check_match_time(timer: MatchTimer) needs { std.sys.Clock } fails { regex.MatchLimitExceeded } {
+    if timer.duration != 0 && monotonic_ns() - timer.started >= timer.duration { fail regex.MatchLimitExceeded {} }
+}
+
+// Blood's matchers have independent work limits. Check wall time at
+// each search boundary and during nested scans. A single synchronous
+// library call can run past the deadline before we get control back.
+priv fn capture_at(mut work: Vec<regex.PcreScratch>, p: Pattern, text: str, from: u64, timeout: u64) -> Option<RubyHit> needs { std.sys.Clock } fails { regex.MatchLimitExceeded } {
+    if timeout == 0 { return run_matcher(mut work, p, text, from, MatchTimer {})? }
+    let timer = MatchTimer { duration: timeout, started: monotonic_ns() }
+    let hit = run_matcher(mut work, p, text, from, timer)?
+    check_match_time(timer)?
+    hit
+}

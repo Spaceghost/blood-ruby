@@ -89,6 +89,7 @@ priv fn in_range(mut vm: Vm, range: u64, v: Value) -> bool needs { RubyRuntime }
 }
 
 priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    if op == .CaseEq && is_regexp(vm, a) { return regexp_op(mut vm, op, a, b) }
     if op == .Mul && a is .Array(id) && !(b is .Int(_)) {
         let sep = if b is .String(_) { b } else { conversion(mut vm, b, "to_str") ?? Value.Nil }
         if vm.signal.kind != .Normal { return .Nil }
@@ -322,7 +323,6 @@ priv fn binary(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
         return float_op(mut vm, op, x, y)
     }
     if op == .Eq || op == .Ne { return boolean(value_equal(vm.heap, a, b, 0) != (op == .Ne)) }
-    if op == .CaseEq && is_regexp(vm, a) { return regexp_op(mut vm, op, a, b) }
     if op == .CaseEq { return boolean(case_equal(vm, a, b)) }
     if op is .Gt | .Lt | .Ge | .Le | .Cmp {
         if a is .Symbol(left) && b is .Symbol(right) {
