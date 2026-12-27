@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-all}
 case "$mode" in
-  setup|test|probe|quick|extensions|database|measure|report|all) ;;
-  *) echo 'usage: tools/rails/redmine [setup|test|probe|quick|extensions|database|measure|report|all]' >&2; exit 2 ;;
+  setup|test|probe|quick|extensions|pages|database|measure|report|all) ;;
+  *) echo 'usage: tools/rails/redmine [setup|test|probe|quick|extensions|pages|database|measure|report|all]' >&2; exit 2 ;;
 esac
 cache=${BR_RAILS_HOME:-"$HOME/.cache/blood-ruby"}
 mkdir -p "$cache"
@@ -55,8 +55,16 @@ if [[ $mode == all || $mode == test || $mode == measure ]]; then
 elif [[ $mode == probe || $mode == quick ]]; then
   tools/build-components.sh
 fi
-if [[ $mode == all || $mode == probe || $mode == quick || $mode == database || $mode == extensions ]]; then
+if [[ $mode == all || $mode == probe || $mode == quick || $mode == database || $mode == extensions || $mode == pages ]]; then
   if [[ ! -x bin/blood-ruby ]]; then BLOOD_CC="$PWD/tools/portable-cc" make build; fi
+fi
+if [[ $mode == pages || $mode == extensions ]]; then
+  for lib in prism bcrypt commonmarker nokogiri; do
+    [[ -s bin/libblood_ruby_$lib.so ]] || {
+      echo "Build bin/libblood_ruby_$lib.so first. See tools/rails/README.md, Native gem checks." >&2
+      exit 1
+    }
+  done
 fi
 container() {
   local net=(--network=none)
@@ -82,6 +90,9 @@ if [[ $mode == all ]]; then
   for stage in test probe database measure; do container "$stage"; done
 elif [[ $mode != report && $mode != setup ]]; then
   container "$mode"
+fi
+if [[ $mode == pages ]]; then
+  python3 tools/rails/pages.py "$out" --cpu "$cpu" --image "$image"
 fi
 if [[ $mode == all || $mode == report ]]; then
   python3 tools/rails/report.py "$out" --cpu "$cpu"

@@ -151,6 +151,40 @@ directory. These checks run separately from the Rails page timings.
   in Redmine's Rails session configuration. A fresh key travels over
   the local pipe with each test message.
 
+## Standalone Redmine pages
+
+After `setup` and the [native gem checks](#native-gem-checks), run
+`tools/rails/redmine pages`. This optional comparison needs all four
+native bridges. The CLI boots the real Redmine 6.1.7 test application on
+Rails 7.2.4, using Bundler's locked application dependencies and the seeded
+SQLite database. It excludes the development, test-runner and MiniMagick
+gem groups. Neither interpreter loads the Blood Ruby ActiveSupport or
+inflector gems. There is no HTTP server or network connection.
+
+Four pairs of fresh CRuby and Blood Ruby processes alternate which starts
+first on one CPU. The [same Ruby program](pages.rb) runs on each. Boot
+measures loading the Rails environment. A first pass through the six
+routes warms the application. Six further rounds rotate the starting
+route, giving 24 warm requests per page and interpreter. The timer covers
+`Rails.application.call`, reading the body and closing the response.
+It excludes making the Rack environment and checking the HTML. The report
+shows wall and process CPU time, plus Linux peak RSS over the whole run.
+
+The [validator](pages.py) compares status, content type, title, length and
+SHA-256 of each page's HTML across all eight processes. The only change
+before hashing replaces the eight random hexadecimal digits at the end of
+19 form names across the six pages. Each process checks all warm responses
+against its own first pass. It also checks which saved queries and custom
+fields are visible to the anonymous visitor. A changed response, missing
+sample or changed binary prevents reporting. The raw samples and medians
+go to `redmine-6.1.7-report/pages.json` under the cache directory.
+
+Each warm result is the median of four process medians. A six-page time
+uses the sum for each round before taking medians. The individual medians
+need not add up to that time. Each engine uses its own SQLite library.
+This tests anonymous reads on fixtures. It does not establish parity for
+logins, writes, plugins, concurrent requests or the full Redmine suite.
+
 ## Database check
 
 After `setup`, run `tools/rails/redmine database`. This step runs without

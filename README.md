@@ -19,7 +19,14 @@ The Linux CLI also runs Active Record 7.2.4 with the [sqlite3 gem](#sqlite-on-li
 A [second Rails endpoint](tools/rails/open_issues.rb) reads four open issues
 from Redmine's test database. A new [Nokogiri adapter](#nokogiri-on-linux)
 provides XML and HTML4 support for the installed Rails bundle.
-The published results below and the [browser build](https://spacegho.st/blood-ruby#play)
+
+The development CLI now [boots Redmine 6.1.7](tools/rails/README.md#standalone-redmine-pages)
+and renders six anonymous pages through Rails 7.2.4 with the optional Linux
+bridges. The check compares all HTML with CRuby after normalizing only the
+random suffixes on form names. See the [first standalone comparison](results/pages.md)
+for timings and memory. Other routes and authenticated sessions are unverified.
+
+The release results below and the [browser build](https://spacegho.st/blood-ruby#play)
 use [the 0.12.0 release](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
 
 **0.12.0** adds a real Rails JSON endpoint to the [compatibility checks](#rails-status),

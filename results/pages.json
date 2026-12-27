@@ -1,0 +1,1585 @@
+{
+  "utc": "2026-12-27T18:49:23.238956+00:00",
+  "cpu": 3,
+  "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz",
+  "image": "docker.io/library/ruby@sha256:7ee644f4110175f6cf5da2e0ec1c3187926d000cda906a841d6abf4e70e944a6",
+  "sha256": {
+    "bin/blood-ruby": "a260b56fa03599123b8f14b31b0187829fbfe6dbb5247fee92cf41b04e2bb210",
+    "tools/rails/Redmine.lock": "cdd57c88d0b3a1c05e733529de1ef4d9af0cb3e1e5dade434c8d5dd80878789e",
+    "tools/rails/pages.rb": "977c355ceb14afa91e11718afdf420b169dd5274404c8e8802d42725bb2ea3b8",
+    "tools/rails/container.sh": "0ee0642b49d6772151485aba3cfe0356a607655b263ff5799c4faa3e085526fd",
+    "bin/libblood_ruby_prism.so": "c6c0228258023399be16831bf740059b4e03ffb48bc8d53bfb27430c93e81592",
+    "bin/libblood_ruby_bcrypt.so": "74a3fd83ddc3efeceabe5de363605fe38282d443980d49594a1dda378a871de4",
+    "bin/libblood_ruby_commonmarker.so": "bd18f0a8e2dd93dd28c8770a00036d0695bee15cf282878a6138ea31aba8c7d7",
+    "bin/libblood_ruby_nokogiri.so": "ae737b7d025f8f55a046aa9fabd17319cb02e986f7d9ad0e22a765d115bc0cd7"
+  },
+  "order": [
+    [
+      "cruby",
+      "blood-ruby"
+    ],
+    [
+      "blood-ruby",
+      "cruby"
+    ],
+    [
+      "cruby",
+      "blood-ruby"
+    ],
+    [
+      "blood-ruby",
+      "cruby"
+    ]
+  ],
+  "rounds": 6,
+  "summary": {
+    "cruby": {
+      "version": "ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +PRISM [x86_64-linux]",
+      "sqlite": "3.47.2",
+      "peak_rss_kib": 182668.0,
+      "ns": {
+        "boot": 2278356657.5,
+        "first": 1702895278.5,
+        "warm": 283464897.0,
+        "routes": {
+          "/": 16608946.5,
+          "/login": 12517621.75,
+          "/projects": 47974808.25,
+          "/issues": 68446451.75,
+          "/issues/1": 91515559.5,
+          "/projects/ecookbook": 38233122.25
+        }
+      },
+      "cpu_ns": {
+        "boot": 2039951031.5,
+        "first": 1585638753.0,
+        "warm": 261723754.0,
+        "routes": {
+          "/": 16400630.5,
+          "/login": 12225072.25,
+          "/projects": 44814251.75,
+          "/issues": 63086798.5,
+          "/issues/1": 81943490.25,
+          "/projects/ecookbook": 36001212.25
+        }
+      }
+    },
+    "blood-ruby": {
+      "version": "blood-ruby 0.13.0.dev (Blood Ruby interpreter)",
+      "sqlite": "3.40.1",
+      "peak_rss_kib": 308402.0,
+      "ns": {
+        "boot": 3308511125.5,
+        "first": 3090808183.0,
+        "warm": 699317905.75,
+        "routes": {
+          "/": 33590962.5,
+          "/login": 19958728.5,
+          "/projects": 108662798.0,
+          "/issues": 197000569.75,
+          "/issues/1": 224818419.5,
+          "/projects/ecookbook": 102210933.75
+        }
+      },
+      "cpu_ns": {
+        "boot": 2986399315.5,
+        "first": 2994425733.0,
+        "warm": 621209591.0,
+        "routes": {
+          "/": 31586475.75,
+          "/login": 18328394.0,
+          "/projects": 99158433.0,
+          "/issues": 169352091.75,
+          "/issues/1": 206061118.25,
+          "/projects/ecookbook": 83411276.0
+        }
+      }
+    }
+  },
+  "runs": {
+    "cruby": [
+      {
+        "engine": "ruby",
+        "version": "ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +PRISM [x86_64-linux]",
+        "rails": "7.2.4",
+        "slot": 0,
+        "cpu": 3,
+        "redmine": "6.1.7.stable",
+        "sqlite": "3.47.2",
+        "boot_ns": 2505394372,
+        "first_ns": {
+          "/": 1059556728,
+          "/login": 25071858,
+          "/projects": 160277047,
+          "/issues": 217549876,
+          "/issues/1": 198086559,
+          "/projects/ecookbook": 40915668
+        },
+        "ns": {
+          "/": [
+            15407869,
+            16214752,
+            15195206,
+            17599139,
+            16331225,
+            16156383
+          ],
+          "/login": [
+            12390395,
+            12838940,
+            12069048,
+            13202930,
+            12483860,
+            12367217
+          ],
+          "/projects": [
+            43921740,
+            46549942,
+            43684671,
+            45529026,
+            42849323,
+            44567285
+          ],
+          "/issues": [
+            67267251,
+            85475398,
+            61657891,
+            57593898,
+            61516608,
+            60860736
+          ],
+          "/issues/1": [
+            86529608,
+            87684660,
+            79182294,
+            76025479,
+            80237772,
+            90450956
+          ],
+          "/projects/ecookbook": [
+            35188537,
+            34777477,
+            33227542,
+            49383599,
+            34840008,
+            35426976
+          ]
+        },
+        "rounds": 6,
+        "signatures": {
+          "/": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            8293,
+            2,
+            "76956fb3e0c6ec89b3b1d108e174f3b998b82c5dd924a36ed7a48eef359d5ad1"
+          ],
+          "/login": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            7366,
+            3,
+            "09c79cf872644711d606b314abe681ebfc4657c5772542ecc161dd4c4c133613"
+          ],
+          "/projects": [
+            200,
+            "text/html; charset=utf-8",
+            "Projects - Redmine",
+            18486,
+            4,
+            "a6ba9ba4940f2b169526b21e7f5e6b3c2b4c0a86bd5f8c41b1f39dbd95ec8d93"
+          ],
+          "/issues": [
+            200,
+            "text/html; charset=utf-8",
+            "Issues - Redmine",
+            36218,
+            5,
+            "d0659f8479dc9a5182fa001d954ab357c8081adcc1aa72b79d79697c001f38eb"
+          ],
+          "/issues/1": [
+            200,
+            "text/html; charset=utf-8",
+            "Bug #1: Cannot print recipes - eCookbook - Redmine",
+            27333,
+            3,
+            "29883a90752395321b754385747e25fe6a43d6b723eb5e9f30ae128ee0c69c2b"
+          ],
+          "/projects/ecookbook": [
+            200,
+            "text/html; charset=utf-8",
+            "Overview - eCookbook - Redmine",
+            14484,
+            2,
+            "3c0819f53fad90cfdbe08912a92e519d57e8ee1b6cd449f61780470e891e1aa9"
+          ]
+        },
+        "boot_cpu_ns": 2071762204,
+        "first_cpu_ns": {
+          "/": 966289015,
+          "/login": 24524799,
+          "/projects": 158360453,
+          "/issues": 209302317,
+          "/issues/1": 195834302,
+          "/projects/ecookbook": 40477846
+        },
+        "cpu_ns": {
+          "/": [
+            15265304,
+            16004611,
+            15045964,
+            17412656,
+            16086110,
+            15920342
+          ],
+          "/login": [
+            12203599,
+            12021957,
+            11810157,
+            12964033,
+            12296688,
+            12121868
+          ],
+          "/projects": [
+            43203123,
+            45850793,
+            43129824,
+            44959939,
+            42308693,
+            43886485
+          ],
+          "/issues": [
+            61758534,
+            84249568,
+            60699398,
+            56987207,
+            60888977,
+            60213659
+          ],
+          "/issues/1": [
+            79705749,
+            84260076,
+            77840226,
+            75161976,
+            79259373,
+            89465062
+          ],
+          "/projects/ecookbook": [
+            34745133,
+            34404210,
+            32802401,
+            48949503,
+            34425465,
+            35077503
+          ]
+        },
+        "queries": [
+          11
+        ],
+        "fields": [
+          3
+        ],
+        "peak_rss_kib": 193148
+      },
+      {
+        "engine": "ruby",
+        "version": "ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +PRISM [x86_64-linux]",
+        "rails": "7.2.4",
+        "slot": 1,
+        "cpu": 3,
+        "redmine": "6.1.7.stable",
+        "sqlite": "3.47.2",
+        "boot_ns": 2225037809,
+        "first_ns": {
+          "/": 1023182675,
+          "/login": 24450682,
+          "/projects": 155195259,
+          "/issues": 188814350,
+          "/issues/1": 238558741,
+          "/projects/ecookbook": 71026420
+        },
+        "ns": {
+          "/": [
+            16894502,
+            16813184,
+            16072862,
+            15740698,
+            15275359,
+            16146863
+          ],
+          "/login": [
+            16514097,
+            11905109,
+            17762741,
+            11893240,
+            11454185,
+            12441257
+          ],
+          "/projects": [
+            76466460,
+            52539512,
+            72124535,
+            51580189,
+            47469985,
+            47882054
+          ],
+          "/issues": [
+            81100040,
+            67697609,
+            61313068,
+            71619192,
+            66956001,
+            68545335
+          ],
+          "/issues/1": [
+            112298525,
+            104759474,
+            77000214,
+            106416461,
+            85127429,
+            91148544
+          ],
+          "/projects/ecookbook": [
+            45125508,
+            41610101,
+            33287417,
+            47658806,
+            32267912,
+            38500224
+          ]
+        },
+        "rounds": 6,
+        "signatures": {
+          "/": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            8293,
+            2,
+            "76956fb3e0c6ec89b3b1d108e174f3b998b82c5dd924a36ed7a48eef359d5ad1"
+          ],
+          "/login": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            7366,
+            3,
+            "09c79cf872644711d606b314abe681ebfc4657c5772542ecc161dd4c4c133613"
+          ],
+          "/projects": [
+            200,
+            "text/html; charset=utf-8",
+            "Projects - Redmine",
+            18486,
+            4,
+            "a6ba9ba4940f2b169526b21e7f5e6b3c2b4c0a86bd5f8c41b1f39dbd95ec8d93"
+          ],
+          "/issues": [
+            200,
+            "text/html; charset=utf-8",
+            "Issues - Redmine",
+            36218,
+            5,
+            "d0659f8479dc9a5182fa001d954ab357c8081adcc1aa72b79d79697c001f38eb"
+          ],
+          "/issues/1": [
+            200,
+            "text/html; charset=utf-8",
+            "Bug #1: Cannot print recipes - eCookbook - Redmine",
+            27333,
+            3,
+            "29883a90752395321b754385747e25fe6a43d6b723eb5e9f30ae128ee0c69c2b"
+          ],
+          "/projects/ecookbook": [
+            200,
+            "text/html; charset=utf-8",
+            "Overview - eCookbook - Redmine",
+            14484,
+            2,
+            "3c0819f53fad90cfdbe08912a92e519d57e8ee1b6cd449f61780470e891e1aa9"
+          ]
+        },
+        "boot_cpu_ns": 2039532542,
+        "first_cpu_ns": {
+          "/": 959350409,
+          "/login": 24146341,
+          "/projects": 153610694,
+          "/issues": 163498363,
+          "/issues/1": 223007513,
+          "/projects/ecookbook": 65395292
+        },
+        "cpu_ns": {
+          "/": [
+            16505393,
+            16598458,
+            15905664,
+            15580276,
+            15160804,
+            16040135
+          ],
+          "/login": [
+            16334500,
+            11790936,
+            12365534,
+            11742162,
+            11323550,
+            12265162
+          ],
+          "/projects": [
+            69418659,
+            46970339,
+            55337488,
+            46520234,
+            46895832,
+            47275804
+          ],
+          "/issues": [
+            68763676,
+            61968554,
+            60662573,
+            63750409,
+            66350855,
+            61463208
+          ],
+          "/issues/1": [
+            85978387,
+            100243485,
+            76166985,
+            90067446,
+            81486610,
+            84526658
+          ],
+          "/projects/ecookbook": [
+            35514208,
+            38383661,
+            32937000,
+            36863941,
+            31980118,
+            38115980
+          ]
+        },
+        "queries": [
+          11
+        ],
+        "fields": [
+          3
+        ],
+        "peak_rss_kib": 182244
+      },
+      {
+        "engine": "ruby",
+        "version": "ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +PRISM [x86_64-linux]",
+        "rails": "7.2.4",
+        "slot": 2,
+        "cpu": 3,
+        "redmine": "6.1.7.stable",
+        "sqlite": "3.47.2",
+        "boot_ns": 2317171396,
+        "first_ns": {
+          "/": 1018587932,
+          "/login": 27121022,
+          "/projects": 149117895,
+          "/issues": 187781230,
+          "/issues/1": 243168656,
+          "/projects/ecookbook": 78556086
+        },
+        "ns": {
+          "/": [
+            17649646,
+            24009515,
+            32242664,
+            23394147,
+            16160580,
+            16995416
+          ],
+          "/login": [
+            12076324,
+            16689886,
+            13466452,
+            12489166,
+            12607390,
+            12736603
+          ],
+          "/projects": [
+            69518147,
+            46086971,
+            47450340,
+            49989127,
+            51686905,
+            45785383
+          ],
+          "/issues": [
+            69313834,
+            70947910,
+            68229029,
+            61993083,
+            70576724,
+            61439443
+          ],
+          "/issues/1": [
+            85988137,
+            102456236,
+            103164055,
+            98659455,
+            82487260,
+            77312002
+          ],
+          "/projects/ecookbook": [
+            43308877,
+            69868517,
+            48448907,
+            76861212,
+            35395391,
+            41407099
+          ]
+        },
+        "rounds": 6,
+        "signatures": {
+          "/": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            8293,
+            2,
+            "76956fb3e0c6ec89b3b1d108e174f3b998b82c5dd924a36ed7a48eef359d5ad1"
+          ],
+          "/login": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            7366,
+            3,
+            "09c79cf872644711d606b314abe681ebfc4657c5772542ecc161dd4c4c133613"
+          ],
+          "/projects": [
+            200,
+            "text/html; charset=utf-8",
+            "Projects - Redmine",
+            18486,
+            4,
+            "a6ba9ba4940f2b169526b21e7f5e6b3c2b4c0a86bd5f8c41b1f39dbd95ec8d93"
+          ],
+          "/issues": [
+            200,
+            "text/html; charset=utf-8",
+            "Issues - Redmine",
+            36218,
+            5,
+            "d0659f8479dc9a5182fa001d954ab357c8081adcc1aa72b79d79697c001f38eb"
+          ],
+          "/issues/1": [
+            200,
+            "text/html; charset=utf-8",
+            "Bug #1: Cannot print recipes - eCookbook - Redmine",
+            27333,
+            3,
+            "29883a90752395321b754385747e25fe6a43d6b723eb5e9f30ae128ee0c69c2b"
+          ],
+          "/projects/ecookbook": [
+            200,
+            "text/html; charset=utf-8",
+            "Overview - eCookbook - Redmine",
+            14484,
+            2,
+            "3c0819f53fad90cfdbe08912a92e519d57e8ee1b6cd449f61780470e891e1aa9"
+          ]
+        },
+        "boot_cpu_ns": 2040369521,
+        "first_cpu_ns": {
+          "/": 965305326,
+          "/login": 23834230,
+          "/projects": 147648473,
+          "/issues": 159102964,
+          "/issues/1": 218732989,
+          "/projects/ecookbook": 67491503
+        },
+        "cpu_ns": {
+          "/": [
+            17462038,
+            17882539,
+            18250036,
+            19121019,
+            15909265,
+            16798332
+          ],
+          "/login": [
+            11922417,
+            13576159,
+            12308816,
+            12266006,
+            11416374,
+            12590654
+          ],
+          "/projects": [
+            68532022,
+            44550207,
+            43609128,
+            48457019,
+            44273083,
+            45195709
+          ],
+          "/issues": [
+            68297387,
+            64360441,
+            62267790,
+            61177193,
+            66983013,
+            60914721
+          ],
+          "/issues/1": [
+            81928922,
+            82649882,
+            81976417,
+            85164382,
+            81622291,
+            76485568
+          ],
+          "/projects/ecookbook": [
+            36642270,
+            55496799,
+            37172233,
+            53727646,
+            35008742,
+            40878556
+          ]
+        },
+        "queries": [
+          11
+        ],
+        "fields": [
+          3
+        ],
+        "peak_rss_kib": 181724
+      },
+      {
+        "engine": "ruby",
+        "version": "ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +PRISM [x86_64-linux]",
+        "rails": "7.2.4",
+        "slot": 3,
+        "cpu": 3,
+        "redmine": "6.1.7.stable",
+        "sqlite": "3.47.2",
+        "boot_ns": 2239541919,
+        "first_ns": {
+          "/": 1146682837,
+          "/login": 23884466,
+          "/projects": 176886466,
+          "/issues": 171184152,
+          "/issues/1": 221351794,
+          "/projects/ecookbook": 68048356
+        },
+        "ns": {
+          "/": [
+            16874882,
+            15304770,
+            17189769,
+            27239502,
+            16829970,
+            17687790
+          ],
+          "/login": [
+            11903648,
+            12776495,
+            12610909,
+            15440394,
+            11987675,
+            12585323
+          ],
+          "/projects": [
+            44027666,
+            59467975,
+            45452892,
+            64854767,
+            44340506,
+            49006874
+          ],
+          "/issues": [
+            95693974,
+            73267492,
+            63935186,
+            81123105,
+            67235491,
+            62319291
+          ],
+          "/issues/1": [
+            99744862,
+            77861640,
+            78540236,
+            94572636,
+            86842010,
+            110474770
+          ],
+          "/projects/ecookbook": [
+            36078461,
+            33854524,
+            46893822,
+            48402972,
+            36455346,
+            36366818
+          ]
+        },
+        "rounds": 6,
+        "signatures": {
+          "/": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            8293,
+            2,
+            "76956fb3e0c6ec89b3b1d108e174f3b998b82c5dd924a36ed7a48eef359d5ad1"
+          ],
+          "/login": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            7366,
+            3,
+            "09c79cf872644711d606b314abe681ebfc4657c5772542ecc161dd4c4c133613"
+          ],
+          "/projects": [
+            200,
+            "text/html; charset=utf-8",
+            "Projects - Redmine",
+            18486,
+            4,
+            "a6ba9ba4940f2b169526b21e7f5e6b3c2b4c0a86bd5f8c41b1f39dbd95ec8d93"
+          ],
+          "/issues": [
+            200,
+            "text/html; charset=utf-8",
+            "Issues - Redmine",
+            36218,
+            5,
+            "d0659f8479dc9a5182fa001d954ab357c8081adcc1aa72b79d79697c001f38eb"
+          ],
+          "/issues/1": [
+            200,
+            "text/html; charset=utf-8",
+            "Bug #1: Cannot print recipes - eCookbook - Redmine",
+            27333,
+            3,
+            "29883a90752395321b754385747e25fe6a43d6b723eb5e9f30ae128ee0c69c2b"
+          ],
+          "/projects/ecookbook": [
+            200,
+            "text/html; charset=utf-8",
+            "Overview - eCookbook - Redmine",
+            14484,
+            2,
+            "3c0819f53fad90cfdbe08912a92e519d57e8ee1b6cd449f61780470e891e1aa9"
+          ]
+        },
+        "boot_cpu_ns": 2027315584,
+        "first_cpu_ns": {
+          "/": 962619921,
+          "/login": 23582618,
+          "/projects": 151926024,
+          "/issues": 157580676,
+          "/issues/1": 219091687,
+          "/projects/ecookbook": 67467968
+        },
+        "cpu_ns": {
+          "/": [
+            16707239,
+            15201374,
+            16949484,
+            26983240,
+            16606165,
+            17510712
+          ],
+          "/login": [
+            11691227,
+            12512345,
+            12279331,
+            13788632,
+            11761671,
+            12336792
+          ],
+          "/projects": [
+            43525883,
+            58212139,
+            44667984,
+            50881911,
+            43715206,
+            44843107
+          ],
+          "/issues": [
+            94269795,
+            67825853,
+            59876548,
+            66147490,
+            66526069,
+            61499054
+          ],
+          "/issues/1": [
+            89065750,
+            77018218,
+            77244984,
+            82370001,
+            84666882,
+            81498621
+          ],
+          "/projects/ecookbook": [
+            35720494,
+            33520912,
+            37928386,
+            37365280,
+            35116767,
+            35906206
+          ]
+        },
+        "queries": [
+          11
+        ],
+        "fields": [
+          3
+        ],
+        "peak_rss_kib": 183092
+      }
+    ],
+    "blood-ruby": [
+      {
+        "engine": "blood-ruby",
+        "version": "blood-ruby 0.13.0.dev (Blood Ruby interpreter)",
+        "rails": "7.2.4",
+        "slot": 0,
+        "cpu": 3,
+        "redmine": "6.1.7.stable",
+        "sqlite": "3.40.1",
+        "boot_ns": 3385131742,
+        "first_ns": {
+          "/": 1210699190,
+          "/login": 80806991,
+          "/projects": 524423068,
+          "/issues": 600132977,
+          "/issues/1": 729603515,
+          "/projects/ecookbook": 155533404
+        },
+        "ns": {
+          "/": [
+            31310775,
+            34469562,
+            30523782,
+            36146053,
+            33280728,
+            30063911
+          ],
+          "/login": [
+            18473910,
+            18287937,
+            17874227,
+            18129049,
+            19955360,
+            17672915
+          ],
+          "/projects": [
+            97484217,
+            97241916,
+            146366737,
+            98908536,
+            115942416,
+            97397120
+          ],
+          "/issues": [
+            181212590,
+            221292896,
+            164117399,
+            152523743,
+            252886665,
+            220996489
+          ],
+          "/issues/1": [
+            224404494,
+            213385347,
+            282871256,
+            245601500,
+            239121191,
+            206922089
+          ],
+          "/projects/ecookbook": [
+            80471841,
+            108234300,
+            84824374,
+            98712845,
+            87797055,
+            78846988
+          ]
+        },
+        "rounds": 6,
+        "signatures": {
+          "/": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            8293,
+            2,
+            "76956fb3e0c6ec89b3b1d108e174f3b998b82c5dd924a36ed7a48eef359d5ad1"
+          ],
+          "/login": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            7366,
+            3,
+            "09c79cf872644711d606b314abe681ebfc4657c5772542ecc161dd4c4c133613"
+          ],
+          "/projects": [
+            200,
+            "text/html; charset=utf-8",
+            "Projects - Redmine",
+            18486,
+            4,
+            "a6ba9ba4940f2b169526b21e7f5e6b3c2b4c0a86bd5f8c41b1f39dbd95ec8d93"
+          ],
+          "/issues": [
+            200,
+            "text/html; charset=utf-8",
+            "Issues - Redmine",
+            36218,
+            5,
+            "d0659f8479dc9a5182fa001d954ab357c8081adcc1aa72b79d79697c001f38eb"
+          ],
+          "/issues/1": [
+            200,
+            "text/html; charset=utf-8",
+            "Bug #1: Cannot print recipes - eCookbook - Redmine",
+            27333,
+            3,
+            "29883a90752395321b754385747e25fe6a43d6b723eb5e9f30ae128ee0c69c2b"
+          ],
+          "/projects/ecookbook": [
+            200,
+            "text/html; charset=utf-8",
+            "Overview - eCookbook - Redmine",
+            14484,
+            2,
+            "3c0819f53fad90cfdbe08912a92e519d57e8ee1b6cd449f61780470e891e1aa9"
+          ]
+        },
+        "boot_cpu_ns": 3007300292,
+        "first_cpu_ns": {
+          "/": 1063554305,
+          "/login": 76321587,
+          "/projects": 495551470,
+          "/issues": 546449157,
+          "/issues/1": 675088739,
+          "/projects/ecookbook": 152748856
+        },
+        "cpu_ns": {
+          "/": [
+            31125943,
+            31894082,
+            30344496,
+            31671049,
+            30800854,
+            29850371
+          ],
+          "/login": [
+            18199207,
+            17545141,
+            17686381,
+            17816941,
+            17858345,
+            17561712
+          ],
+          "/projects": [
+            95897624,
+            95954015,
+            145138894,
+            97803478,
+            100895667,
+            95825560
+          ],
+          "/issues": [
+            157355265,
+            197638600,
+            151718383,
+            151171709,
+            205656807,
+            197705648
+          ],
+          "/issues/1": [
+            222518520,
+            184342308,
+            231657509,
+            229509822,
+            236421365,
+            182522117
+          ],
+          "/projects/ecookbook": [
+            79822936,
+            85443727,
+            83212103,
+            84434539,
+            83398386,
+            78151484
+          ]
+        },
+        "queries": [
+          11
+        ],
+        "fields": [
+          3
+        ],
+        "peak_rss_kib": 308536
+      },
+      {
+        "engine": "blood-ruby",
+        "version": "blood-ruby 0.13.0.dev (Blood Ruby interpreter)",
+        "rails": "7.2.4",
+        "slot": 1,
+        "cpu": 3,
+        "redmine": "6.1.7.stable",
+        "sqlite": "3.40.1",
+        "boot_ns": 3044942502,
+        "first_ns": {
+          "/": 1060054255,
+          "/login": 82324575,
+          "/projects": 520972527,
+          "/issues": 539747801,
+          "/issues/1": 753928535,
+          "/projects/ecookbook": 155931760
+        },
+        "ns": {
+          "/": [
+            36561433,
+            31901780,
+            81644304,
+            33210914,
+            126903180,
+            32630610
+          ],
+          "/login": [
+            25104156,
+            20758882,
+            24984159,
+            18458747,
+            18932508,
+            29222929
+          ],
+          "/projects": [
+            160314911,
+            122335626,
+            111698466,
+            97995449,
+            108502065,
+            115084702
+          ],
+          "/issues": [
+            173523113,
+            218219862,
+            224807246,
+            156413596,
+            173368424,
+            212270087
+          ],
+          "/issues/1": [
+            227992157,
+            180136125,
+            192506230,
+            208216414,
+            231356421,
+            184143116
+          ],
+          "/projects/ecookbook": [
+            101943356,
+            83487885,
+            81415372,
+            138604735,
+            114881486,
+            127609775
+          ]
+        },
+        "rounds": 6,
+        "signatures": {
+          "/": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            8293,
+            2,
+            "76956fb3e0c6ec89b3b1d108e174f3b998b82c5dd924a36ed7a48eef359d5ad1"
+          ],
+          "/login": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            7366,
+            3,
+            "09c79cf872644711d606b314abe681ebfc4657c5772542ecc161dd4c4c133613"
+          ],
+          "/projects": [
+            200,
+            "text/html; charset=utf-8",
+            "Projects - Redmine",
+            18486,
+            4,
+            "a6ba9ba4940f2b169526b21e7f5e6b3c2b4c0a86bd5f8c41b1f39dbd95ec8d93"
+          ],
+          "/issues": [
+            200,
+            "text/html; charset=utf-8",
+            "Issues - Redmine",
+            36218,
+            5,
+            "d0659f8479dc9a5182fa001d954ab357c8081adcc1aa72b79d79697c001f38eb"
+          ],
+          "/issues/1": [
+            200,
+            "text/html; charset=utf-8",
+            "Bug #1: Cannot print recipes - eCookbook - Redmine",
+            27333,
+            3,
+            "29883a90752395321b754385747e25fe6a43d6b723eb5e9f30ae128ee0c69c2b"
+          ],
+          "/projects/ecookbook": [
+            200,
+            "text/html; charset=utf-8",
+            "Overview - eCookbook - Redmine",
+            14484,
+            2,
+            "3c0819f53fad90cfdbe08912a92e519d57e8ee1b6cd449f61780470e891e1aa9"
+          ]
+        },
+        "boot_cpu_ns": 2956385781,
+        "first_cpu_ns": {
+          "/": 1048071208,
+          "/login": 77063356,
+          "/projects": 497372485,
+          "/issues": 530458433,
+          "/issues/1": 680748750,
+          "/projects/ecookbook": 153740899
+        },
+        "cpu_ns": {
+          "/": [
+            31639938,
+            31494302,
+            80393853,
+            32056611,
+            78345499,
+            32246826
+          ],
+          "/login": [
+            19217230,
+            18557774,
+            20702766,
+            18263401,
+            18341495,
+            19255809
+          ],
+          "/projects": [
+            102295607,
+            100484653,
+            101062901,
+            96700062,
+            97684363,
+            99346940
+          ],
+          "/issues": [
+            155081040,
+            209448764,
+            202720200,
+            154857022,
+            150789634,
+            199960009
+          ],
+          "/issues/1": [
+            223024974,
+            175993955,
+            180927445,
+            184031421,
+            224005860,
+            181079040
+          ],
+          "/projects/ecookbook": [
+            82691969,
+            82238363,
+            80386284,
+            130663065,
+            81899750,
+            86171785
+          ]
+        },
+        "queries": [
+          11
+        ],
+        "fields": [
+          3
+        ],
+        "peak_rss_kib": 308268
+      },
+      {
+        "engine": "blood-ruby",
+        "version": "blood-ruby 0.13.0.dev (Blood Ruby interpreter)",
+        "rails": "7.2.4",
+        "slot": 2,
+        "cpu": 3,
+        "redmine": "6.1.7.stable",
+        "sqlite": "3.40.1",
+        "boot_ns": 3348570734,
+        "first_ns": {
+          "/": 1066959213,
+          "/login": 80184716,
+          "/projects": 511258451,
+          "/issues": 554293508,
+          "/issues/1": 698914434,
+          "/projects/ecookbook": 157046591
+        },
+        "ns": {
+          "/": [
+            30176999,
+            48631838,
+            42190769,
+            30411965,
+            48895102,
+            53506627
+          ],
+          "/login": [
+            18679804,
+            31680049,
+            19528206,
+            17496551,
+            23214739,
+            51798929
+          ],
+          "/projects": [
+            106783759,
+            115083986,
+            121448581,
+            97373428,
+            170116314,
+            221430493
+          ],
+          "/issues": [
+            151537817,
+            154172627,
+            251475447,
+            302920342,
+            201582880,
+            218750388
+          ],
+          "/issues/1": [
+            227811744,
+            281336986,
+            281604929,
+            257415853,
+            284495029,
+            252755163
+          ],
+          "/projects/ecookbook": [
+            86754014,
+            90325193,
+            101693700,
+            84959723,
+            172834630,
+            113735223
+          ]
+        },
+        "rounds": 6,
+        "signatures": {
+          "/": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            8293,
+            2,
+            "76956fb3e0c6ec89b3b1d108e174f3b998b82c5dd924a36ed7a48eef359d5ad1"
+          ],
+          "/login": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            7366,
+            3,
+            "09c79cf872644711d606b314abe681ebfc4657c5772542ecc161dd4c4c133613"
+          ],
+          "/projects": [
+            200,
+            "text/html; charset=utf-8",
+            "Projects - Redmine",
+            18486,
+            4,
+            "a6ba9ba4940f2b169526b21e7f5e6b3c2b4c0a86bd5f8c41b1f39dbd95ec8d93"
+          ],
+          "/issues": [
+            200,
+            "text/html; charset=utf-8",
+            "Issues - Redmine",
+            36218,
+            5,
+            "d0659f8479dc9a5182fa001d954ab357c8081adcc1aa72b79d79697c001f38eb"
+          ],
+          "/issues/1": [
+            200,
+            "text/html; charset=utf-8",
+            "Bug #1: Cannot print recipes - eCookbook - Redmine",
+            27333,
+            3,
+            "29883a90752395321b754385747e25fe6a43d6b723eb5e9f30ae128ee0c69c2b"
+          ],
+          "/projects/ecookbook": [
+            200,
+            "text/html; charset=utf-8",
+            "Overview - eCookbook - Redmine",
+            14484,
+            2,
+            "3c0819f53fad90cfdbe08912a92e519d57e8ee1b6cd449f61780470e891e1aa9"
+          ]
+        },
+        "boot_cpu_ns": 2990521537,
+        "first_cpu_ns": {
+          "/": 1047378210,
+          "/login": 76988226,
+          "/projects": 496733456,
+          "/issues": 537205429,
+          "/issues/1": 682669149,
+          "/projects/ecookbook": 153772037
+        },
+        "cpu_ns": {
+          "/": [
+            29976616,
+            31852124,
+            31705839,
+            30210316,
+            35222242,
+            32899417
+          ],
+          "/login": [
+            18540809,
+            18579270,
+            17843566,
+            17395020,
+            19676399,
+            19471442
+          ],
+          "/projects": [
+            97984783,
+            100880134,
+            100367850,
+            96644936,
+            148416004,
+            103424500
+          ],
+          "/issues": [
+            150565543,
+            153155832,
+            203176744,
+            212907649,
+            161556520,
+            160857982
+          ],
+          "/issues/1": [
+            225360224,
+            229927898,
+            230913609,
+            190226715,
+            234781378,
+            235916003
+          ],
+          "/projects/ecookbook": [
+            81847778,
+            81519404,
+            85186837,
+            77626579,
+            89415578,
+            89551707
+          ]
+        },
+        "queries": [
+          11
+        ],
+        "fields": [
+          3
+        ],
+        "peak_rss_kib": 308536
+      },
+      {
+        "engine": "blood-ruby",
+        "version": "blood-ruby 0.13.0.dev (Blood Ruby interpreter)",
+        "rails": "7.2.4",
+        "slot": 3,
+        "cpu": 3,
+        "redmine": "6.1.7.stable",
+        "sqlite": "3.40.1",
+        "boot_ns": 3268451517,
+        "first_ns": {
+          "/": 1069134643,
+          "/login": 76081748,
+          "/projects": 514330226,
+          "/issues": 547342982,
+          "/issues/1": 688382807,
+          "/projects/ecookbook": 167073619
+        },
+        "ns": {
+          "/": [
+            31649734,
+            32488700,
+            30428675,
+            31930703,
+            39381674,
+            33001127
+          ],
+          "/login": [
+            18431774,
+            21624183,
+            17574270,
+            18314230,
+            18660195,
+            25547805
+          ],
+          "/projects": [
+            106700920,
+            105052430,
+            96736974,
+            101460511,
+            162656639,
+            102815594
+          ],
+          "/issues": [
+            218391123,
+            157589182,
+            178390312,
+            217250325,
+            184809923,
+            165527846
+          ],
+          "/issues/1": [
+            203645600,
+            197557718,
+            247966791,
+            219648811,
+            216099182,
+            256461283
+          ],
+          "/projects/ecookbook": [
+            131269057,
+            137222817,
+            124247528,
+            83761573,
+            150942758,
+            100556422
+          ]
+        },
+        "rounds": 6,
+        "signatures": {
+          "/": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            8293,
+            2,
+            "76956fb3e0c6ec89b3b1d108e174f3b998b82c5dd924a36ed7a48eef359d5ad1"
+          ],
+          "/login": [
+            200,
+            "text/html; charset=utf-8",
+            "Redmine",
+            7366,
+            3,
+            "09c79cf872644711d606b314abe681ebfc4657c5772542ecc161dd4c4c133613"
+          ],
+          "/projects": [
+            200,
+            "text/html; charset=utf-8",
+            "Projects - Redmine",
+            18486,
+            4,
+            "a6ba9ba4940f2b169526b21e7f5e6b3c2b4c0a86bd5f8c41b1f39dbd95ec8d93"
+          ],
+          "/issues": [
+            200,
+            "text/html; charset=utf-8",
+            "Issues - Redmine",
+            36218,
+            5,
+            "d0659f8479dc9a5182fa001d954ab357c8081adcc1aa72b79d79697c001f38eb"
+          ],
+          "/issues/1": [
+            200,
+            "text/html; charset=utf-8",
+            "Bug #1: Cannot print recipes - eCookbook - Redmine",
+            27333,
+            3,
+            "29883a90752395321b754385747e25fe6a43d6b723eb5e9f30ae128ee0c69c2b"
+          ],
+          "/projects/ecookbook": [
+            200,
+            "text/html; charset=utf-8",
+            "Overview - eCookbook - Redmine",
+            14484,
+            2,
+            "3c0819f53fad90cfdbe08912a92e519d57e8ee1b6cd449f61780470e891e1aa9"
+          ]
+        },
+        "boot_cpu_ns": 2982277094,
+        "first_cpu_ns": {
+          "/": 1056969559,
+          "/login": 75477705,
+          "/projects": 498968865,
+          "/issues": 533551049,
+          "/issues/1": 675955961,
+          "/projects/ecookbook": 153181820
+        },
+        "cpu_ns": {
+          "/": [
+            31440556,
+            30627221,
+            30196339,
+            31740616,
+            32599613,
+            31347384
+          ],
+          "/login": [
+            18217932,
+            17975565,
+            17475777,
+            17914090,
+            18530945,
+            19235624
+          ],
+          "/projects": [
+            98664103,
+            98138036,
+            95556629,
+            96033632,
+            144091802,
+            99290639
+          ],
+          "/issues": [
+            165423113,
+            152108930,
+            155254848,
+            200441453,
+            155555305,
+            156236029
+          ],
+          "/issues/1": [
+            183157297,
+            183315093,
+            225182750,
+            187193721,
+            185022410,
+            230266518
+          ],
+          "/projects/ecookbook": [
+            130414059,
+            125189438,
+            122514509,
+            82463460,
+            129331142,
+            84866890
+          ]
+        },
+        "queries": [
+          11
+        ],
+        "fields": [
+          3
+        ],
+        "peak_rss_kib": 307952
+      }
+    ]
+  }
+}

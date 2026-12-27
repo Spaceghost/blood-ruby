@@ -10,6 +10,12 @@ install_adapter() {
     --install-dir /out/adapter --no-document "${artifacts[@]}"
   sha256sum "${artifacts[@]}" >"/out/$1.sha256"
 }
+native_env=(
+  BLOOD_RUBY_PRISM_LIB=/blood-ruby/libblood_ruby_prism.so
+  BLOOD_RUBY_BCRYPT_LIB=/blood-ruby/libblood_ruby_bcrypt.so
+  BLOOD_RUBY_COMMONMARKER_LIB=/blood-ruby/libblood_ruby_commonmarker.so
+  BLOOD_RUBY_NOKOGIRI_LIB=/blood-ruby/libblood_ruby_nokogiri.so
+)
 case "$1" in
   install)
     bundle install --jobs 2 --retry 2
@@ -42,10 +48,7 @@ case "$1" in
     ;;
   extensions)
     export GEM_HOME=/opt/gems/ruby/3.4.0 GEM_PATH=/opt/gems/ruby/3.4.0
-    export BLOOD_RUBY_PRISM_LIB=/blood-ruby/libblood_ruby_prism.so
-    export BLOOD_RUBY_BCRYPT_LIB=/blood-ruby/libblood_ruby_bcrypt.so
-    export BLOOD_RUBY_COMMONMARKER_LIB=/blood-ruby/libblood_ruby_commonmarker.so
-    export BLOOD_RUBY_NOKOGIRI_LIB=/blood-ruby/libblood_ruby_nokogiri.so
+    export "${native_env[@]}"
     br=/blood-ruby/blood-ruby
     for test in markdown parser password documents fragments reparent scrub; do
       file=/work/rails/$test.rb
@@ -64,6 +67,28 @@ case "$1" in
     taskset -c "$BR_CPU" ruby /work/rails/messages.rb write | taskset -c "$BR_CPU" "$br" /work/rails/messages.rb read
     taskset -c "$BR_CPU" "$br" /work/rails/messages.rb write | taskset -c "$BR_CPU" ruby /work/rails/messages.rb read
     echo "Both runtimes read each other’s signed Active Support messages."
+    ;;
+  pages)
+    export GEM_HOME=/opt/gems/ruby/3.4.0 GEM_PATH=/opt/gems/ruby/3.4.0
+    export BUNDLE_WITHOUT=development:test:minimagick ROUNDS=6
+    sha256sum /blood-ruby/blood-ruby /redmine/Gemfile.lock /work/rails/{pages.rb,container.sh} \
+      /blood-ruby/libblood_ruby_{prism,bcrypt,commonmarker,nokogiri}.so >/out/pages-build.sha256
+    for slot in 0 1 2 3; do
+      export ORDER_SLOT=$slot
+      if ((slot % 2)); then engines=(blood-ruby cruby); else engines=(cruby blood-ruby); fi
+      for engine in "${engines[@]}"; do
+        cmd=(ruby)
+        if [[ $engine == blood-ruby ]]; then
+          cmd=(env "${native_env[@]}" /blood-ruby/blood-ruby)
+        fi
+        echo "Rendering six Redmine pages with $engine, pair $((slot + 1))/4"
+        prefix="/out/pages-$engine-$slot"
+        sample=$(mktemp "$prefix.XXXXXXXX")
+        taskset -c "$BR_CPU" "${cmd[@]}" /work/rails/pages.rb "$sample" >"$prefix.log" 2>&1 &&
+          [[ -s $sample ]] || { tail -30 "$prefix.log" >&2; rm -f "$sample"; exit 1; }
+        mv "$sample" "$prefix.json"
+      done
+    done
     ;;
   database)
     export VM_GEMS=/opt/gems/ruby/3.4.0
