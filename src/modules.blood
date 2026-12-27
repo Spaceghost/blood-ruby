@@ -1,20 +1,34 @@
 namespace blood_ruby
 
-// Only rebuild chains when an ancestor changes. Ordinary method definitions
-// stay in their own tables, so later edits to a module remain visible.
-priv fn local_chain(vm: Vm, k: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let todo: Vec<(u64, bool)> = [(k, false)]
-    let seen: Map<u64, bool> = Map.new()
-    while !todo.is_empty() {
-        let (id, emit_self) = todo.pop() ?? (0, false)
-        if emit_self { out.push(id); continue }
-        if seen.contains(id) { continue }
-        seen.insert(id, true)
-        for m in vm.classes[id].mixins { todo.push((m, false)) }
-        todo.push((id, true))
-        for m in vm.classes[id].prepends { todo.push((m, false)) }
+// Insert a module's existing ancestor sequence without moving common
+// ancestors. A later branch of a diamond must not shadow a method defined
+// on an earlier branch. Continue after a shared ancestor when inserting
+// the rest of the branch.
+priv fn merge_mixin(vm: Vm, k: u64, mut order: Vec<u64>, start: u64, added: u64, prepend: bool) {
+    let at = start
+    let span = vm.classes[added].chain.len()
+    for n in 0..std.num.max(1, span) {
+        let m = if span == 0 { added } else { vm.classes[added].chain[n] }
+        let found = for i in 0..order.len() {
+            if order[i] == m {
+                if i >= at { at = i + 1 }
+                break true
+            }
+        } else { false }
+        if found { continue }
+        if !prepend && !vm.classes[k].is_module && k != vm.basic && inherits(vm, vm.classes[k].parent, m) { continue }
+        let j = order.len()
+        order.push(m)
+        while j > at { order[j] = order[j-1]; j -= 1 }
+        order[at] = m
+        at += 1
     }
+}
+
+priv fn local_chain(vm: Vm, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = [k]
+    for m in vm.classes[k].mixins { merge_mixin(vm, k, mut out, 1, m, false) }
+    for m in vm.classes[k].prepends { merge_mixin(vm, k, mut out, 0, m, true) }
     out
 }
 
@@ -22,27 +36,37 @@ priv fn rebuild_chains(mut vm: Vm) {
     vm.constants.changed()
     invalidate_calls(mut vm)
     for k in 0..vm.classes.len() {
-        if !vm.classes[k].mixins.is_empty() || !vm.classes[k].prepends.is_empty() {
+        if vm.classes[k].chain.is_empty() && (!vm.classes[k].mixins.is_empty() || !vm.classes[k].prepends.is_empty()) {
             let chain = local_chain(vm, k)
             vm.classes[k].chain = chain
         }
     }
 }
 
-// A local chain has no superclass entries. Editing a class therefore
-// changes just one chain. For a module, also refresh the classes and
-// modules that already include or prepend it, directly or transitively.
-priv fn refresh_chain(mut vm: Vm, changed: u64) {
+// The host chain records the positions at which earlier includes were
+// installed. Propagate an edit at that position, even through other modules.
+priv fn refresh_chain(mut vm: Vm, changed: u64, added: u64, prepend: bool) {
     vm.constants.changed()
     invalidate_calls(mut vm)
-    let chain = local_chain(vm, changed)
-    vm.classes[changed].chain = chain
+    let order = vm.classes[changed].chain.clone()
+    if order.is_empty() { order.push(changed) }
+    let first = order[0]
+    let position: u64 = 0
+    if !prepend {
+        while position < order.len() && order[position] != changed { position += 1 }
+        if position < order.len() { position += 1 }
+    }
+    merge_mixin(vm, changed, mut order, position, added, prepend)
+    vm.classes[changed].chain = order
     if !vm.classes[changed].is_module { return }
     for k in 0..vm.classes.len() {
-        if k != changed && vm.classes[k].chain.contains(changed) {
-            let updated = local_chain(vm, k)
-            vm.classes[k].chain = updated
-        }
+        if k == changed || !vm.classes[k].chain.contains(changed) { continue }
+        let chain = vm.classes[k].chain.clone()
+        let at: u64 = 0
+        while chain[at] != changed && !(prepend && chain[at] == first) { at += 1 }
+        if !prepend { at += 1 }
+        merge_mixin(vm, k, mut chain, at, added, prepend)
+        vm.classes[k].chain = chain
     }
 }
 
@@ -137,7 +161,7 @@ priv fn attach_module(mut vm: Vm, module_id: u64, name: str, target: Value) -> V
             vm.classes[k].prepends.push(module_id)
         }
         else { vm.classes[k].mixins.push(module_id) }
-        refresh_chain(mut vm, k)
+        refresh_chain(mut vm, k, module_id, name == "prepend_features")
     }
     .Class(module_id)
 }

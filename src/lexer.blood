@@ -362,7 +362,7 @@ priv fn scan(mut l: Scanner, s: str, depth: u64) fails { Syntax } {
         }
         if c == '`' && (l.tokens.is_empty() || (l.tokens[l.tokens.len() - 1].s != "def" &&
                 l.tokens[l.tokens.len() - 1].s != "." && l.tokens[l.tokens.len() - 1].s != ":")) {
-            // Backticks dispatch a Ruby method. There is no host shell builtin.
+            // Backticks dispatch a Ruby method, including user overrides.
             l.tokens.push(Token { kind: .Word, s: "`", line, col, space })
             l.tokens.push(Token { kind: .Op, s: "(", line, col, space: false })
             quoted(mut l, s, 'Q', false, depth)?

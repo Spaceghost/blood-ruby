@@ -172,6 +172,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.fiber_class {
         if fiber_method(mut vm, id, name, args) is .Some(value) { return value }
     }
+    if vm.status_class != NO_SLOT && name == "`" { return command_output(mut vm, args) }
     if vm.status_class != NO_SLOT && (name is "spawn" | "system") { return kernel_spawn(mut vm, args, name == "system") }
     if name == "autoload" || name == "autoload?" {
         let owner = if recv is .Class(k) && vm.classes[k].name != "Kernel" { k }

@@ -316,6 +316,19 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     }
     if name == "append_as_bytes" { return append_raw(mut vm, id, args) }
     if name == "concat" { return concat_arguments(mut vm, id, args) }
+    if name == "replace" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+        let .String(src) = implicit_string(mut vm, first) else { return .Nil }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+        if id != src {
+            vm.heap.cells[id].meta += 1
+            vm.heap.cells[id].text = vm.heap.cells[src].text.clone()
+            vm.heap.cells[id].encoding = vm.heap.cells[src].encoding
+            vm.heap.cells[id].octets = vm.heap.cells[src].octets
+        }
+        return recv
+    }
     let s = vm.heap.cells[id].text.clone()
     let needle = if first is .String(i) { vm.heap.cells[i].text.clone() } else { "" }
     match name {
@@ -358,7 +371,6 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         "lstrip" | "lstrip!" => changed_text(mut vm, id, name, ruby_strip(s, true, false)),
         "clear" => changed_text(mut vm, id, name, ""),
         "prepend" => changed_text(mut vm, id, name, "$needle$s"),
-        "replace" => changed_text(mut vm, id, name, needle),
         "delete_prefix" | "delete_prefix!" => changed_text(mut vm, id, name, s.strip_prefix(needle) ?? s.clone()),
         "delete_suffix" | "delete_suffix!" => changed_text(mut vm, id, name, s.strip_suffix(needle) ?? s.clone()),
         "chomp" | "chomp!" | "chop" | "chop!" => {

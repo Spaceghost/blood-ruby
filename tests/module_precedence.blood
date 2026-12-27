@@ -39,3 +39,72 @@ test "native module operations precede an identically named Kernel mixin" {
         p Object.new.class_exec
         "##, "[1, 2, Scope]\n:outer\n")?
 }
+test "Shared ancestors keep their lookup order when another branch includes the same module" {
+    check_ruby(r##"
+        module Tail
+          def step; [:tail]; end
+        end
+        module Group
+          include Tail
+          def step; [:group] + super; end
+        end
+        module Other
+          def step; [:other] + super; end
+        end
+        module Branch
+          include Tail
+          def step; [:branch] + super; end
+        end
+        module Band
+          include Other
+          include Tail
+          def step; [:band] + super; end
+        end
+        module Answer
+          include Tail
+        end
+        def path(klass)
+          p klass.ancestors.take_while { |v| v != Object }.map(&:name)
+        end
+        class Full
+          include Group
+          include Other
+          include Branch
+        end
+        path Full
+        p Full.new.step
+        class Short
+          include Group
+          include Band
+        end
+        path Short
+        p Short.new.step
+        class Parent
+          include Tail
+          def step; [:parent] + super; end
+        end
+        class Child < Parent
+          include Group
+          include Band
+        end
+        path Child
+        p Child.new.step
+        class Late
+          include Answer
+          include Other
+        end
+        module LateOne; end
+        module LateTwo; end
+        module Answer
+          include LateOne
+          prepend LateTwo
+        end
+        path Late
+        module Group
+          include LateTwo
+        end
+        path Full
+        path Short
+        path Child
+        "##, "[\"Full\", \"Branch\", \"Other\", \"Group\", \"Tail\"]\n[:branch, :other, :group, :tail]\n[\"Short\", \"Band\", \"Group\", \"Tail\", \"Other\"]\n[:band, :group, :tail]\n[\"Child\", \"Band\", \"Other\", \"Group\", \"Parent\", \"Tail\"]\n[:band, :other, :group, :parent, :tail]\n[\"Late\", \"Other\", \"LateTwo\", \"Answer\", \"LateOne\", \"Tail\"]\n[\"Full\", \"Branch\", \"Other\", \"Group\", \"LateTwo\", \"Tail\"]\n[\"Short\", \"Band\", \"Group\", \"LateTwo\", \"Tail\", \"Other\"]\n[\"Child\", \"Band\", \"Other\", \"Group\", \"LateTwo\", \"Parent\", \"Tail\"]\n")?
+}

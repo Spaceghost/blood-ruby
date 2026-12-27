@@ -96,3 +96,12 @@ test "match objects keep their regexp alive through cache compaction" {
         p /(?'n'no)(?'n'yes)/.match("noyes").named_captures
         "##, "[[\"outer\", \"inner\", \"x\"], \"ab\", \"b\", nil, nil, {x: nil}]\n[\"!\", \"ab\", \"ab\", [\"ab\", \"b\", nil]]\n[\"xx\", \"x\"]\n{\"n\" => \"yes\"}\n")?
 }
+test "Anchor escapes in character classes match literal letters and backspace" {
+    check_ruby(r##"
+        p ["@","A","a","", "E", "\n"].map { |s| /[@\A]/.match?(s) }
+        p "@<a href=\"mailto:a\">Mail</a>".gsub(%r{[@\A]<a href="mailto:(.*?)">(.*?)</a>}) { "@#{$1}" }
+        p %w[A B G K Z z X].map { |x| [x, /[\A\B\G\K\Z\z]/.match?(x)] }
+        p [/\Afoo\z/.match?("foo"), /\Afoo\z/.match?("\nfoo"), /[^\A]/.match?("x")]
+        p /[\b]/.match?("\b")
+        "##, "[true, true, false, false, false, false]\n\"@a\"\n[[\"A\", true], [\"B\", true], [\"G\", true], [\"K\", true], [\"Z\", true], [\"z\", true], [\"X\", false]]\n[true, false, true]\ntrue\n")?
+}

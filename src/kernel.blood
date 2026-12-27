@@ -107,11 +107,11 @@ priv fn copy_singleton(mut vm: Vm, original: u64, obj: Value) -> u64 {
     klass.frozen = false
     klass.name = ""
     klass.eigen = NO_SLOT
-    klass.chain.clear()
+    for pos in 0..klass.chain.len() {
+        if klass.chain[pos] == original { klass.chain[pos] = id }
+    }
     vm.classes.push(klass)
     copy_constants(mut vm, original, id)
-    let chain = local_chain(vm, id)
-    vm.classes[id].chain = chain
     id
 }
 
@@ -130,7 +130,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if (name is "status" | "success?") && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.system_exit_class) { return true }
     if name == "path" && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.load_error_class) { return true }
     if obj is .Object(id) && struct_layout(vm, vm.heap.cells[id].klass) != NO_SLOT &&
-       (name is "deconstruct" | "deconstruct_keys") { return true }
+       (name is "deconstruct" | "deconstruct_keys" | "dig") { return true }
     if name == "sqrt" && obj is .Class(k) && vm.classes[k].name == "Integer" { return true }
     if name == "try_convert" && obj is .Class(k) && !conversion_method(vm.classes[k].name).is_empty() { return true }
     if obj is .Object(i) && vm.heap.cells[i].klass == vm.io_class &&
@@ -150,7 +150,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if obj == .Class(vm.encoding_class) && (name is "aliases" | "compatible?" | "name_list" | "list" |
        "locale_charmap" | "default_external" | "default_external=" | "default_internal" | "default_internal=" | "find") { return true }
     if obj is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class && (name is "name" | "names" | "ascii_compatible?" | "dummy?") { return true }
-    if is_regexp(vm, obj) && (name is "encoding" | "fixed_encoding?" | "source" | "options" | "casefold?" | "match" | "match?" | "names" | "named_captures") { return true }
+    if is_regexp(vm, obj) && (name is "=~" | "encoding" | "fixed_encoding?" | "source" | "options" | "casefold?" | "match" | "match?" | "names" | "named_captures") { return true }
     if obj is .Hash(_) && (name is "default" | "default=" | "default_proc" | "default_proc=" | "compact" | "compact!" | "slice" | "except" | "fetch_values" | "values_at") { return true }
     if obj == .Class(vm.kernel) && listed_native(kernel_functions(), name) { return true }
     if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }
@@ -319,8 +319,20 @@ priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRunti
         }
     }
     if name == "String" {
-        let text = show_value(vm, first, false)
-        return string_value(mut vm.heap, text)
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        // An existing String already satisfies the conversion, including
+        // subclasses and strings holding bytes in a non-UTF-8 encoding.
+        if first is .String(_) { return first }
+        for method in ["to_str", "to_s"] {
+            let result = if method == "to_str" { conversion(mut vm, first, method) ?? Value.Nil }
+                         else { send_named(mut vm, first, method, []) }
+            if vm.signal.kind != .Normal { return .Nil }
+            if result is .String(_) { return result }
+            if method == "to_str" && result == .Nil { continue }
+            let source = class_name(vm, first)
+            let target = class_name(vm, result)
+            return problem(mut vm, "TypeError", "can't convert $source to String ($source#$method gives $target)")
+        }
     }
     if name == "Array" {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
@@ -347,14 +359,36 @@ priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRunti
 }
 
 priv fn dig(mut vm: Vm, recv: Value, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() { return problem(mut vm, "ArgumentError", "wrong number of arguments (given 0, expected 1+)") }
     let item = recv
-    for arg in args {
+    for i in 0..args.len() {
+        // A nested receiver can override dig, even on a Hash subclass.
+        // Consume the first key here so an override calling super progresses.
+        if i > 0 {
+            vm.roots.push(item)
+            if vm.code.symbols.lookup("dig") is .Some(sym) {
+                if find_method(vm, item, sym) is .Some(method) {
+                    return invoke_method(mut vm, method, item, args[i..], .Nil)
+                }
+                if native_hidden(vm, item, sym) { return problem(mut vm, "TypeError", "${class_name(vm, item)} does not have #dig method") }
+            }
+        }
+        let arg = args[i]
         if item is .Hash(id) {
             item = hash_read(mut vm, id, arg)
         } else if item is .Array(_) {
-            item = index_read(mut vm, item, arg, .Nil)
+            let key = implicit_int(mut vm, arg)
+            if vm.signal.kind != .Normal { return .Nil }
+            item = index_read(mut vm, item, key, .Nil)
+        } else if item is .Object(id) && struct_layout(vm, vm.heap.cells[id].klass) != NO_SLOT {
+            let k = struct_layout(vm, vm.heap.cells[id].klass)
+            let key = if arg is .String(_) | .Symbol(_) { arg } else { implicit_int(mut vm, arg) }
+            if vm.signal.kind != .Normal { return .Nil }
+            let pos = member_index(vm, k, key)
+            if pos >= vm.classes[k].members.len() { return .Nil }
+            item = get_field(vm, item, vm.classes[k].members[pos].field)
         } else {
-            return problem(mut vm, "TypeError", "value does not have a dig method")
+            return problem(mut vm, "TypeError", "${class_name(vm, item)} does not have #dig method")
         }
         if item == .Nil || vm.signal.kind != .Normal { return .Nil }
     }
@@ -605,7 +639,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         "to_f" if recv == .Nil => .Some(.Float(0.0)),
         "to_a" if recv == .Nil => .Some(array_value(mut vm.heap, [])),
         "to_h" if recv == .Nil => .Some(.Hash(alloc(mut vm.heap, Cell {}))),
-        "dig" if recv is .Array(_) | .Hash(_) => .Some(dig(mut vm, recv, args)),
+        "dig" if (recv is .Array(_) | .Hash(_)) || (recv is .Object(id) && struct_layout(vm, vm.heap.cells[id].klass) != NO_SLOT) => .Some(dig(mut vm, recv, args)),
         _ => .None,
     }
 }

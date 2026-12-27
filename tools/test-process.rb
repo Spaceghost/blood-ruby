@@ -25,6 +25,45 @@ compare = lambda do |name, code|
   checks += 1
 end
 
+compare.call("command substitution, interpolation, exit status and coercion", <<~'RUBY')
+  who = "ruby"
+  out = `printf 'hello %s\\n' #{who}`
+  p [out, out.encoding, $?.exitstatus]
+  p [%x{printf foo | tr f F}, $?.exitstatus]
+  p [`printf ok; exit 3`, $?.exitstatus]
+  p [`true`, $?.success?]
+  p Kernel.private_method_defined?(:"`")
+  obj = Object.new
+  def obj.to_str; "printf obj"; end
+  p send(:"`", obj)
+  begin
+    send(:"`", [])
+  rescue => e
+    p e.class
+  end
+  begin
+    `does-not-exist-br-ctr-13`
+  rescue => e
+    p [e.class, $?&.exitstatus]
+  end
+RUBY
+
+compare.call("failed command substitution and popen replace the last child status", <<~'RUBY')
+  system("true")
+  begin; IO.popen(["nonexistent-test-exec-br-1349"]); rescue => e; p [e.class, $?&.exitstatus]; end
+  system("true")
+  begin; `not-a-test-one-br-1349`; rescue => e; p [e.class, $?&.exitstatus]; end
+  system("true")
+  begin; send(:"`", "invalid\0cmd"); rescue => e; p [e.class, $?&.exitstatus]; end
+  system("true")
+  begin; out = send(:"`", "");p out; rescue => e; p [e.class, $?&.exitstatus]; end
+RUBY
+
+compare.call("command substitution drains more than one pipe buffer", <<~'RUBY')
+  out = `head -c 160000 /dev/zero`
+  p [out.bytesize, out.getbyte(0), out.getbyte(-1), $?.success?]
+RUBY
+
 compare.call("literal arguments, EOF and exit status", <<~'RUBY')
   p [Process.last_status, $?]
   io = IO.popen(["/bin/echo", "foo bar", "$HOME", "a;b"])

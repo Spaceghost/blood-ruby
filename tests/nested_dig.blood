@@ -1,0 +1,40 @@
+namespace blood_ruby
+
+test "Nested lookups pass remaining keys to overrides and support Struct members" {
+    check_ruby(r##"
+        class Parameters
+          def dig(*parts)
+            GC.start
+            [:delegated,parts]
+          end
+        end
+        class HashWithAliases < Hash
+          def dig(first, *rest)
+            super(first.to_s, *rest)
+          end
+        end
+        class Card < Array
+          def dig(i, *rest)
+            super(i+1, *rest)
+          end
+        end
+        pair = Struct.new(:cost, :label)
+        a = HashWithAliases.new
+        a["uploads"] = Card.new([:unused, pair.new(7, "fixed")])
+        p [a.dig(:uploads,0,:cost), {issue:a}.dig(:issue,:uploads,0,:label)]
+        p({issue: Parameters.new}.dig(:issue,:uploads,0,:name))
+        p [a.dig(:uploads,0,:old),a.dig(:uploads,-2,3)]
+        p({x:[pair.new(nil,nil)]}.dig(:x,0,:cost,:unknown))
+        p [pair.new(1,2).dig(-1),pair.new(1,2).dig("label")]
+        fallback=Hash.new{|h,k| {k => Parameters.new}}
+        p fallback.dig(:x,:x,:body)
+        p [a.respond_to?(:dig),pair.new.respond_to?(:dig), [].respond_to?(:dig)]
+        [-> {[].dig},-> {{}.dig},-> {[1].dig("0")},-> {{a:false}.dig(:a,:b)},-> {pair.new.dig}].each do |b|
+          begin
+            p b.call
+          rescue => e
+            p [e.class,e.message]
+          end
+        end
+        "##, "[7, \"fixed\"]\n[:delegated, [:uploads, 0, :name]]\n[nil, nil]\nnil\n[2, 2]\n[:delegated, [:body]]\n[true, true, true]\n[ArgumentError, \"wrong number of arguments (given 0, expected 1+)\"]\n[ArgumentError, \"wrong number of arguments (given 0, expected 1+)\"]\n[TypeError, \"no implicit conversion of String into Integer\"]\n[TypeError, \"FalseClass does not have #dig method\"]\n[ArgumentError, \"wrong number of arguments (given 0, expected 1+)\"]\n")?
+}

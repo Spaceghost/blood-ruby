@@ -192,3 +192,49 @@ test "No-argument encode and encode! honor the default internal encoding" {
         end
         "##, "[[226, 128, 168], true, [226, 128, 168], false]\n[nil, \"UTF-8\", \"UTF-8\", [207, 128], true, [207, 128]]\n[nil, \"ASCII-8BIT\", \"ASCII-8BIT\", [255], true, [255]]\n[nil, \"UTF-8\", \"UTF-8\", [255], true, [255]]\n[\"US-ASCII\", \"UTF-8\", \"US-ASCII\", [63], true, [63]]\n[\"US-ASCII\", \"ASCII-8BIT\", \"US-ASCII\", [63], true, [63]]\n[\"US-ASCII\", \"UTF-8\", \"US-ASCII\", [63], true, [63]]\n[\"UTF-8\", \"UTF-8\", \"UTF-8\", [207, 128], true, [207, 128]]\n[\"UTF-8\", \"ASCII-8BIT\", \"UTF-8\", [239, 191, 189], true, [239, 191, 189]]\n[\"UTF-8\", \"UTF-8\", \"UTF-8\", [255], true, [255]]\nFrozenError\nTypeError\n[239, 191, 189]\n")?
 }
+test "Kernel String preserves byte encodings and honors to_str before to_s" {
+    check_ruby(r##"
+        class Headers < String
+          def to_str
+            raise "skip existing string"
+          end
+        end
+        raw = Headers.new("\xaa\xac\xbaA".b.force_encoding("Big5"))
+        p [String(raw).equal?(raw), String(raw).encoding.name, String(raw).bytes]
+        p [String(nil), String(123), String(:tag), String([1, 2])]
+        x = Object.new
+        def x.to_str; nil; end
+        def x.to_s; "from_s"; end
+        p String(x)
+        def x.to_str; "\xFF".b; end
+        p [String(x).encoding.name, String(x).bytes]
+        y = Object.new
+        def y.to_str; 3; end
+        z = Object.new
+        def z.to_s; nil; end
+        [-> {String(y)}, -> {String(z)}, -> {String()}, -> {String(1,2)}].each do |b|
+         begin
+           p b.call
+         rescue => e
+           p [e.class,e.message]
+         end
+        end
+        "##, "[true, \"Big5\", [170, 172, 186, 65]]\n[\"\", \"123\", \"tag\", \"[1, 2]\"]\n\"from_s\"\n[\"ASCII-8BIT\", [255]]\n[TypeError, \"can't convert Object to String (Object#to_str gives Integer)\"]\n[TypeError, \"can't convert Object to String (Object#to_s gives NilClass)\"]\n[ArgumentError, \"wrong number of arguments (given 0, expected 1)\"]\n[ArgumentError, \"wrong number of arguments (given 2, expected 1)\"]\n")?
+}
+test "Replacing a string copies its encoding after coercion and preserves identity" {
+    check_ruby(r##"
+        str = "before".b
+        obj = Object.new
+        def obj.to_str; GC.start; "🍒"; end
+        p [str.replace(obj).equal?(str), str.bytes, str.encoding.name, str.length]
+        p [str.replace(str).equal?(str), str.bytes, str.encoding.name, str.length]
+        p [str.replace("\xFF".b).equal?(str), str.bytes, str.encoding.name, str.length]
+        [-> { str.replace(4) }, -> { str.replace }, -> { str.replace("a","b") }, -> { "f".freeze.replace(nil) }].each do |b|
+          begin
+            b.call
+          rescue => e
+            p e.class
+          end
+        end
+        "##, "[true, [240, 159, 141, 146], \"UTF-8\", 1]\n[true, [240, 159, 141, 146], \"UTF-8\", 1]\n[true, [255], \"ASCII-8BIT\", 1]\nTypeError\nArgumentError\nArgumentError\nFrozenError\n")?
+}

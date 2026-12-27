@@ -147,3 +147,9 @@ test "Extended matcher state does not leak between capture layouts and block cal
         p samples.uniq
         "##, "[[[\"p2.3\", \"p\", \"2\", \".\", \"3\"], \"toab toab\", false, nil, true], [[\"a17\", \"a\", \"17\", nil, nil], \"toab toab\", false, nil, true]]\n")?
 }
+test "Regexp exposes its match operator to reflection and public_send" {
+    check_ruby(r##"
+        p [/ab/.respond_to?(:=~), Regexp.public_method_defined?(:=~), /ab/.method(:=~).owner]
+        p [/ab/.public_send(:=~, "aab"), /ab/.public_send(:=~, "xyz")]
+        "##, "[true, true, Regexp]\n[1, nil]\n")?
+}

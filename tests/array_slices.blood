@@ -85,3 +85,20 @@ test "a coercion can freeze the receiver before a nonempty cut" {
         p a.slice!(1,2).first.equal?(a), a
         "##, "FrozenError\n[1, 2, 3]\n[]\n[1]\ntrue\n[0]\n")?
 }
+test "Array membership compares elements in receiver order and requires one argument" {
+    check_ruby(r##"
+        p [[:red,:blue].member?(:blue),[].member?(nil),[3].member?(3.0)]
+        x = Object.new
+        def x.==(other)
+          other == :custom
+        end
+        p [x].member?(:custom)
+        [-> { [].include? }, -> { [].member?(1,2) }].each do |op|
+          begin
+            op.call
+          rescue => e
+            p [e.class,e.message]
+          end
+        end
+        "##, "[true, false, true]\ntrue\n[ArgumentError, \"wrong number of arguments (given 0, expected 1)\"]\n[ArgumentError, \"wrong number of arguments (given 2, expected 1)\"]\n")?
+}

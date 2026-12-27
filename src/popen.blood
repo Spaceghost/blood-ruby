@@ -143,7 +143,10 @@ priv fn io_popen(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs
     }
     reap_closed(mut vm)
     connect_child(mut cmd, mut stream) catch {
-        std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, cmd.program) }
+        std.sys.IoError { kind, .. } => {
+            let _ = remember_status(mut vm, -1, 127*256)
+            return file_problem(mut vm, kind, cmd.program)
+        }
     }
     vm.children.insert(stream.child, true)
     let id = alloc(mut vm.heap, Cell { klass: k, channel: true, text: "<pipe>" })
@@ -157,6 +160,21 @@ priv fn io_popen(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs
     let _ = close_stream(mut vm, id)
     vm.roots.truncate(top)
     value
+}
+
+// Command substitution uses the same descriptor and child lifetime rules
+// as a read-only IO.popen. Drain the pipe before waiting, even if the child
+// produces more data than the kernel pipe buffer can hold.
+priv fn command_output(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .String(command) = implicit_string(mut vm, args[0]) else { return .Nil }
+    let _ = remember_status(mut vm, 0, 0)
+    vm.roots.push(.String(command))
+    let .Object(id) = io_popen(mut vm, vm.io_class, [.String(command)], .Nil) else { return .Nil }
+    vm.roots.push(.Object(id))
+    let result = stream_read(mut vm, id, "read", [])
+    let _ = close_stream(mut vm, id)
+    result
 }
 
 priv fn close_duplex(mut vm: Vm, id: u64, stream: OpenStream, writing: bool) -> Value needs { std.sys.Fs } {

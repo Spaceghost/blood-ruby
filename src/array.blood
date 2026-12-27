@@ -347,7 +347,9 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
             let pos = offset(n, int_or(first, std.i64.MIN))
             if pos < n { vm.heap.cells[id].items.remove(pos) ?? .Nil } else { .Nil }
         },
-        "include?" | "index" | "rindex" | "delete" => {
+        "include?" | "member?" | "index" | "rindex" | "delete" => {
+            let membership = name is "include?" | "member?"
+            if membership && args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
             let found = Value.Nil
             for i in 0..n {
                 let idx = if name == "rindex" || name == "delete" { n - i - 1 } else { i }
@@ -357,12 +359,12 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
                          else { ruby_equal(mut vm, v, first, false) }
                 if vm.signal.kind != .Normal { return .Nil }
                 if ok {
-                    if name == "include?" { return .True }
+                    if membership { return .True }
                     if name != "delete" { return .Int(idx.to_i64()) }
                     found = vm.heap.cells[id].items.remove(idx) ?? .Nil
                 }
             }
-            if name == "include?" { .False } else { found }
+            if membership { .False } else { found }
         },
         "join" => {
             if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }

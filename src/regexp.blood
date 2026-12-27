@@ -560,6 +560,15 @@ priv fn matcher_options(text: str) -> str {
         let c = text.byte(i)
         if c == '\\' {
             let d = byte_at(text, i+1)
+            // Anchors inside a character class are literal letters, except
+            // for \b, which denotes a backspace instead of a word boundary.
+            if bracket && (d is 'A' | 'B' | 'G' | 'K' | 'Z' | 'z' | 'b') {
+                out.push(text[start..i])
+                if d == 'b' { out.push("\\x08") } else { out.push(text[i+1..i+2]) }
+                i += 2
+                start = i
+                continue
+            }
             if (d == 'p' || d == 'P') && byte_at(text, i+2) == '{' {
                 let negated = byte_at(text, i+3) == '^'
                 let begin = if negated { i+4 } else { i+3 }
