@@ -12,3 +12,52 @@ test "Binary JSON documents and keys carry UTF-8 bytes" {
         begin JSON.generate("\xff".b); rescue => e; p e.class; end
         "##, "[\"ASCII-8BIT\", \"Redmine · issue 12\", [\"文章\", \"💎\"], \"UTF-8\"]\n[[195, 169], \"UTF-8\"]\n\"{\\\"note\\\":\\\"Redmine · issue 12\\\",\\\"café\\\":[\\\"文章\\\",\\\"💎\\\"]}\"\n\"\\\"é\\\"\"\nJSON::GeneratorError\n")?
 }
+test "JSON pretty generation follows compact, empty and nested Ruby conventions" {
+    check_ruby(r##"
+        require "json"
+        p [JSON.respond_to?(:parse),JSON.respond_to?(:generate),JSON.respond_to?(:pretty_generate), JSON.respond_to?(:[])]
+        p [JSON.pretty_generate([]),JSON.pretty_generate({}), JSON.pretty_generate(nil)]
+        map = {"imports" => { "demo"=>"application.js", "app" => "/assets/issue#12" }, "metadata"=>{"name"=>"café","links"=>["1", nil, true, 152, -35], "none"=>{}}}
+        p JSON.pretty_generate(map)
+        p JSON.pretty_generate([1, [], {x: "a", y: [1,2]}])
+        p JSON.pretty_generate(map, indent: "\t", space: "", object_nl: "", array_nl: "\n")
+        p JSON.generate(map, indent: " ", space_before: " ", space: " ", array_nl: "\n",object_nl: "\n")
+        p JSON[JSON[map]] == map
+        p JSON.parse('{"a":{"b":42}}',symbolize_names:true)
+        begin JSON.pretty_generate([Float::INFINITY]);rescue => e;p e.class;end
+        refs=[]; refs << refs
+        begin JSON.pretty_generate(refs);rescue => e;p e.class;end
+        "##, "[true, true, true, true]\n[\"[]\", \"{}\", \"null\"]\n\"{\\n  \\\"imports\\\": {\\n    \\\"demo\\\": \\\"application.js\\\",\\n    \\\"app\\\": \\\"/assets/issue#12\\\"\\n  },\\n  \\\"metadata\\\": {\\n    \\\"name\\\": \\\"café\\\",\\n    \\\"links\\\": [\\n      \\\"1\\\",\\n      null,\\n      true,\\n      152,\\n      -35\\n    ],\\n    \\\"none\\\": {}\\n  }\\n}\"\n\"[\\n  1,\\n  [],\\n  {\\n    \\\"x\\\": \\\"a\\\",\\n    \\\"y\\\": [\\n      1,\\n      2\\n    ]\\n  }\\n]\"\n\"{\\t\\\"imports\\\":{\\t\\t\\\"demo\\\":\\\"application.js\\\",\\t\\t\\\"app\\\":\\\"/assets/issue#12\\\"},\\t\\\"metadata\\\":{\\t\\t\\\"name\\\":\\\"café\\\",\\t\\t\\\"links\\\":[\\n\\t\\t\\t\\\"1\\\",\\n\\t\\t\\tnull,\\n\\t\\t\\ttrue,\\n\\t\\t\\t152,\\n\\t\\t\\t-35\\n\\t\\t],\\t\\t\\\"none\\\":{}}}\"\n\"{\\n \\\"imports\\\" : {\\n  \\\"demo\\\" : \\\"application.js\\\",\\n  \\\"app\\\" : \\\"/assets/issue#12\\\"\\n },\\n \\\"metadata\\\" : {\\n  \\\"name\\\" : \\\"café\\\",\\n  \\\"links\\\" : [\\n   \\\"1\\\",\\n   null,\\n   true,\\n   152,\\n   -35\\n  ],\\n  \\\"none\\\" : {}\\n }\\n}\"\ntrue\n{a: {b: 42}}\nJSON::GeneratorError\nJSON::NestingError\n")?
+}
+test "JSON state supplies reusable generator options and to_json" {
+    check_ruby(r##"
+        require "json"
+        s = JSON::State.new(space: " ", indent: "--", array_nl: "\n")
+        p [s.class.name, JSON::State.from_state(s).equal?(s), s.space, s[:indent], s.object_nl, s.array_nl]
+        p s.generate([1,2, {tag: "br"}])
+        p JSON.generate({key: [1,2]}, s)
+        p [["one", 2].to_json, {ok:true}.to_json, "note".to_json, :test.to_json]
+        p [JSON::State.new.max_nesting, s.depth, s.ascii_only?,s.allow_nan?]
+        s[:space] = "  "
+        p s.generate({ok: true})
+        p s.configure(space: " ").equal?(s)
+        p [JSON::State.from_state({space: " "}).space,s.to_h[:indent],s.to_h[:space]]
+        p [JSON('{"a":1}'), JSON(a:1)]
+        "##, "[\"JSON::Ext::Generator::State\", true, \" \", \"--\", \"\", \"\\n\"]\n\"[\\n--1,\\n--2,\\n--{----\\\"tag\\\": \\\"br\\\"}\\n]\"\n\"{--\\\"key\\\": [\\n----1,\\n----2\\n--]}\"\n[\"[\\\"one\\\",2]\", \"{\\\"ok\\\":true}\", \"\\\"note\\\"\", \"\\\"test\\\"\"]\n[100, 0, false, false]\n\"{--\\\"ok\\\":  true}\"\ntrue\n[\" \", \"--\", \" \"]\n[{\"a\" => 1}, \"{\\\"a\\\":1}\"]\n")?
+}
+test "JSON generator bounds nesting and escapes astral codepoints" {
+    check_ruby(r##"
+        require "json"
+        p JSON.generate({café: %w[視 ō 💎]},ascii_only:true)
+        p JSON.generate([Float::NAN,Float::INFINITY,-Float::INFINITY], allow_nan:true)
+        p JSON.generate({a: [1]}, depth:2, indent:"-")
+        p JSON.generate([[]],max_nesting:false)
+        [1,0,2].each do |n|
+          [1,[],[1],[[]], {"a"=>{}},[[[1]]]].each do |obj|
+            begin p JSON.generate(obj, max_nesting:n); rescue => e; p e.class; end
+          end
+        end
+        p JSON::NestingError.superclass
+        p [JSON::State.new(max_nesting:false).max_nesting,JSON::State.new(max_nesting:nil).max_nesting]
+        "##, "\"{\\\"caf\\\\u00e9\\\":[\\\"\\\\u8996\\\",\\\"\\\\u014d\\\",\\\"\\\\ud83d\\\\udc8e\\\"]}\"\n\"[NaN,Infinity,-Infinity]\"\n\"{---\\\"a\\\":[----1]}\"\n\"[[]]\"\n\"1\"\n\"[]\"\n\"[1]\"\nJSON::NestingError\nJSON::NestingError\nJSON::NestingError\n\"1\"\n\"[]\"\n\"[1]\"\n\"[[]]\"\n\"{\\\"a\\\":{}}\"\n\"[[[1]]]\"\n\"1\"\n\"[]\"\n\"[1]\"\n\"[[]]\"\n\"{\\\"a\\\":{}}\"\nJSON::NestingError\nJSON::ParserError\n[0, 0]\n")?
+}
