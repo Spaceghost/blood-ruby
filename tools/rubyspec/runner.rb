@@ -4,7 +4,6 @@
 # independent of the built-in formatters and their extra dependencies.
 require "mspec"
 require "mspec/utils/script"
-require "json"
 
 # MSpec's numeric helper raises for engines absent from its built-in list.
 # Blood Ruby uses a full signed i64 before promoting to arbitrary precision.
@@ -73,6 +72,9 @@ class BloodRubySpecReport
   end
 
   def emit
+    # Requiring json installs to_json on Object. Keep reporter dependencies
+    # out of the ancestor chains and feature lists seen by examples.
+    require "json"
     @errors << ["unfinished example", @current[0]] if @current
     # Write after MSpec finishes. The parent also checks the exit status,
     # which catches exceptions from at_exit and incomplete VM runs.
