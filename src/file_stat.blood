@@ -31,10 +31,17 @@ priv extern service PosixFiles {
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
     fn umask(mode: u32) -> u32 = "umask"
+    fn clock_time(id: i32, mut stamp: std.os.Timespec) -> i32 = "clock_gettime"
+    fn clock_resolution(id: i32, mut stamp: std.os.Timespec) -> i32 = "clock_getres"
+    fn clock_cpu() -> i64 = "clock"
+    fn clock_ticks(@ptr mut buf: [i64]) -> i64 = "times"
     fn sysconf(key: i32) -> i64 = "sysconf"
     fn usage(who: i32, @ptr mut buf: [i64]) -> i32 fails { std.os.Errno } = "getrusage"
     fn entropy(mut buffer: [u8]) -> i32 fails { std.os.Errno } = "getentropy"
 }
+
+@derive(Copy, Eq)
+priv enum CompatClock { Usage, Cpu, ProcessTicks, ElapsedTicks }
 
 priv service HostFiles {
     fn document(req: DocumentCall, path: str, input: [u8]) -> (u64, i32, Vec<u8>)
@@ -61,6 +68,8 @@ priv service HostFiles {
     fn chdir(path: str) fails { std.sys.IoError }
     fn chmod(path: str, descriptor: Option<i32>, mode: u32) fails { std.sys.IoError }
     fn umask(mode: u32) -> Option<u32>
+    fn clock_read(id: i32, resolution: bool) -> Option<i64>
+    fn compat_clock(which: CompatClock, resolution: bool) -> Option<i64>
     fn cpu_times() -> Vec<f64>
     fn sysconf(key: i32) -> Option<i64>
     fn entropy(n: u64) -> Vec<u8> fails { std.sys.IoError }
@@ -217,6 +226,35 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, std.sys.ProcSys, PosixF
         sqlite_native(op, request, input)
     }
     fn sqlite_drop(slot: SqlHandle) { PosixFiles.sqlite_drop(slot.handle, slot.resource) }
+    fn clock_read(id: i32, resolution: bool) -> Option<i64> {
+        let stamp = std.os.Timespec { sec: 0, nsec: 0 }
+        let status = if resolution { PosixFiles.clock_resolution(id, mut stamp) } else { PosixFiles.clock_time(id, mut stamp) }
+        if status != 0 { return .None }
+        .Some(stamp.sec * 1000000000 + stamp.nsec)
+    }
+    fn compat_clock(which: CompatClock, resolution: bool) -> Option<i64> {
+        // Ruby also exposes older Linux sources as symbolic clock names.
+        // getrusage and clock count microseconds. times counts USER_HZ ticks.
+        if which == .Usage {
+            if resolution { return .Some(1000) }
+            let buf: Vec<i64> = Vec.filled(18, 0)
+            let _ = PosixFiles.usage(0, mut buf[0..18]) catch { std.os.Errno { .. } => return .None }
+            return .Some((buf[0] + buf[2]) * 1000000000 + (buf[1] + buf[3]) * 1000)
+        }
+        if which == .Cpu {
+            if resolution { return .Some(1000) }
+            let us = PosixFiles.clock_cpu()
+            return if us == -1 { .None } else { .Some(us * 1000) }
+        }
+        let rate = PosixFiles.sysconf(2) // _SC_CLK_TCK
+        if rate <= 0 { return .None }
+        if resolution { return .Some(1000000000 / rate) }
+        let tms: Vec<i64> = Vec.filled(4, 0)
+        let elapsed = PosixFiles.clock_ticks(mut tms[0..4])
+        if elapsed == -1 { return .None }
+        let ticks = if which == .ProcessTicks { tms[0] + tms[1] } else { elapsed }
+        .Some(ticks / rate * 1000000000 + ticks % rate * 1000000000 / rate)
+    }
     fn cpu_times() -> Vec<f64> {
         let times: Vec<f64> = []
         if !(std.os.target() is .Linux) { return times }
@@ -335,6 +373,8 @@ pub layer HostFiles.Memory: HostFiles {
     fn chdir(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn chmod(path: str, _descriptor: Option<i32>, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn umask(_mode: u32) -> Option<u32> { .None }
+    fn clock_read(_id: i32, _resolution: bool) -> Option<i64> { .None }
+    fn compat_clock(_which: CompatClock, _resolution: bool) -> Option<i64> { .None }
     fn cpu_times() -> Vec<f64> { [] }
     fn sysconf(_key: i32) -> Option<i64> { .None }
     fn entropy(_n: u64) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "getentropy") }

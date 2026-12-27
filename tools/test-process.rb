@@ -317,6 +317,34 @@ compare.call("waiting lets another thread signal a running child", <<~'RUBY')
   p [waited == pid, status.signaled?, status.termsig]
 RUBY
 
+compare.call("Linux clocks, resolution, time units and coercion", <<~'RUBY')
+  names = %w[REALTIME MONOTONIC PROCESS_CPUTIME_ID THREAD_CPUTIME_ID MONOTONIC_RAW REALTIME_COARSE MONOTONIC_COARSE BOOTTIME TAI]
+  clocks = names.map { |name| Process.const_get("CLOCK_" + name) }
+  p clocks.all? { |id| Process.clock_gettime(id).is_a?(Float) && Process.clock_getres(id) > 0 }
+  p clocks.all? { |id| Process.clock_getres(id, :hertz) > 0 && Process.clock_gettime(id, :nanosecond).is_a?(Integer) }
+  id = Process::CLOCK_PROCESS_CPUTIME_ID
+  start = Process.clock_gettime(id, :nanosecond)
+  200.times { |i| i * i }
+  p Process.clock_gettime(id, :nanosecond) >= start
+  %w[GETTIMEOFDAY_BASED_CLOCK_REALTIME TIME_BASED_CLOCK_REALTIME GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID
+     CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID TIMES_BASED_CLOCK_MONOTONIC].each do |key|
+    p [Process.clock_gettime(key.to_sym) >= 0, Process.clock_getres(key.to_sym, :nanosecond)]
+  end
+  class ProbeClock
+    def to_int
+      2
+    end
+  end
+  p Process.clock_gettime(ProbeClock.new).is_a?(Float)
+  [[nil], [:bad], [id, :hertz], [id, "second"], [1 << 33]].each do |args|
+    begin
+      p Process.clock_gettime(*args)
+    rescue => e
+      p e.class
+    end
+  end
+RUBY
+
 compare.call("per-process CPU times", <<~'RUBY')
   p Process::Tms.members
   p [Process::Tms < Struct, Process.respond_to?(:times)]

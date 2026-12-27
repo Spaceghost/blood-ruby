@@ -38,7 +38,16 @@ priv fn process_field(field: str, radix: u8) -> Option<i64> needs { std.sys.Fs }
 }
 
 priv fn init_process_times(mut vm: Vm, methods: u64) {
-    native_methods(mut vm, methods, "times", .Public)
+    native_methods(mut vm, methods, "times clock_getres", .Public)
+    vm.constants.insert("Process::CLOCK_PROCESS_CPUTIME_ID", .Int(2))
+    vm.constants.insert("Process::CLOCK_THREAD_CPUTIME_ID", .Int(3))
+    vm.constants.insert("Process::CLOCK_MONOTONIC_RAW", .Int(4))
+    vm.constants.insert("Process::CLOCK_REALTIME_COARSE", .Int(5))
+    vm.constants.insert("Process::CLOCK_MONOTONIC_COARSE", .Int(6))
+    vm.constants.insert("Process::CLOCK_BOOTTIME", .Int(7))
+    vm.constants.insert("Process::CLOCK_REALTIME_ALARM", .Int(8))
+    vm.constants.insert("Process::CLOCK_BOOTTIME_ALARM", .Int(9))
+    vm.constants.insert("Process::CLOCK_TAI", .Int(11))
     let parent = vm.struct_class
     let k = create_class(mut vm, "Process::Tms", parent, false)
     let fields: Vec<str> = ["utime", "stime", "cutime", "cstime"]
@@ -50,6 +59,40 @@ priv fn init_process_times(mut vm: Vm, methods: u64) {
         write_method(mut vm, k, key, Method { kind: .Reader, owner: k, id: field })
         write_method(mut vm, k, writer, Method { kind: .Writer, owner: k, id: field })
     }
+}
+
+priv fn process_clock(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() || args.len() > 2 { return problem(mut vm, "ArgumentError", "expected a clock and optional unit") }
+    let clock = args[0]
+    let res = name == "clock_getres"
+    let reading: Option<i64> = .None
+    if clock is .Symbol(_) {
+        let text = method_text(vm, clock)
+        if text == "GETTIMEOFDAY_BASED_CLOCK_REALTIME" { reading = .Some(if res { 1000 } else { realtime_ns() / 1000 * 1000 }) }
+        else if text == "TIME_BASED_CLOCK_REALTIME" { reading = .Some(if res { 1000000000 } else { realtime_ns() / 1000000000 * 1000000000 }) }
+        else if std.os.target() is .Linux {
+            if text == "GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID" { reading = HostFiles.compat_clock(.Usage, res) }
+            else if text == "CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID" { reading = HostFiles.compat_clock(.Cpu, res) }
+            else if text == "TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID" { reading = HostFiles.compat_clock(.ProcessTicks, res) }
+            else if text == "TIMES_BASED_CLOCK_MONOTONIC" { reading = HostFiles.compat_clock(.ElapsedTicks, res) }
+        }
+    } else {
+        let id = implicit_int(mut vm, clock)
+        if vm.signal.kind != .Normal { return .Nil }
+        let .Int(n) = id else { return too_large(mut vm) }
+        if n < -2147483648 || n > 2147483647 { return problem(mut vm, "RangeError", "integer $n out of range for clock id") }
+        if !res && n == 1 { reading = .Some(monotonic_ns().to_i64()) }
+        else if !res && n == 0 { reading = .Some(realtime_ns()) }
+        else if std.os.target() is .Linux { reading = HostFiles.clock_read(n.to_i32(), res) }
+    }
+    let .Some(ns) = reading else {
+        let arg = show_value(vm, clock, true)
+        return problem(mut vm, "Errno::EINVAL", "Invalid argument - ${name}($arg)")
+    }
+    let unit = arg_at(args, 1)
+    if unit != .Nil && !(unit is .Symbol(_)) { return problem(mut vm, "ArgumentError", "unexpected unit") }
+    if res && method_text(vm, unit) == "hertz" { return .Float(1000000000.0 / ns.to_f64()) }
+    clock_in_unit(mut vm, ns, unit)
 }
 
 priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
@@ -83,14 +126,7 @@ priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value ne
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         return .Int(vm.pid)
     }
-    if name == "clock_gettime" {
-        if args.is_empty() || args.len() > 2 { return problem(mut vm, "ArgumentError", "expected a clock and optional unit") }
-        let clock = args[0]
-        let ns = if clock == .Int(1) { monotonic_ns().to_i64() }
-            else if clock == .Int(0) || method_text(vm, clock) == "GETTIMEOFDAY_BASED_CLOCK_REALTIME" { realtime_ns() }
-            else { return problem(mut vm, "ArgumentError", "unsupported clock") }
-        return clock_in_unit(mut vm, ns, arg_at(args, 1))
-    }
+    if name is "clock_gettime" | "clock_getres" { return process_clock(mut vm, name, args) }
     no_method(mut vm, .Class(k), name)
 }
 priv fn system_exit(mut vm: Vm, k: u64, args: [Value]) -> Value {

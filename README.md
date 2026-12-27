@@ -289,6 +289,12 @@ also signs and verifies the ciphertext. CBC alone provides no authentication.
 
 ### Files and standard libraries
 
+On Linux the development CLI supports `Process.clock_getres` and
+`Process.clock_gettime` with process and thread CPU clocks. To measure
+the CPU time spent by the current process, take the difference between
+two readings of `Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID, :nanosecond)`.
+Use `Process::CLOCK_MONOTONIC` to include time spent waiting.
+
 `File.read` and `File.write` operate on UTF-8 text. `require "json"` provides
 single-argument `JSON.parse` and `JSON.generate` backed by Blood's JSON
 library. The browser uses a fresh in-memory filesystem on every run. Its clock
