@@ -304,9 +304,14 @@ def request_summary(runs, cycles=1):
     selections = {"stock": [], "text": methods, "yaml": ["yaml"], "adapter": methods + ["yaml"]}
     trace = first["yaml"]
     verify(trace["dumps"] > 0 and len(trace["sha256"]) == 64, "Missing YAML trace")
+    seen = set()
     for mode, blocks in runs.items():
         verify(len(blocks) == len(REQUEST_ORDER) * cycles, "Missing process")
         for i, block in enumerate(blocks):
+            # A partial rerun can leave just one slot from an older rotation.
+            digest = sha256(json.dumps(block, sort_keys=True).encode()).digest()
+            verify(digest not in seen, f"Duplicate {mode} process in Redmine measurements")
+            seen.add(digest)
             index = i % len(REQUEST_ORDER)
             verify(block["slot"] == REQUEST_ORDER[index].index(mode) and
                    block["seed"] == 27182 + index, "Unbalanced request order")
@@ -348,7 +353,6 @@ def pool_requests(reports):
     first = reports[0]
     requests = {key: [] for key in first["samples"]["requests"]}
     cycles = []
-    seen = set()
     for data in reports:
         for key in ("cpu", "cpu_model", "sha256", "gems", "lock_sha256", "versions"):
             verify(data[key] == first[key], f"Cannot pool different {key}")
@@ -361,9 +365,6 @@ def pool_requests(reports):
                 verify(summarize(data["samples"][name]) == data["summary"][name],
                        f"{name} summary does not match samples")
         runs = data["samples"]["requests"]
-        digest = sha256(json.dumps(runs, sort_keys=True).encode()).hexdigest()
-        verify(digest not in seen, "Duplicate request measurement")
-        seen.add(digest)
         values = request_summary(runs)
         verify(values == data["summary"]["requests"], "Request summary does not match samples")
         cycles.append({"utc": data["utc"], "six_pages_ms": {k: v["six_pages_ms"] for k, v in values.items()}})
@@ -400,9 +401,16 @@ def cycle_table(data):
     return "\n".join(lines) + "\n"
 
 
+def verify_stage(directory, stage, cpu):
+    marker = directory / f"{stage}.cpu"
+    value = marker.read_text().strip() if marker.is_file() else ""
+    verify(value.isdecimal(), f"Missing or incomplete {stage} run")
+    verify(int(value) == cpu, f"CPU mismatch in {stage}")
+
+
 def collect(directory, cpu):
     for key in ("probe", "measure"):
-        verify(int((directory / f"{key}.cpu").read_text()) == cpu, f"CPU mismatch in {key}")
+        verify_stage(directory, key, cpu)
     builds = (directory / "tests.sha256").read_text()
     for stage in ("measure", "probe"):
         verify((directory / f"{stage}.sha256").read_text() == builds, f"Different gem builds under test and {stage}")
@@ -459,9 +467,10 @@ def collect(directory, cpu):
     comparison = int((directory / "parity.log").read_text().split()[0])
     verify(comparison > 0, "No adapter parity checks")
     database = {}
-    if (directory / "database.json").is_file():
+    if (directory / "database.json").is_file() or (directory / "database.cpu").is_file():
+        verify_stage(directory, "database", cpu)
         db = read(directory / "database.json")
-        verify(int((directory / "database.cpu").read_text()) == cpu and db["ruby"] == probe["ruby"] and
+        verify(db["ruby"] == probe["ruby"] and
                db["binary_sha256"] == probe["binary_sha256"], "Rerun database on the same CPU and interpreters")
         database = {"database": db, "database_summary": database_summary(db)}
     revision = subprocess.check_output(

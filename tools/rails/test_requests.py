@@ -1,7 +1,9 @@
 """Test the four-way Redmine comparison without running Rails."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from report import REQUEST_ORDER, ROUNDS, request_summary, pool_requests, attribute_summary, replay_summary
+from report import REQUEST_ORDER, ROUNDS, request_summary, pool_requests, attribute_summary, replay_summary, verify_stage
 
 
 def fixtures():
@@ -33,6 +35,20 @@ class RequestTests(unittest.TestCase):
         data["runs"]["tags"]["ns"].pop()
         with self.assertRaises(ValueError):
             attribute_summary(data)
+
+    def test_incomplete_stage(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            marker = directory / "measure.cpu"
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                verify_stage(directory, "measure", 3)
+            marker.write_text("3\n")
+            verify_stage(directory, "measure", 3)
+            with self.assertRaisesRegex(ValueError, "CPU mismatch"):
+                verify_stage(directory, "measure", 1)
+            marker.write_text("")
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                verify_stage(directory, "measure", 3)
 
     def test_balanced_order_and_medians(self):
         slots = set(self.runs)
@@ -75,6 +91,11 @@ class RequestTests(unittest.TestCase):
                         dict(b, samples={"requests": b["samples"]["requests"]})):
             with self.assertRaises(ValueError):
                 pool_requests([a, invalid])
+        partial = report(2)
+        partial["samples"]["requests"]["text"][-1] = a["samples"]["requests"]["text"][-1]
+        partial["summary"]["requests"] = request_summary(partial["samples"]["requests"])
+        with self.assertRaisesRegex(ValueError, "Duplicate text process"):
+            pool_requests([a, partial])
         b["samples"]["requests"]["text"][0]["seed"] += 1
         with self.assertRaises(ValueError):
             pool_requests([a, b])

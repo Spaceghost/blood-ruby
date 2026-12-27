@@ -82,6 +82,11 @@ container() {
             -v "$gems:/opt/gems:ro" -e BR_TEST_ENGINE="$2")
   fi
   if [[ $1 == install ]]; then net=(); fi
+  # A stage writes its CPU marker only after the last sample succeeds.
+  # Invalidate the old marker before any samples can be overwritten.
+  case "$1" in
+    probe|database|measure) : > "$out/$1.cpu" ;;
+  esac
   "$engine" run --rm --pull=never "${net[@]}" "${previous[@]}" --security-opt=label=disable \
     --security-opt=no-new-privileges --cap-drop=all --pids-limit=256 \
     -e BUNDLE_PATH=/opt/gems -e BUNDLE_WITHOUT=development:minimagick -e BUNDLE_FROZEN=true \

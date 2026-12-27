@@ -333,13 +333,17 @@ Each group uses one seed for the route shuffles. A balanced Latin square
 gives every selection a turn in each position and after each other selection.
 There are seven timed rounds per process. Each round includes all six pages.
 
-Releases since 0.10.0 use three full rotations of 16 processes to capture
-variation between runs. To pool complete rotations, save a copy of
-`results/redmine.json` after each `measure` and `report` pair. Then run
-`python3 tools/rails/report.py --pool first.json second.json third.json`.
+From 0.10 through 0.12 we used three full rotations of 16 processes.
+For 0.13 we used four. During the third rotation the host command exited
+early, but the container completed all 16 runs. We checked the completion
+marker and kept that rotation and the independent rerun. To pool complete
+rotations, save a copy of `results/redmine.json` after each `measure` and
+`report` pair. Then run
+`python3 tools/rails/report.py --pool first.json second.json third.json fourth.json`.
 The report checks the executable, packages, machine, fixture set and each
-rotation’s order, timings and outputs. It rejects duplicate samples. The
-published median uses all 84 six-page rounds per configuration. Individual
+rotation’s order, timings and outputs. It rejects incomplete stages and
+repeated process records, even if only one slot was reused. The 0.13
+median uses all 112 six-page rounds per configuration. Individual
 rotation medians and the original samples stay in the report. The separate
 method and attribute tables use the first replay. Later replays stay in the JSON.
 The final report supplies the separate verified VM probe. All rotations must
