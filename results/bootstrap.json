@@ -6,12 +6,12 @@
     "zruby": "zruby 0.0.0 (2026-12-27T08:06:57-08:00 HEAD 0628073) [x86_64-linux]"
   },
   "executables_sha256": {
-    "blood-ruby": "cde651c6626c98e9ac0f9fa177046b92d711d52b775e26944dc2828a405139a5",
+    "blood-ruby": "81b223ef1a5adffc2a0277ed8960620344dbe1572c9b0843e8f0544d381a2f9b",
     "cruby": "5d199b5c5fc660a0926e5f66ba62db9c93e81be3c171eaedd0b189bfdc33aebd",
     "mruby": "eb866c7ab5b5985b46f6c69fa7b82309d327eec24b7c2371d4eb15f659ee074a",
     "zruby": "d386a8671bd767ad0af06c3fa0b682046896dafff8e0ec1e3175e0d4224c74c1"
   },
-  "timeout_seconds": 15.0,
+  "timeout_seconds": 3.0,
   "suites": {
     "literal": {
       "cases": 153,

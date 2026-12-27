@@ -34,7 +34,7 @@ No percentage of full Ruby compatibility follows from these counts.
 
 | Engine | Outside-example errors | Runner errors | Timeouts | Signals | Empty complete files | Expectations |
 |---|---:|---:|---:|---:|---:|---:|
-| CRuby | 0 | 0 | 0 | 0 | 164 | 136,190 |
+| CRuby | 0 | 0 | 0 | 0 | 164 | 132,726 |
 | Blood Ruby | 136 | 0 | 0 | 0 | 165 | 114,107 |
 
 The first four columns sum to incomplete files. These include load or parse errors, errors in
