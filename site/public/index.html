@@ -223,10 +223,11 @@ end</textarea>
         <button data-outcome="issues" aria-pressed="false">Failures or errors <b></b></button>
         <button data-outcome="partial" aria-pressed="false">Incomplete <b></b></button>
         <button data-outcome="empty" aria-pressed="false">No results <b></b></button>
+        <button type="button" class="text-link" id="spec-clear" hidden>Clear filters</button>
       </div>
       <div class="spec-field">
         <canvas id="spec-map" tabindex="0" role="slider" aria-label="Choose a RubySpec file" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" aria-describedby="spec-instructions"></canvas>
-        <p id="spec-empty" hidden>No files match this filter. <button class="text-link" id="spec-clear">Clear filters</button></p>
+        <p id="spec-empty" hidden>No files match this filter.</p>
       </div>
       <div class="spec-pick">
         <div aria-live="polite">

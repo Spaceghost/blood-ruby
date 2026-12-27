@@ -246,7 +246,7 @@ function explore(data,baseline) {
     if (compare && change.value!=='all') link.searchParams.set('change',change.value)
     if (outcome!=='all') link.searchParams.set('outcome',outcome)
     $('spec-view').href = link
-    $('spec-view').hidden = !link.search
+    $('spec-view').hidden = $('spec-clear').hidden = !link.search
     const candidates = files.filter(f=>(!suite || f.path.startsWith(suite+'/')) && f.path.toLowerCase().includes(term))
     if (compare) for (const option of change.options) {
       option.dataset.title ||= option.textContent

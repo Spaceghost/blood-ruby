@@ -327,7 +327,9 @@ try {
   await page.selectOption('#spec-change','checks')
   await page.waitForSelector('#case-rows small')
   assert.equal(await page.inputValue('#case-filter'),'checks')
+  assert(await page.isVisible('#spec-clear'))
   await page.click('#spec-clear')
+  assert(await page.isHidden('#spec-clear'))
   assert.equal(await page.inputValue('#case-filter'),'all')
   for (const [file,key,count,previous] of [
     ['core/numeric/step_spec.rb','new',208,'file incomplete'],
