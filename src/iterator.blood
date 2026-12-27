@@ -52,7 +52,12 @@ priv fn enumerator_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
     }
     if name is "find" | "detect" | "find_index" | "take_while" | "drop_while" | "bsearch" | "bsearch_index" { return .Nil }
     let n: i64 = 0
-    if iteration(vm, source, name, args) is .Some(it) {
+    if (name is "each_cons" | "each_slice") && custom_size(vm, source) {
+        let key = symbol_id(mut vm, "size")
+        let value = send(mut vm, source, key, [], .Nil)
+        let .Int(size) = value else { return value }
+        n = size
+    } else if iteration(vm, source, name, args) is .Some(it) {
         if it.source == .Strings || it.count > std.i64.MAX.to_u64() { return .Nil }
         n = it.count.to_i64()
     } else {
@@ -160,6 +165,15 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     let width = if windows { window_size(mut vm, name, args) } else { 0 }
     if vm.signal.kind != .Normal { return .Nil }
     if windows && block == .Nil { return enumerator(mut vm, recv, name, [.Int(width)]) }
+    if windows && custom_size(vm, recv) {
+        let key = symbol_id(mut vm, "size")
+        let value = send(mut vm, recv, key, [], .Nil)
+        if vm.signal.kind != .Normal { return .Nil }
+        if value is .Int(size) && size >= 0 && size < width {
+            if name == "each_cons" { return recv }
+            if size > 0 { width = size }
+        }
+    }
     let streamed = windows || name == "take_while" || name == "drop_while" || name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
                    name == "with_object" || name == "each_with_object" || (name is "select" | "filter" | "find_all" | "reject")
     if streamed && block == .Nil { return enumerator(mut vm, recv, name, args) }

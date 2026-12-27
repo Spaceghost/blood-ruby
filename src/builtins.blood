@@ -70,6 +70,17 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Array(id) && block != .Nil && n == 0 && (name is "find" | "detect") && !custom_each(vm, recv) {
         return array_predicate(mut vm, id, .Find, args, block)
     }
+    if recv is .Array(id) && name == "each_slice" {
+        let width = window_size(mut vm, name, args)
+        if vm.signal.kind != .Normal { return .Nil }
+        if block == .Nil { return enumerator(mut vm, recv, name, [.Int(width)]) }
+        if !custom_each(vm, recv) && !custom_size(vm, recv) {
+            return each_array_slice(mut vm, id, width.to_u64(), block)
+        }
+        return user_enumerate(mut vm, recv, name, [.Int(width)], block)
+    }
+    if recv is .Object(id) && name == "to_a" && n == 0 && vm.heap.cells[id].klass == vm.enum_class &&
+       collect_array_windows(mut vm, id) is .Some(rows) { return rows }
     if (name is "singleton_method_added" | "singleton_method_removed" | "singleton_method_undefined") ||
        (recv is .Class(_) && (name is "method_added" | "method_removed" | "method_undefined")) {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
@@ -435,6 +446,12 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if predicate_kind(name) is .Some(kind) && (recv is .Array(_) | .Hash(_) | .Range(_) ||
        (recv is .Object(_) | .Class(_) && object_is_a(vm, recv, vm.enumerable))) {
         return enum_predicate(mut vm, recv, name, kind, args, block)
+    }
+    if recv is .Array(_) | .Range(_) | .Hash(_) && (name is "each_cons" | "each_slice" | "each_with_object" | "each_with_index") {
+        if name == "each_with_object" && n != 1 { return wrong_count(mut vm, n, 1) }
+        if custom_each(vm, recv) || ((name is "each_slice" | "each_cons") && custom_size(vm, recv)) {
+            return user_enumerate(mut vm, recv, name, args, block)
+        }
     }
     if name == "find_all" && object_is_a(vm, recv, vm.enumerable) {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }

@@ -1,0 +1,108 @@
+namespace blood_ruby
+
+priv fn custom_size(vm: Vm, recv: Value) -> bool {
+    if vm.code.symbols.lookup("size") is .Some(key) { return find_method(vm, recv, key).is_some() }
+    false
+}
+
+// Enumerable consults a collection's size at traversal time. Array length
+// and the effective slice width can both change after creating the enumerator.
+priv fn each_array_slice(mut vm: Vm, id: u64, width: u64, block: Value) -> Value needs { RubyRuntime } {
+    let step = std.num.min(width, vm.heap.cells[id].items.len())
+    let pos: u64 = 0
+    while pos < vm.heap.cells[id].items.len() {
+        let end = std.num.min(pos + step, vm.heap.cells[id].items.len())
+        let values = vm.heap.cells[id].items.slice(pos, end)
+        let slice = array_value(mut vm.heap, values)
+        let _ = call_block(mut vm, block, [slice])
+        if vm.signal.kind != .Normal { return .Nil }
+        // A partial slice is sent only after the underlying #each finished.
+        if end - pos < step { break }
+        pos = end
+    }
+    .Array(id)
+}
+
+// Collect plain array windows in one pass. The general Enumerator path
+// handles enum_for, extra arguments, size hooks and late method replacement.
+// No user Ruby runs while copying the slices, so each_cons can copy overlapping
+// spans directly. Block iteration still preserves the already visited values.
+priv fn collect_array_windows(mut vm: Vm, id: u64) -> Option<Value> {
+    let cell = vm.heap.cells[id]
+    if cell.flag || cell.items.len() < 2 || !cell.text.is_empty() { return .None }
+    let .Array(src) = cell.items[1] else { return .None }
+    let .Array(arguments) = cell.extra else { return .None }
+    let sym = cell.meta
+    let sliding = vm.code.names[sym] == "each_cons"
+    if !sliding && vm.code.names[sym] != "each_slice" { return .None }
+    if vm.heap.cells[arguments].items.len() != 1 { return .None }
+    let .Int(size) = vm.heap.cells[arguments].items[0] else { return .None }
+    if size <= 0 || custom_each(vm, .Object(id)) || custom_each(vm, .Array(src)) ||
+       custom_size(vm, .Array(src)) || find_method(vm, .Array(src), sym).is_some() {
+        return .None
+    }
+    let width = size.to_u64()
+    let n = vm.heap.cells[src].items.len()
+    let count = if sliding { if width > n { 0 } else { n - width + 1 } }
+                else if n == 0 { 0 } else { (n - 1) / width + 1 }
+    let result: Vec<Value> = []
+    result.reserve(count)
+    for i in 0..count {
+        let start = if sliding { i } else { i * width }
+        let values = vm.heap.cells[src].items.slice(start, std.num.min(n, start + width))
+        result.push(array_value(mut vm.heap, values))
+    }
+    .Some(array_value(mut vm.heap, result))
+}
+
+test "array window collection observes late changes and honours #each and #size" {
+    let result = eval("""
+        data = [1, 2]
+        slices = data.each_slice(2)
+        rolling = data.each_cons(2)
+        data << 3
+        first = slices.to_a
+        first[0].clear
+        p [slices.to_a, rolling.to_a, rolling.size, data]
+        def data.each
+          yield :a, 3
+          yield :b
+          yield :c
+        end
+        p slices.to_a
+        p rolling.to_a
+        p data.each_with_object([]) { |v, acc| acc << v }
+        def data.each_slice(n)
+          yield [:window, n]
+        end
+        def rolling.each
+          yield [:direct]
+        end
+        p [slices.to_a, rolling.to_a]
+        rows = [1,2,3]
+        def rows.size
+          2
+        end
+        p [rows.each_slice(2).size, rows.each_cons(3).to_a]
+        """)?
+    assert result.err == ""
+    assert result.out == "[[[1, 2], [3]], [[1, 2], [2, 3]], 2, [1, 2, 3]]\n[[[:a, 3], :b], [:c]]\n[[[:a, 3], :b], [:b, :c]]\n[[:a, 3], :b, :c]\n[[[:window, 2]], [[:direct]]]\n[1, []]\n"
+}
+
+test "array windows preserve block mutation, partial slices, and oversized steps" {
+    let result = eval("""
+        a = [1, 2]
+        r = []
+        a.each_slice(3) { |row| r << row; a.concat([3,4]) if row == [1,2] }
+        p r
+        a = [1, 2, 3]
+        r = []
+        a.each_slice(2) { |row| r << row; a << 4 if row == [3] }
+        p r
+        p a.each_slice(2) { |row| break row }
+        p [a.each_cons(10**16).to_a, a.each_slice(10**16).entries]
+        p [].each_slice(3).to_a
+        """)?
+    assert result.err == ""
+    assert result.out == "[[1, 2], [3, 4]]\n[[1, 2], [3]]\n[1, 2]\n[[], [[1, 2, 3, 4]]]\n[]\n"
+}
