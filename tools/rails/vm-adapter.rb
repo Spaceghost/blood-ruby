@@ -6,6 +6,7 @@ gem "activesupport", "7.2.4" if RUBY_ENGINE == "ruby" && !defined?(Bundler)
 require "cgi"
 require "erb"
 require "active_support/inflector"
+require "active_support/core_ext/hash/keys"
 require "active_support/core_ext/string/inflections"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/strip"
@@ -72,6 +73,17 @@ def observe
   safe = ERB::Util.html_escape_once('a<&amp;>"')
   raise "HTML lost safe state" unless safe.html_safe?
   record :html_escape_once, safe
+  leaf = +"keep"
+  source = { id: 7, "id" => 9, rows: [{ "label" => leaf }, { :"雪" => true }] }.freeze
+  strings = source.deep_stringify_keys
+  symbols = source.deep_symbolize_keys
+  raise "lost nested value" unless strings["rows"][0]["label"].equal?(leaf) && symbols[:rows][0][:label].equal?(leaf)
+  raise "changed source" unless source.size == 3 && !source[:rows].equal?(strings["rows"])
+  record :key_collision, strings["id"]
+  record :symbol_collision, symbols[:id]
+  record :unicode_key, symbols[:rows][1][:"雪"]
+  record :preserved_key, strings["rows"][1].keys.first
+  record :frozen_key, strings.keys.first.frozen?
 end
 
 observe
@@ -80,7 +92,8 @@ if ARGV[0] == "adapter"
   adapter = BloodRuby::ActiveSupport
   raise "missing adapter" unless adapter.enabled?(:pluralize) && adapter.enabled?(:squish)
   adapter.install!(*adapter::METHODS)
-  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml]).size == 23 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml]).size == 25 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "missing key override" unless Hash.instance_method(:deep_stringify_keys).owner == adapter::FastKeys
   raise "missing Unicode override" unless ActiveSupport::Multibyte::Unicode.method(:tidy_bytes).owner == adapter::FastUnicode
   raise "missing string override" unless "".method(:squish).owner == adapter::FastStrings
   raise "missing naming override" unless ActiveSupport::Inflector.method(:pluralize).owner == adapter::FastMethods

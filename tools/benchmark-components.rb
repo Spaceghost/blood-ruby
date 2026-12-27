@@ -9,6 +9,7 @@ require "active_support/version"
 require "active_support/inflector"
 require "active_support/multibyte/unicode"
 require "active_support/core_ext/object/blank"
+require "active_support/core_ext/hash/keys"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/inflections"
 require "active_support/core_ext/string/indent"
@@ -40,7 +41,19 @@ tables = Dir.chdir(root) { Dir["test/fixtures/*.yml"].sort.map { |name| File.bas
 # Fixed source names avoid using either implementation to generate the input.
 constants = models.map { |name| name.split("/").map { |part| part.split("_").map(&:capitalize).join }.join("::") }
 issues = subjects.each_with_index.map { |title, i| [title, fields[i % fields.size], models[i % models.size]] }
+# Build both forms independently of the methods under test.
+symbol_issues = issues.map do |title, field, model|
+  { id: 17, subject: title, tracker: { type: model, active: true },
+    fields: [{ name: field, values: [title, nil] }, { name: "priority", value: 3 }], labels: { 雪: "ruby" } }
+end
+string_issues = issues.map do |title, field, model|
+  { "id" => 17, "subject" => title, "tracker" => { "type" => model, "active" => true },
+    "fields" => [{ "name" => field, "values" => [title, nil] }, { "name" => "priority", "value" => 3 }],
+    "labels" => { "雪" => "ruby" } }
+end
 jobs = {
+  "deep_stringify_keys" => [symbol_issues, ->(h) { h.deep_stringify_keys }],
+  "deep_symbolize_keys" => [string_issues, ->(h) { h.deep_symbolize_keys }],
   "pluralize" => [models, ->(s) { s.pluralize }],
   "singularize" => [tables, ->(s) { s.singularize }],
   "tableize" => [constants, ->(s) { s.tableize }],
@@ -92,7 +105,18 @@ def batch(inputs, op, repeats)
   repeats.times { inputs.each(&op) }
 end
 
+# JSON objects lose symbol keys. Capture the key classes and insertion order
+# before serialization so an unconverted subtree cannot pass the checksum.
+def tagged(item)
+  case item
+  when Hash then ["hash", item.map { |k, v| [k.class.name, k.to_s, tagged(v)] }]
+  when Array then item.map { |v| tagged(v) }
+  else item
+  end
+end
+
 def digest(items)
+  items = tagged(items) if items.first.is_a?(Hash)
   # JSON cannot contain malformed UTF-8. Keep each encoding and byte,
   # including the deliberate Windows-1252 quotes in the repair workloads.
   if items.any? { |item| item.is_a?(String) && !item.valid_encoding? }
@@ -113,6 +137,10 @@ jobs.to_a.shuffle(random: Random.new(Integer(ENV.fetch("ORDER_SEED", "7157")))).
   abort "empty #{key} workload" if inputs.empty?
   before = digest(inputs)
   expected = digest(inputs.map(&op))
+  if key == "deep_stringify_keys" || key == "deep_symbolize_keys"
+    reference = key == "deep_stringify_keys" ? string_issues : symbol_issues
+    abort "wrong keys from #{key}" unless digest(reference) == expected
+  end
   repeats = calls.fdiv(inputs.size).ceil
   batch(inputs, op, warm.fdiv(inputs.size).ceil)
   ns, allocations = [], []

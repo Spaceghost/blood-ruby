@@ -15,8 +15,8 @@ Keep the default source for Rails and the rest of your dependencies.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.8.0", require: false
-  gem "blood-ruby-activesupport", "0.8.0"
+  gem "blood-ruby-inflector", "0.9.0", require: false
+  gem "blood-ruby-activesupport", "0.9.0"
 end
 ```
 
@@ -34,10 +34,10 @@ BloodRuby::ActiveSupport.enabled?(:titleize)    # => true
 
 | Tested runtime on x86-64 Linux | How it loads | Recommended selection |
 | --- | --- | --- |
-| CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | 24 methods on 3.2+, 23 on 3.1 |
-| JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | 16 methods covering naming, whitespace, indentation, truncation, XML and byte repair |
+| CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | 26 methods on 3.2+, 25 on 3.1, plus the guarded Psych 5.2.2 optimization |
+| JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | 17 methods covering naming, whitespace, indentation, truncation, XML and byte repair |
 | TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `pluralize`, `singularize`, `underscore`, `humanize`, `titleize`, `squish`, `squish!`, `indent`, `indent!`, `strip_heredoc`, `truncate_words`, `truncate_bytes`, `tidy_bytes` and `xml_name_escape` |
-| Blood Ruby 0.9.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 20 methods, with the three ERB helpers available on request |
+| Blood Ruby 0.10.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 22 methods, with the three ERB helpers available on request |
 
 The prebuilt packages target x86-64 Linux with glibc 2.31 or newer.
 On that target CRuby and JRuby can use the prebuilt gems without installing
@@ -51,18 +51,18 @@ hosts. Platforms outside the table have not been verified.
 Use component gems 0.4.0 with Blood Ruby 0.4 and 0.5, and 0.5.0 with
 Blood Ruby 0.6. Use 0.6.0 with Blood Ruby 0.7. The 0.7.0 gems use the
 truncation helpers in Blood Ruby 0.8. Use 0.8.0 with Blood Ruby 0.9 for
-Unicode XML names.
+Unicode XML names. The 0.9.0 gems use the nested key helpers in Blood Ruby
+0.10.0.
 
-On JRuby, the default selection adds `camelize` and `parameterize` to the TruffleRuby list. Use
+On JRuby, the default selection adds `blank?`, `camelize` and
+`parameterize` to the TruffleRuby list. Use
 `BloodRuby::ActiveSupport::DEFAULTS` to inspect the local selection.
 Runtime-specific defaults reflect the measured cost of crossing the FFI
-boundary. Test with your own data before changing them. The 0.8 defaults
-add `tidy_bytes` and `xml_name_escape` on JRuby and TruffleRuby. On the
-[Redmine fixtures](../results/components.md), repairing broken bytes ran
-4.42× and 1.69× faster respectively. Already valid non-ASCII strings took
-longer on both engines. For predominantly clean inputs, try
-`adapter.install!(*(adapter::DEFAULTS - [:tidy_bytes]))` after setting
-`adapter = BloodRuby::ActiveSupport`.
+boundary. Test with your own data before changing them. The
+[Redmine fixtures](../results/components.md) separate plain ASCII, valid
+Unicode, malformed bytes and forced conversion. Both JVMs handle ordinary
+ASCII before crossing the FFI boundary. Nested key conversion remains
+opt-in on the JVMs.
 
 ## Enable one method
 
@@ -118,6 +118,8 @@ the Rails contract requires identity. String subclasses, including
 | `unwrapped_html_escape` | Return an unchanged, plain ASCII string on CRuby 3.2+ | HTML metacharacters, non-ASCII input, subclasses and other runtimes |
 | `html_escape_once` | Escape plain HTML text and preserve existing entities in a SafeBuffer | Subclasses and unsupported encodings |
 | `json_escape` | The five Rails JSON substitutions on plain strings | Unsafe encodings, string subclasses and non-strings |
+| `Hash#deep_stringify_keys`, `Hash#deep_symbolize_keys` | Copy nested hashes and arrays with ordinary string or symbol keys | Subclasses, custom conversions, unsupported keys, cycles and containers nested 48 levels deep |
+| `yaml` | Reuse the loaded StringIO implementation when emitting a Psych 5.2.2 stream on CRuby | Other Psych versions, custom stream writers and subclasses |
 
 Rails' `tableize`, `classify`, `present?`, `presence` and `html_escape` call
 the accelerated primitives and retain their own method bodies. Rails still
@@ -129,8 +131,18 @@ Each call checks that the live rules still match, including replacement
 strings edited in place, and consults the current uncountable set.
 Changes take effect on the next call.
 
-CRuby
-keeps the GVL while Blood borrows the input and writes into a disjoint
+The nested key methods build new containers and share scalar leaves.
+CRuby walks Ruby objects through the C extension, Blood Ruby uses its
+own heap, and the optional JVM paths use Ruby objects directly. A mapping
+that normalizes two keys to the same name keeps the later value. The bang
+methods stay with Rails.
+
+The `yaml` selection leaves Psych in charge of the tree, permission checks,
+tags and final emission. It skips a repeated `require "stringio"` inside
+the stream writer on the affected version. The [Rails harness](../tools/rails/README.md)
+measures that change by itself as well as with the other methods.
+
+CRuby keeps the GVL while Blood borrows the input and writes into a disjoint
 buffer. The FFI backends use a private input snapshot for concurrent writers.
 A direct `BloodRuby::Inflector` call can return `nil` to request fallback.
 Use the adapter when you want the complete Rails behavior.
@@ -144,23 +156,28 @@ tools/build-components.sh
 export GEM_HOME="$(mktemp -d)"
 export GEM_PATH="$GEM_HOME"
 gem install activesupport -v 7.2.4 --no-document
-gem install --local --no-document pkg/components/blood-ruby-inflector-0.8.0.gem
-gem install --local --no-document pkg/components/blood-ruby-activesupport-0.8.0.gem
+gem install --local --no-document pkg/components/blood-ruby-inflector-0.9.0.gem
+gem install --local --no-document pkg/components/blood-ruby-activesupport-0.9.0.gem
 ruby tools/check-components.rb
 ruby tools/test-inflector.rb
+ruby tools/test-deep-keys.rb
+ruby tools/test-yaml-emitter.rb
 bin/blood-ruby tools/check-components.rb
 ```
 
 [The upstream Rails test runner](../tools/rails/README.md#test-the-adapter-against-upstream-rails)
-also runs six Rails test files on 7.2.4, 8.0.5.2 and 8.1.4.1. On CRuby
-4.1.0, all 2,182 tests and 9,207 assertions passed in each configuration
-with zero skips.
+also runs eight Rails test files on 7.2.4, 8.0.5.2 and 8.1.4.1. On CRuby
+4.1.0, all 2,746 tests and 11,065 assertions passed in each configuration
+with zero skips. On each Rails version, JRuby had six failures and two
+errors, and TruffleRuby had five failures. Stock and adapted runs reported
+the same affected tests on each engine.
 
-The direct API check runs on all four interpreters. The 0.8.0 release
-passed 404,626 comparisons for each combination of CRuby 4.1, JRuby and
+The direct API check runs on all four interpreters. The 0.9.0 packages
+passed 404,634 comparisons for each combination of CRuby 4.1, JRuby and
 TruffleRuby with the three ActiveSupport versions. Five additional CRuby
-builds from 3.1 through 4.0 each passed 391,264 comparisons on ActiveSupport
-7.2.4. The suite also tests opt-in methods, custom rules, GC and concurrency.
+builds from 3.1 through 4.0 each passed 391,272 comparisons on ActiveSupport
+7.2.4. Each configuration also passed 1,066 nested key comparisons and
+813 YAML comparisons. The suite tests opt-in methods, custom rules, GC and concurrency.
 Passing a Redmine source directory adds real identifiers to its randomized
 strings and edge cases.
 

@@ -56,7 +56,7 @@ def direct(name, loops)
   paths.concat(INFLECTION_LIBS.map { |lib| "-I#{lib}" }) if name == "inflector"
   results = { iterations: loops, processes: {}, output: nil }
   runners = { "ruby" => RUBY, "blood-ruby" => BLOOD }
-  runners["blood-ruby+adapter"] = ADAPTER if %w[inflector text].include?(name)
+  runners["blood-ruby+adapter"] = ADAPTER if %w[inflector text keys].include?(name)
   runners.each_key { |key| results[:processes][key] = { process_ns: [], loops_ns: [] } }
   expected = nil
   (ROUNDS + 1).times do |i|
@@ -157,11 +157,11 @@ def installed_adapter
 
   script = File.join(__dir__, "vm-adapter.rb")
   reference, err, ok = Open3.capture3("timeout", "60", "bundle", "exec", "ruby", script, "stock")
-  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 125
+  raise "stock ActiveSupport failed (#{ok}, #{reference.lines.size} observations): #{err}" unless ok.success? && reference.lines.size == 140
   actual, err, ok = Open3.capture3(env, "timeout", "60", BIN, script, "adapter")
   raise "Blood Ruby adapter failed: #{err}" unless ok.success?
   raise "installed ActiveSupport observations differ" unless reference == actual
-  { methods: 23, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
+  { methods: 25, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
 end
 
 def boot(name, require_path, code, blood_preloads: [])
@@ -227,7 +227,7 @@ puts "BigDecimal #{result[:decimal][:version]} matches on #{result[:decimal][:ro
 puts "#{result[:installed][:observations]} stock and installed adapter observations match"
 result[:inflections] = inflections
 puts "#{result[:inflections][:comparisons]} direct inflector results match with and without adapter"
-{ "permissions" => 1000, "diff" => 200, "text" => 500, "grouping" => 1000, "concern" => 2500, "inflector" => 80 }.each do |name, loops|
+{ "permissions" => 1000, "diff" => 200, "text" => 500, "keys" => 200, "grouping" => 1000, "concern" => 2500, "inflector" => 80 }.each do |name, loops|
   data = direct(name, loops)
   result[:direct][name] = data
   puts "#{name} verified across #{ROUNDS} fresh and #{ROUNDS * 2} warm samples per runtime"

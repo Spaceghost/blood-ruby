@@ -55,7 +55,7 @@ def direct_summary(probe):
         verify(result["output"] and result["iterations"] > 0, f"No output from {name}")
         row = rows[name] = {}
         modes = {"ruby", "blood-ruby"}
-        if name in ("text", "inflector"):
+        if name in ("text", "inflector", "keys"):
             modes.add("blood-ruby+adapter")
         verify(result["processes"].keys() == modes, f"Missing runner for {name}")
         for mode in sorted(modes):
@@ -152,7 +152,7 @@ def collect(directory, cpu):
         verify(probe["load"][name]["match"], f"Failed Rails load probe {name}")
     verify(probe["decimal"]["rows"] == 11 and len(probe["decimal"]["output_sha256"]) == 64,
            "Incomplete BigDecimal comparison")
-    verify(probe["installed"]["methods"] == 23 and probe["installed"]["observations"] == 125 and
+    verify(probe["installed"]["methods"] == 25 and probe["installed"]["observations"] == 140 and
            len(probe["installed"]["sha256"]) == 64, "Incomplete installed adapter comparison")
     verify(probe["inflections"]["modes"] == list(MODES) and
            probe["inflections"]["comparisons"] == probe["inflections"]["inputs"] * 13 > 0,
@@ -161,6 +161,9 @@ def collect(directory, cpu):
     verify(probe["binary_sha256"] == digest(ROOT / "bin/blood-ruby") ==
            single["executables_sha256"]["blood-ruby"], "Rerun the direct probe and four-way benchmarks on the same binary")
     verify(probe["ruby"] == runs["stock"][0]["ruby"], "Different CRuby versions")
+    deep_test = (directory / "deep-keys.log").read_text().strip()
+    verify(deep_test == "1066 nested key comparisons passed, plus identity, selection and override checks",
+           "Missing installed nested key comparison")
     yaml_test = (directory / "yaml-emitter.log").read_text().strip()
     verify(yaml_test == "813 YAML comparisons passed (Psych 5.2.2, stream optimization on)",
            "Missing installed YAML comparison")
@@ -176,6 +179,7 @@ def collect(directory, cpu):
         "versions": {k: runs["stock"][0][k] for k in ("ruby", "redmine", "rails", "sqlite", "fixtures", "psych")},
         "parser": probe["parser"], "load": probe["load"], "installed": probe["installed"], "inflections": probe["inflections"],
         "locales": probe["locales"], "decimal": probe["decimal"], "tests": suite, "comparisons": comparison, "yaml_test": yaml_test,
+        "deep_test": deep_test,
         "summary": {"direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
         "samples": {"direct": probe["direct"], "replay": replay, "requests": runs},
     }
@@ -306,6 +310,7 @@ The [two preview gems](../docs/components.md) replace selected ActiveSupport ope
 inside CRuby. Both configurations ran **{tests['tests']:,} tests and {tests['assertions']:,} assertions**
 with zero failures, zero errors and {len(tests['skipped'])} identical skips. The adapter
 also passed {data['comparisons']:,} comparisons against the original methods.
+[Standalone nested key checks](../tools/test-deep-keys.rb) · {data['deep_test']}.
 
 A separate boot and one request per route recorded real ActiveSupport inputs. We replayed
 them in order, including duplicates, and verified matching input and output hashes.

@@ -11,7 +11,7 @@ priv fn require_inflector(mut vm: Vm) -> Value {
         "same_rules?", "tidy_bytes", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
         "humanize", "titleize", "parameterize", "dasherize", "inflect_number", "truncate",
         "truncate_words", "truncate_bytes", "truncate_with", "truncate_words_with", "truncate_bytes_with",
-        "remove", "xml_name", "xml_name_escape", "json_escape", "html_escape_once",
+        "deep_keys", "remove", "xml_name", "xml_name_escape", "json_escape", "html_escape_once",
     ]
     for name in methods {
         let id = symbol_id(mut vm, name)
@@ -80,7 +80,51 @@ priv fn inflector_truncate_with(mut vm: Vm, name: str, id: u64, args: [Value]) -
     .String(alloc(mut vm.heap, Cell { text }))
 }
 
+// Ordinary hashes with String/Symbol keys can be rebuilt without calling
+// Ruby code for each pair. Defer whole operations on custom containers or
+// keys to Rails. Do not hold heap references across allocation or interning.
+priv fn inflector_deep_keys(mut vm: Vm, node: Value, symbols: bool, depth: u64) -> Option<Value> {
+    if !(node is .Hash(_) | .Array(_)) { return .Some(node) }
+    let src = cell_id(node)
+    if depth >= 48 || vm.heap.cells[src].klass != 0 || vm.heap.cells[src].singleton != NO_SLOT {
+        return .None
+    }
+    let n = vm.heap.cells[src].items.len()
+    if node is .Array(_) {
+        let entries: Vec<Value> = []
+        for i in 0..n {
+            let value = vm.heap.cells[src].items[i]
+            let .Some(child) = inflector_deep_keys(mut vm, value, symbols, depth+1) else { return .None }
+            entries.push(child)
+        }
+        return .Some(array_value(mut vm.heap, entries))
+    }
+    let dst = alloc(mut vm.heap, Cell {})
+    let i: u64 = 0
+    while i < n {
+        let key = vm.heap.cells[src].items[i]
+        let value = vm.heap.cells[src].items[i+1]
+        if key is .Symbol(sym) {
+            if !symbols { key = symbol_name_value(mut vm, sym) }
+        } else if key is .String(s) {
+            if vm.heap.cells[s].klass != 0 || vm.heap.cells[s].singleton != NO_SLOT || vm.heap.cells[s].octets {
+                return .None
+            }
+            if symbols { key = intern_string(mut vm, s) }
+        } else { return .None }
+        let .Some(child) = inflector_deep_keys(mut vm, value, symbols, depth+1) else { return .None }
+        dict_put(mut vm.heap, dst, key, child)
+        i += 2
+    }
+    .Some(.Hash(dst))
+}
+
 priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+    if name == "deep_keys" {
+        if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
+        if !(args[0] is .Hash(_)) { return .Nil }
+        return inflector_deep_keys(mut vm, args[0], truth(args[1]), 0) ?? Value.Nil
+    }
     if name == "same_rules?" {
         if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
         return boolean(same_english_rules(vm.heap, args[0], args[1]))
@@ -269,5 +313,23 @@ test "number shortcuts require the exact live Rails rules and encoding" {
         "#], SearchPaths {})
         assert run.err == ""
         assert run.out == "[true, false]\nfalse\nfalse\nfalse\n"
+    }
+}
+test "deep keys retain nested array order, aliases to leaves and Rails collision order" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        let run = drive(["-rblood_ruby/inflector", "-e", r#"
+          f = BloodRuby::Inflector
+          leaf = "keep"
+          source = { "id" => 1, id: 2, "items" => [{ :"雪" => leaf }, nil] }.freeze
+          data = f.deep_keys(source, false)
+          p [data["id"], data["items"][0]["雪"].equal?(leaf), data["items"].equal?(source["items"])]
+          p [f.deep_keys(data, true)[:items][0][:"雪"], data.keys.all?(&:frozen?), source.size]
+          p f.deep_keys({custom: [{1 => false}]}, false)
+          cycle = {}
+          cycle[:cycle] = cycle
+          p f.deep_keys(cycle, true)
+        "#], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "[2, true, false]\n[\"keep\", true, 3]\nnil\nnil\n"
     }
 }

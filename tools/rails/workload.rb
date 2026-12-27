@@ -37,6 +37,20 @@ when "text"
   def workload
     [NOTE.strip_heredoc, NOTE.squish]
   end
+when "keys"
+  require "active_support/core_ext/hash/keys"
+  # Use an ordinary issue payload with two levels of nested custom fields.
+  # Read a real subject without evaluating ERB or deserializing fixture YAML.
+  subject = File.read("test/fixtures/issues.yml").lines.find { |line| line.start_with?("  subject: ") }
+  ISSUE = { id: 17, subject: subject.strip.delete_prefix("subject: "),
+            tracker: { name: "Bug", active: true },
+            fields: [{ name: "priority", value: 3 }, { name: "labels", values: ["ruby", "雪"] }] }
+  def workload
+    text = ISSUE.deep_stringify_keys
+    symbols = text.deep_symbolize_keys
+    [text.keys, text["fields"].last.keys, symbols.keys, symbols[:tracker].keys,
+     symbols[:subject], symbols == ISSUE]
+  end
 when "grouping"
   require "active_support/core_ext/array/grouping"
   ISSUES = (1..14).to_a

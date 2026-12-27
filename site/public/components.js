@@ -3,6 +3,8 @@
 const $ = id => document.getElementById(id)
 const engines = {ruby:'CRuby', jruby:'JRuby', truffleruby:'TruffleRuby'}
 const descriptions = {
+  deep_stringify_keys: 'Turn symbol keys into strings inside nested issue fields, arrays, tracker data and labels.',
+  deep_symbolize_keys: 'Turn string keys into symbols inside nested issue fields, arrays, tracker data and labels.',
   issue_card: 'Turn an issue into a slug, a short summary, a field label and a model title. Five string calls, timed together.',
   pluralize: 'Make Redmine model paths plural with the default English inflections.',
   singularize: 'Convert plural table names back to singular names.',

@@ -21,7 +21,8 @@ METHODS = ("pluralize", "singularize", "tableize", "classify", "dasherize",
            "truncate_bytes", "squish", "squish!", "strip_heredoc", "blank?", "xml_name_escape", "xml_name_escape_unicode",
            "json_escape", "unwrapped_html_escape", "html_escape", "present?", "presence",
            "indent", "indent!", "truncate_bytes_unicode",
-           "tidy_bytes", "tidy_bytes_unicode", "tidy_bytes_repair", "tidy_bytes_force", "issue_card")
+           "tidy_bytes", "tidy_bytes_unicode", "tidy_bytes_repair", "tidy_bytes_force",
+           "deep_stringify_keys", "deep_symbolize_keys", "issue_card")
 COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize", "camelize"),
               "xml_name_escape_unicode": ("xml_name_escape",),
               "truncate_separator": ("truncate",), "truncate_unicode": ("truncate",),
@@ -179,7 +180,8 @@ def report(args):
                   "", "## Inputs and timing", "",
                   "Model paths, class names, issue subjects, attribute names and multiline fixture records "
                   "come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. "
-                  "The JSON test encodes the records before timing. The byte test allows 96 bytes per record. "
+                  "For nested keys, we build synthetic issue payloads from those inputs and verify the key types and "
+                  "insertion order at every depth. The JSON test encodes the records before timing. The byte test allows 96 bytes per record. "
                   "The tidy_bytes variants use original subjects, an added UTF-8 prefix, or synthetic Windows-1252 "
                   "quotation marks with and without forced conversion. The repair ratios describe damaged input only. "
                   "Each bang method starts with a fresh copy on both sides. The Unicode truncation case adds "

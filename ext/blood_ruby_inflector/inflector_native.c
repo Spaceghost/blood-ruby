@@ -564,10 +564,103 @@ static VALUE xml_name_escape(VALUE self, VALUE name)
     return NIL_P(answer) ? rb_call_super(1, &name) : answer;
 }
 
+/* Walk Ruby-owned containers under the GVL. No borrowed byte pointer or
+ * array slot survives a Ruby allocation. Qundef signals that Rails must
+ * handle the original tree (including any custom conversion methods). */
+struct key_copy {
+    VALUE result;
+    int symbols;
+    unsigned depth;
+};
+
+static VALUE copy_keys(VALUE input, int symbols, unsigned depth);
+
+static int copy_pair(VALUE key, VALUE value, VALUE arg)
+{
+    struct key_copy *state = (struct key_copy *)arg;
+    if (SYMBOL_P(key)) {
+        if (!state->symbols)
+            key = rb_sym2str(key);
+    } else if (plain_string(key)) {
+        if (state->symbols) {
+            int enc = rb_enc_get_index(key);
+            if (!supported(enc) || !valid_text(key, enc))
+                goto fallback;
+            key = rb_str_intern(key);
+        }
+    } else {
+        goto fallback;
+    }
+
+    VALUE child = copy_keys(value, state->symbols, state->depth + 1);
+    if (child == Qundef)
+        goto fallback;
+    rb_hash_aset(state->result, key, child);
+    return ST_CONTINUE;
+fallback:
+    state->result = Qundef;
+    return ST_STOP;
+}
+
+static VALUE copy_keys(VALUE input, int symbols, unsigned depth)
+{
+    if (RB_TYPE_P(input, T_HASH)) {
+        if (depth >= 48 || RBASIC_CLASS(input) != rb_cHash)
+            return Qundef;
+        struct key_copy state = {rb_hash_new(), symbols, depth};
+        rb_hash_foreach(input, copy_pair, (VALUE)&state);
+        return state.result;
+    }
+    if (RB_TYPE_P(input, T_ARRAY)) {
+        if (depth >= 48 || RBASIC_CLASS(input) != rb_cArray)
+            return Qundef;
+        const long n = RARRAY_LEN(input);
+        VALUE array = rb_ary_new_capa(n);
+        for (long i = 0; i < n; ++i) {
+            VALUE child = copy_keys(rb_ary_entry(input, i), symbols, depth + 1);
+            if (child == Qundef)
+                return Qundef;
+            rb_ary_push(array, child);
+        }
+        return array;
+    }
+    return input;
+}
+
+/* Some CRuby releases implement Symbol#to_sym in Ruby and don't tag it
+ * as a basic definition. Check that definition's origin before using the
+ * identity shortcut. An override installed later must still take effect. */
+static int core_symbol_method(ID id)
+{
+    if (rb_method_basic_definition_p(rb_cSymbol, id))
+        return 1;
+    if (!rb_method_boundp(rb_cSymbol, id, 1))
+        return 0;
+    VALUE method = rb_funcall(rb_cSymbol, rb_intern("instance_method"), 1, ID2SYM(id));
+    VALUE source = rb_funcall(method, rb_intern("source_location"), 0);
+    return RB_TYPE_P(source, T_ARRAY) &&
+           rb_funcall(method, rb_intern("owner"), 0) == rb_cSymbol &&
+           RTEST(rb_str_equal(rb_str_new_cstr("<internal:symbol>"), rb_ary_entry(source, 0)));
+}
+
+static VALUE deep_keys(VALUE self, VALUE input, VALUE symbols)
+{
+    if (!RB_TYPE_P(input, T_HASH))
+        return Qnil;
+    ID string_method = RTEST(symbols) ? rb_intern("to_sym") : rb_intern("to_s");
+    ID symbol_method = RTEST(symbols) ? rb_intern("to_sym") : rb_intern("name");
+    if (!rb_method_basic_definition_p(rb_cString, string_method) ||
+        !core_symbol_method(symbol_method))
+        return Qnil;
+    VALUE result = copy_keys(input, RTEST(symbols), 0);
+    return result == Qundef ? Qnil : result;
+}
+
 RUBY_FUNC_EXPORTED void Init_inflector_native(void)
 {
     VALUE base = rb_define_module("BloodRuby");
     VALUE mod = rb_define_module_under(base, "Inflector");
+    rb_define_singleton_method(mod, "deep_keys", deep_keys, 2);
     rb_define_singleton_method(mod, "tidy_bytes", tidy_bytes, 2);
     rb_define_singleton_method(mod, "indent", indent, 4);
     rb_define_singleton_method(mod, "remove", remove_pattern, 2);

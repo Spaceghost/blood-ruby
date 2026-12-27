@@ -53,10 +53,20 @@ module BloodRuby
       attach_function :bru_last_trap_code, [], :int32
     end
     private_constant :Native
+    UNSUPPORTED = Object.new.freeze
+    private_constant :UNSUPPORTED
 
     ENCODINGS = [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].freeze
 
     class << self
+      # Hash and Array references have to stay on the owning Ruby heap.
+      # Walk pairs directly instead of exporting objects through FFI.
+      def deep_keys(input, symbols)
+        return unless Hash === input
+        result = copy_keys(input, symbols, 0)
+        result unless UNSUPPORTED.equal?(result)
+      end
+
       def tidy_bytes(word, force)
         s = snapshot(word)
         return unless s && s.encoding == Encoding::UTF_8
@@ -205,6 +215,41 @@ module BloodRuby
       end
 
       private
+
+      def copy_keys(input, symbols, depth)
+        case input
+        when Hash
+          return UNSUPPORTED unless depth < 48 && input.instance_of?(Hash) && input.singleton_methods.empty?
+          result = {}
+          input.each_pair do |key, value|
+            return UNSUPPORTED unless Symbol === key || (String === key && key.instance_of?(String))
+            # Use the Ruby conversion directly. Listing every key's singleton
+            # methods allocates on the hot path and misses Symbol overrides.
+            if symbols
+              begin
+                key = key.to_sym
+              rescue StandardError
+                # ActiveSupport retains keys that cannot be symbolized.
+              end
+            else
+              key = Symbol === key ? key.name : key.to_s
+            end
+            child = copy_keys(value, symbols, depth + 1)
+            return UNSUPPORTED if UNSUPPORTED.equal?(child)
+            result[key] = child
+          end
+          result
+        when Array
+          return UNSUPPORTED unless depth < 48 && input.instance_of?(Array) && input.singleton_methods.empty?
+          input.map do |value|
+            child = copy_keys(value, symbols, depth + 1)
+            return UNSUPPORTED if UNSUPPORTED.equal?(child)
+            child
+          end
+        else
+          input
+        end
+      end
 
       def same_pairs?(rules, expected)
         # Array#== recurses through each pair. Compare the two fields

@@ -4,7 +4,18 @@
 # installed CRuby and FFI extensions. nil requests a Rails fallback.
 require "blood_ruby/inflector"
 f = BloodRuby::Inflector
+leaf = +"issue"
+tree = { id: 1, "id" => 2, "items" => [{ :"雪" => leaf }, nil, false] }.freeze
+strings = f.deep_keys(tree, false)
+symbols = f.deep_keys(tree, true)
 checks = [
+  [strings, { "id" => 2, "items" => [{ "雪" => "issue" }, nil, false] }],
+  [symbols, { id: 2, items: [{ :"雪" => "issue" }, nil, false] }],
+  [symbols[:items].equal?(tree["items"]), false],
+  [strings["items"][0]["雪"].equal?(leaf), true],
+  [tree.size, 3],
+  [f.deep_keys({ nested: [{ 42 => :answer }] }, true), nil],
+  [f.deep_keys([], true), nil],
   [f.indent("x\n\n\té\n z\n", 2, nil, false), "\t\tx\n\n\t\t\té\n\t\t z\n"],
   [f.indent("ok\n\n\r\n", 1, ">", true), ">ok\n>\n>\r\n"],
   [f.indent("a", 300, " ", true), " " * 300 + "a"],

@@ -23,7 +23,7 @@ module BloodRuby
   module ActiveSupport
     METHODS = %i[pluralize singularize dasherize underscore camelize humanize titleize parameterize
                  blank? squish squish! indent indent! strip_heredoc truncate truncate_words truncate_bytes remove remove!
-                 tidy_bytes xml_name_escape json_escape html_escape_once]
+                 tidy_bytes xml_name_escape json_escape html_escape_once deep_stringify_keys deep_symbolize_keys]
     # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
     METHODS << :unwrapped_html_escape if RUBY_ENGINE == "ruby" && !RUBY_VERSION.start_with?("3.1.")
     # Psych 5.2.2 (shipped with CRuby 3.4) unconditionally searches for
@@ -58,6 +58,17 @@ module BloodRuby
     module FastXML; end
     module FastUnicode; end
     module FastStream; end
+    module FastKeys; end
+
+    module KeyMethods
+      def deep_stringify_keys
+        BloodRuby::Inflector.deep_keys(self, false) || super
+      end
+
+      def deep_symbolize_keys
+        BloodRuby::Inflector.deep_keys(self, true) || super
+      end
+    end
 
     # Only change the final stream write, after Psych has built the tree.
     # Class permissions, aliases, tags and custom encoders stay with Psych.
@@ -198,6 +209,12 @@ module BloodRuby
         methods.each do |name|
           raise ArgumentError, "unsupported method #{name.inspect}" unless METHODS.include?(name)
         end
+        if methods.intersect?([:deep_stringify_keys, :deep_symbolize_keys])
+          require "active_support/core_ext/hash/keys"
+          if RUBY_ENGINE != "blood-ruby" && !standard_keys?
+            methods = methods - [:deep_stringify_keys, :deep_symbolize_keys]
+          end
+        end
         English.prepare if methods.intersect?([:pluralize, :singularize])
         require "active_support/multibyte/unicode" if methods.include?(:tidy_bytes)
         require "active_support/core_ext/object/blank" if methods.intersect?([:blank?, :xml_name_escape])
@@ -212,6 +229,7 @@ module BloodRuby
           methods = methods - [:unwrapped_html_escape]
         end
         select_methods(::ActiveSupport::Inflector.singleton_class, FastMethods, Naming, methods)
+        select_methods(Hash, FastKeys, KeyMethods, methods)
         select_methods(String, FastStrings, Inflector::StringMethods, methods)
         select_methods(defined?(::ERB::Util) && ::ERB::Util.singleton_class, FastXML, Inflector::XMLMethods, methods)
         unicode = methods.include?(:tidy_bytes) && ::ActiveSupport::Multibyte::Unicode.singleton_class
@@ -227,7 +245,7 @@ module BloodRuby
       end
 
       def disable!
-        [FastMethods, FastStrings, FastXML, FastUnicode, FastStream].each do |mod|
+        [FastMethods, FastStrings, FastXML, FastUnicode, FastStream, FastKeys].each do |mod|
           mod.instance_methods(false).each { |name| mod.remove_method(name) }
         end
         @methods = [].freeze
@@ -257,6 +275,16 @@ module BloodRuby
       end
 
       private
+
+      def standard_keys?
+        %i[deep_transform_keys _deep_transform_keys_in_object deep_stringify_keys deep_symbolize_keys].all? do |name|
+          impl = Hash.instance_method(name)
+          impl = impl.super_method if impl.owner == FastKeys
+          impl && impl.owner == Hash && impl.source_location&.first&.end_with?("/active_support/core_ext/hash/keys.rb")
+        end
+      rescue NameError
+        false
+      end
 
       def standard_writer?(stream)
         return false unless stream.method_defined?(:yaml) && stream.method_defined?(:to_yaml)

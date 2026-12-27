@@ -4,14 +4,15 @@ module BloodRuby
   module Inflector
     module UnicodeMethods
       def tidy_bytes(string, force = false)
-        return super unless String === string && string.instance_of?(String)
+        # Rails returns the receiver unchanged here. Keep this branch
+        # small for JITs and evaluate user-supplied predicates only once.
         return string if string.empty? || string.ascii_only?
-        if !force && string.valid_encoding?
-          # Preserve Rails' scrub semantics (including singleton overrides)
-          # without repeating its ASCII check or allocating an FFI buffer.
-          return string.scrub { |bad| recode_windows1252_chars(bad) }
+        if String === string && string.instance_of?(String) && (force || !string.valid_encoding?)
+          result = BloodRuby::Inflector.tidy_bytes(string, force)
+          return result if result
         end
-        BloodRuby::Inflector.tidy_bytes(string, force) || super
+        return recode_windows1252_chars(string) if force
+        string.scrub { |bad| recode_windows1252_chars(bad) }
       end
     end
 

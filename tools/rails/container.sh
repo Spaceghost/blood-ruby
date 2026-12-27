@@ -21,6 +21,7 @@ case "$1" in
   test)
     install_adapter tests
     ruby_on_core "${adapter[@]}" /work/test-yaml-emitter.rb | tee /out/yaml-emitter.log
+    ruby_on_core "${adapter[@]}" /work/test-deep-keys.rb | tee /out/deep-keys.log
     ruby_on_core "${adapter[@]}" /work/test-inflector.rb /redmine | tee /out/parity.log
     files=(test/unit/{issue,project}_test.rb test/unit/lib/redmine/pagination_test.rb
            test/functional/{account,projects,issues}_controller_test.rb)
