@@ -126,6 +126,8 @@ priv struct Vm {
     complex_class: u64 = 0
     stop_class: u64 = 0
     enum_class: u64 = 0
+    chain_class: u64 = 0
+    product_class: u64 = 0
     lazy_class: u64 = 0
     yielder_class: u64 = 0
     generator_class: u64 = 0
@@ -210,6 +212,7 @@ priv struct Vm {
     serial: u64 = 0
     line: u64 = 1
     nested: u64 = 0
+    composite_depth: u64 = 0
     output: str = ""
     errors: str = ""
 }
@@ -300,6 +303,10 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.rational_class = create_class(mut vm, "Rational", NUMERIC_CLASS, false)
     vm.enum_class = create_class(mut vm, "Enumerator", 0, false)
     vm.classes[vm.enum_class].mixins.push(enumerable)
+    vm.chain_class = create_class(mut vm, "Enumerator::Chain", vm.enum_class, false)
+    vm.product_class = create_class(mut vm, "Enumerator::Product", vm.enum_class, false)
+    native_methods(mut vm, vm.chain_class, "initialize initialize_copy", .Private)
+    native_methods(mut vm, vm.product_class, "initialize initialize_copy", .Private)
     vm.lazy_class = create_class(mut vm, "Enumerator::Lazy", vm.enum_class, false)
     vm.yielder_class = create_class(mut vm, "Enumerator::Yielder", 0, false)
     vm.generator_class = create_class(mut vm, "Enumerator::Generator", 0, false)

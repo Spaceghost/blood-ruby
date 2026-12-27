@@ -1,0 +1,432 @@
+namespace blood_ruby
+
+priv fn composite_class(vm: Vm, k: u64) -> bool {
+    inherits(vm, k, vm.chain_class) || inherits(vm, k, vm.product_class)
+}
+
+priv fn initialize_composite(mut vm: Vm, id: u64, args: [Value]) -> Value {
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen enumerator") }
+    let sources = array_value(mut vm.heap, args.to_vec())
+    vm.heap.cells[id].extra = sources
+    vm.heap.cells[id].items = [.Nil, .Nil, .Nil]
+    vm.heap.cells[id].meta = 0
+    .Object(id)
+}
+
+priv fn new_composite(mut vm: Vm, k: u64, args: [Value]) -> Value {
+    let id = alloc(mut vm.heap, Cell { klass: k })
+    initialize_composite(mut vm, id, args)
+}
+
+priv fn composite_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
+    let product = inherits(vm, vm.heap.cells[id].klass, vm.product_class)
+    let .Array(inputs) = vm.heap.cells[id].extra else { return .Nil }
+    let n = if product { Value.Int(1) } else { Value.Int(0) }
+    let key = symbol_id(mut vm, "size")
+    let op = if product { Op.Mul } else { Op.Add }
+    let saved = vm.roots.len()
+    vm.roots.push(n)
+    for i in 0..vm.heap.cells[inputs].items.len() {
+        let input = vm.heap.cells[inputs].items[i]
+        let size = if responds(vm, input, "size") { send(mut vm, input, key, [], .Nil) } else { Value.Nil }
+        if vm.signal.kind != .Normal {
+            n = .Nil
+            break
+        }
+        if product && size == .Int(0) {
+            n = size
+            break
+        }
+        if size is .Int(_) | .Big(_) {
+            if n is .Int(_) | .Big(_) { n = operator_value(mut vm, op, n, size) }
+        } else if size is .Float(f) && f.is_infinite() && f > 0.0 {
+            if !product {
+                n = size
+                break
+            }
+            if n != .Nil { n = size }
+        } else {
+            n = .Nil
+            if !product { break }
+        }
+        vm.roots[saved] = n
+    }
+    vm.roots.truncate(saved)
+    n
+}
+
+// Each source gets the exact argument list and block. A partial traversal
+// (including a break) records only the inputs actually visited.
+priv fn composite_each(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let product = inherits(vm, vm.heap.cells[id].klass, vm.product_class)
+    if product && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    let .Array(inputs) = vm.heap.cells[id].extra else { return problem(mut vm, "ArgumentError", "uninitialized enumerator") }
+    if block == .Nil { return enumerator(mut vm, .Object(id), "each", args) }
+    if product {
+        let row = array_value(mut vm.heap, [])
+        let _ = product_step(mut vm, inputs, row, block)
+    } else {
+        let each = symbol_id(mut vm, "each")
+        for i in 0..vm.heap.cells[inputs].items.len() {
+            vm.heap.cells[id].meta = i + 1
+            let input = vm.heap.cells[inputs].items[i]
+            let _ = send(mut vm, input, each, args, block)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+    }
+    .Object(id)
+}
+
+// Drive each_entry one level at a time. In particular, a consuming input
+// cannot be cached or replayed, and outer inputs may have infinite size.
+priv fn product_step(mut vm: Vm, inputs: u64, prefix: Value, block: Value) -> Value needs { RubyRuntime } {
+    let n = vm.heap.cells[cell_id(prefix)].items.len()
+    if n == vm.heap.cells[inputs].items.len() { return call_block(mut vm, block, [prefix]) }
+    if vm.composite_depth >= 128 { return problem(mut vm, "SystemStackError", "stack level too deep") }
+    let source = vm.heap.cells[inputs].items[n]
+    let sink = Value.Proc(alloc(mut vm.heap, Cell {
+        callback: .Product, extra: prefix, items: [.Array(inputs), block]
+    }))
+    let sym = symbol_id(mut vm, "each_entry")
+    vm.composite_depth += 1
+    let result = send(mut vm, source, sym, [], sink)
+    vm.composite_depth -= 1
+    result
+}
+
+priv fn product_accept(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let row = vm.heap.cells[cell_id(vm.heap.cells[id].extra)].items.clone()
+    row.push(arg_at(args, 0))
+    let prefix = array_value(mut vm.heap, row)
+    let inputs = cell_id(vm.heap.cells[id].items[0])
+    let block = vm.heap.cells[id].items[1]
+    product_step(mut vm, inputs, prefix, block)
+}
+
+priv fn composite_rewind(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
+    let .Array(inputs) = vm.heap.cells[id].extra else { return problem(mut vm, "ArgumentError", "uninitialized enumerator") }
+    let chain = inherits(vm, vm.heap.cells[id].klass, vm.chain_class)
+    let count = if chain { vm.heap.cells[id].meta } else { vm.heap.cells[inputs].items.len() }
+    let key = symbol_id(mut vm, "rewind")
+    for i in 0..count {
+        let idx = if chain { count - i - 1 } else { i }
+        let source = vm.heap.cells[inputs].items[idx]
+        if responds(vm, source, "rewind") {
+            let _ = send(mut vm, source, key, [], .Nil)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        if chain { vm.heap.cells[id].meta = idx }
+    }
+    .Object(id)
+}
+
+priv fn product_constructor(mut vm: Vm, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if !args.is_empty() && args[args.len()-1] is .Hash(h) && vm.heap.cells[h].keywords && !vm.heap.cells[h].items.is_empty() {
+        let names = ""
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            if i != 0 { names.push(", ") }
+            names.push(show_value(vm, vm.heap.cells[h].items[i*2], true))
+        }
+        let plural = if vm.heap.cells[h].items.len() > 2 { "s" } else { "" }
+        return problem(mut vm, "ArgumentError", "unknown keyword$plural: $names")
+    }
+    let obj = new_composite(mut vm, vm.product_class, args)
+    if block == .Nil { return obj }
+    let top = vm.roots.len()
+    vm.roots.push(obj)
+    let _ = composite_each(mut vm, cell_id(obj), [], block)
+    vm.roots.truncate(top)
+    .Nil
+}
+
+priv fn each_entry(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if block == .Nil { return enumerator(mut vm, recv, "each_entry", args) }
+    let sink = Value.Proc(alloc(mut vm.heap, Cell { callback: .Entry, extra: block }))
+    let sym = symbol_id(mut vm, "each")
+    let _ = send(mut vm, recv, sym, args, sink)
+    recv
+}
+
+// The seed occupies a separate slot from the traversal cursor. Absence
+// of a seed means the very first value comes from invoking the block.
+priv fn produce_enum(mut vm: Vm, args: [Value], block: Value) -> Value {
+    if block == .Nil { return problem(mut vm, "ArgumentError", "no block given") }
+    if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+    .Object(alloc(mut vm.heap, Cell { klass: vm.enum_class, text: "produce", flag: !args.is_empty(),
+        items: [block, arg_at(args, 0), .Nil] }))
+}
+
+priv fn pull_produce(mut vm: Vm, cursor: u64, id: u64) -> Value needs { RubyRuntime } {
+    let first = vm.heap.cells[cursor].meta == 0
+    let value = vm.heap.cells[id].items[1]
+    if !first || !vm.heap.cells[id].flag {
+        let previous = vm.heap.cells[cursor].items[STAGE]
+        let body = vm.heap.cells[id].items[0]
+        let exception = vm.exception
+        value = call_block(mut vm, body, [previous])
+        if vm.signal.kind != .Normal {
+            if vm.signal.kind == .Raise && object_is_a(vm, vm.signal.value, vm.stop_class) {
+                vm.signal = Signal {}
+                vm.exception = exception
+                vm.heap.cells[cursor].items[FINAL_VALUE] = .Nil
+            }
+            return .Nil
+        }
+    }
+    vm.heap.cells[cursor].meta = 1
+    vm.heap.cells[cursor].items[STAGE] = value
+    array_value(mut vm.heap, [value])
+}
+
+priv fn each_produce(mut vm: Vm, id: u64, block: Value) -> Value needs { RubyRuntime } {
+    let cursor = new_cursor(mut vm, .Object(id))
+    let top = vm.roots.len()
+    vm.roots.push(cursor)
+    while vm.signal.kind == .Normal {
+        let .Array(row) = pull_produce(mut vm, cell_id(cursor), id) else { break }
+        let value = vm.heap.cells[row].items[0]
+        let _ = call_block(mut vm, block, [value])
+    }
+    vm.roots.truncate(top)
+    .Nil
+}
+
+priv fn enumerator_display(vm: Vm, id: u64, mut path: Vec<u64>) -> str {
+    let klass = vm.heap.cells[id].klass
+    let label = vm.classes[klass].name
+    if path.len() >= 96 || path.contains(id) { return "#<$label: ...>" }
+    if vm.heap.cells[id].items.len() < 2 { return "#<$label: uninitialized>" }
+    path.push(id)
+    let text = "#<$label: "
+    let data = vm.heap.cells[id].extra
+    if composite_class(vm, klass) {
+        text.push(format_value(vm, data, true, mut path))
+    } else if klass == vm.lazy_class {
+        text.push(format_value(vm, data, true, mut path))
+        let name = vm.heap.cells[id].text
+        if name != "each" {
+            text.push(":$name")
+            if name is "take" | "drop" | "grep" | "grep_v" | "with_index" {
+                let param = vm.heap.cells[id].items[1]
+                if param != .Nil { text.push("(${format_value(vm, param, true, mut path)})") }
+            }
+        }
+    } else if data is .Array(args) {
+        text.push(format_value(vm, vm.heap.cells[id].items[1], true, mut path))
+        text.push(":")
+        text.push(vm.code.names[vm.heap.cells[id].meta])
+        if !vm.heap.cells[args].items.is_empty() {
+            text.push("(")
+            for i in 0..vm.heap.cells[args].items.len() {
+                if i != 0 { text.push(", ") }
+                text.push(format_value(vm, vm.heap.cells[args].items[i], true, mut path))
+            }
+            text.push(")")
+        }
+    } else if vm.heap.cells[id].text == "produce" {
+        text.push("#<Enumerator::Producer>:each")
+    } else { text.push("#<Enumerator::Generator>:each") }
+    let _ = path.pop() ?? 0
+    text.push(">")
+    text
+}
+
+priv fn inspect_composite(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
+    let label = class_name(vm, .Object(id)).clone()
+    let .Array(inputs) = vm.heap.cells[id].extra else { return string_value(mut vm.heap, "#<$label: uninitialized>") }
+    let path: Vec<u64> = [id, inputs]
+    let text = "#<$label: ["
+    let sym = symbol_id(mut vm, "inspect")
+    for i in 0..vm.heap.cells[inputs].items.len() {
+        if i != 0 { text.push(", ") }
+        let input = vm.heap.cells[inputs].items[i]
+        if find_method(vm, input, sym) is .Some(method) && method.kind != .Native {
+            let value = send(mut vm, input, sym, [], .Nil)
+            if vm.signal.kind != .Normal { return .Nil }
+            if value is .String(s) {
+                text.push(vm.heap.cells[s].text)
+                continue
+            }
+        }
+        text.push(format_value(vm, input, true, mut path))
+    }
+    text.push("]>")
+    string_value(mut vm.heap, text)
+}
+// An Enumerator returned by Chain#each or Product#each owns its own cursors.
+// Keep traversal state off the shared sources, including across a GC or peek.
+priv fn pull_composite(mut vm: Vm, cursor: u64, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let .Array(inputs) = vm.heap.cells[id].extra else { return problem(mut vm, "ArgumentError", "uninitialized enumerator") }
+    if vm.composite_depth >= 128 { return problem(mut vm, "SystemStackError", "stack level too deep") }
+    vm.composite_depth += 1
+    let result = if inherits(vm, vm.heap.cells[id].klass, vm.product_class) {
+        pull_product(mut vm, cursor, inputs)
+    } else {
+        pull_chain(mut vm, cursor, id, inputs, args)
+    }
+    vm.composite_depth -= 1
+    result
+}
+
+priv fn pull_chain(mut vm: Vm, cursor: u64, id: u64, inputs: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    while vm.heap.cells[cursor].meta < vm.heap.cells[inputs].items.len() {
+        let i = vm.heap.cells[cursor].meta
+        vm.heap.cells[id].meta = i + 1
+        let source = vm.heap.cells[inputs].items[i]
+        let fresh = vm.heap.cells[cursor].items[UPSTREAM] == .Nil
+        let child = upstream_cursor(mut vm, cursor, source)
+        if fresh && !args.is_empty() {
+            let params: Vec<Value> = if vm.heap.cells[child].items[PARAMS] is .Array(a) { vm.heap.cells[a].items.clone() } else { [] }
+            for arg in args { params.push(arg) }
+            let list = array_value(mut vm.heap, params)
+            vm.heap.cells[child].items[PARAMS] = list
+        }
+        vm.heap.cells[child].items[PENDING_FEED] = vm.heap.cells[cursor].items[PENDING_FEED]
+        vm.heap.cells[cursor].items[PENDING_FEED] = .Nil
+        let row = pull_next(mut vm, child)
+        if vm.signal.kind != .Normal || row != .Nil { return row }
+        vm.heap.cells[cursor].items[UPSTREAM] = .Nil
+        vm.heap.cells[cursor].meta += 1
+    }
+    .Nil
+}
+
+// Walk the Cartesian product depth first. When an inner input finishes,
+// advance its parent, then start a new traversal of that inner input.
+// This also works for infinite inputs and inputs whose contents change.
+priv fn pull_product(mut vm: Vm, cursor: u64, inputs: u64) -> Value needs { RubyRuntime } {
+    let count = vm.heap.cells[inputs].items.len()
+    if count == 0 {
+        if vm.heap.cells[cursor].meta != 0 { return .Nil }
+        vm.heap.cells[cursor].meta = 1
+        let empty = array_value(mut vm.heap, [])
+        return array_value(mut vm.heap, [empty])
+    }
+    if vm.heap.cells[cursor].items[STAGE] == .Nil {
+        let stack = array_value(mut vm.heap, [])
+        let row = array_value(mut vm.heap, [])
+        vm.heap.cells[cursor].items[UPSTREAM] = stack
+        vm.heap.cells[cursor].items[STAGE] = row
+    }
+    let stack = cell_id(vm.heap.cells[cursor].items[UPSTREAM])
+    let row = cell_id(vm.heap.cells[cursor].items[STAGE])
+    while vm.signal.kind == .Normal {
+        let i = vm.heap.cells[row].items.len()
+        if vm.heap.cells[stack].items.len() == i {
+            let source = vm.heap.cells[inputs].items[i]
+            let sym = symbol_id(mut vm, "each_entry")
+            let child = new_cursor(mut vm, source)
+            if find_method(vm, source, sym) is .Some(m) && m.kind is .Ruby | .Closure {
+                vm.heap.cells[cell_id(child)].text = "each_entry"
+                vm.heap.cells[cell_id(child)].extra = source
+                vm.heap.cells[cell_id(child)].items[PARAMS] = .Nil
+            }
+            vm.heap.cells[stack].items.push(child)
+        }
+        let child = cell_id(vm.heap.cells[stack].items[i])
+        if i + 1 == count {
+            vm.heap.cells[child].items[PENDING_FEED] = vm.heap.cells[cursor].items[PENDING_FEED]
+            vm.heap.cells[cursor].items[PENDING_FEED] = .Nil
+        }
+        let values = pull_next(mut vm, child)
+        if vm.signal.kind != .Normal { return .Nil }
+        if values is .Array(list) {
+            let value = if vm.heap.cells[list].items.len() > 1 { values } else { arg_at(vm.heap.cells[list].items, 0) }
+            vm.heap.cells[row].items.push(value)
+            if i + 1 == count {
+                let copy = vm.heap.cells[row].items.clone()
+                vm.heap.cells[row].items.truncate(i)
+                let tuple = array_value(mut vm.heap, copy)
+                return array_value(mut vm.heap, [tuple])
+            }
+        } else {
+            if i == 0 { return .Nil }
+            vm.heap.cells[stack].items.truncate(i)
+            vm.heap.cells[row].items.truncate(i - 1)
+        }
+    }
+    .Nil
+}
+test "external cursors stream infinite chains and resume product rows independently" {
+    let output = eval("""
+        e = [1].chain([], (3..)).each
+        p e.peek
+        p e.next_values
+        GC.start
+        p e.next
+        p e.next
+        p e.rewind.next
+        p Enumerator.product([1,2], [3].chain([4])).each.take(4)
+        e = Enumerator.product([1,2], [3].chain([4])).each
+        a = e.next
+        a[0] = 17
+        p e.peek_values
+        p e.next
+        GC.start
+        p e.next
+        p e.next
+        begin
+          e.next
+        rescue StopIteration => x
+          p x.result.class
+        end
+        p e.rewind.next
+        p Enumerator.product.each.next
+        p Enumerator.product((1..), [:x,:y]).lazy.take(3).to_a
+        """)?
+    assert output.err == ""
+    assert output.out == "1\n[1]\n3\n4\n1\n[[1, 3], [1, 4], [2, 3], [2, 4]]\n[[1, 4]]\n[1, 4]\n[2, 3]\n[2, 4]\nEnumerator::Product\n[1, 3]\n[]\n[[1, :x], [1, :y], [2, :x]]\n"
+}
+
+test "chained generators receive arguments and feed across suspension" {
+    let output = eval("""
+        class Y
+          include Enumerable
+          def each(x)
+            yield x, x+1
+            yield
+          end
+        end
+        e = Y.new.chain(Y.new).each(5)
+        4.times {p e.next_values}
+        e = Enumerator.new { |y| y << y.yield(:a, :b) }.chain([3]).each
+        p e.next
+        e.feed :x
+        p e.next
+        p e.next
+        p [1,2].chain([3]).lazy.take(2).force
+        p Enumerator.produce(0){ |i| raise StopIteration if i > 2; i+1 }.drop_while { |j| j<2 }
+        """)?
+    assert output.err == ""
+    assert output.out == "[5, 6]\n[]\n[5, 6]\n[]\n[:a, :b]\n:x\n3\n[1, 2]\n[2, 3]\n"
+}
+
+test "product entries pack yields and preserve custom each_entry methods" {
+    let output = eval("""
+        class Letters
+          include Enumerable
+          def each
+            yield :a, :b
+            yield
+            yield :c
+          end
+        end
+        e = Enumerator.product([2,4], Letters.new).each
+        6.times { p e.next }
+        class Named
+          def each_entry
+            yield "OK"
+          end
+        end
+        p Enumerator.product(Named.new).each.next
+        class Size
+          def size
+            nil
+          end
+        end
+        p [1].chain(Size.new).size
+        p Enumerator.product(Size.new, []).size
+        """)?
+    assert output.err == ""
+    assert output.out == "[2, [:a, :b]]\n[2, nil]\n[2, :c]\n[4, [:a, :b]]\n[4, nil]\n[4, :c]\n[\"OK\"]\nnil\n0\n"
+}

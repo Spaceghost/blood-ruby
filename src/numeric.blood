@@ -89,6 +89,9 @@ priv fn in_range(mut vm: Vm, range: u64, v: Value) -> bool needs { RubyRuntime }
 }
 
 priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    if op == .Add && a is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.enum_class) {
+        return new_composite(mut vm, vm.chain_class, [a, b])
+    }
     if op == .Mod && a is .String(id) { return format_modulo(mut vm, id, b) }
     if op == .Shl && a is .String(id) && vm.heap.cells[id].extra is .Symbol(_) {
         warn_symbol_write(mut vm, id)

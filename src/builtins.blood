@@ -101,6 +101,13 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
             return duplicate_standard(mut vm, id, fd)
         }
     }
+    if recv is .Object(id) && (name is "initialize" | "each" | "size" | "rewind") && composite_class(vm, vm.heap.cells[id].klass) {
+        if name == "initialize" { return initialize_composite(mut vm, id, args) }
+        if name == "each" { return composite_each(mut vm, id, args, block) }
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if name == "size" { return composite_size(mut vm, id) }
+        return composite_rewind(mut vm, id)
+    }
     if recv is .Object(id) && (name == "initialize" || vm.heap.cells[id].klass == vm.yielder_class) {
         let k = vm.heap.cells[id].klass
         if name == "initialize" && (k == vm.enum_class || k == vm.lazy_class || k == vm.yielder_class || k == vm.generator_class) {
@@ -278,6 +285,9 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         "trace_var" | "untrace_var" => { return variable_trace(mut vm, name, args, block) },
         "class" => { return .Class(class_of(vm, recv)) },
         "to_s" | "inspect" => {
+            if name == "inspect" && recv is .Object(i) && composite_class(vm, vm.heap.cells[i].klass) {
+                return inspect_composite(mut vm, i)
+            }
             if name == "to_s" && recv is .Object(i) && vm.heap.cells[i].klass == vm.encoding_class { return vm.heap.cells[i].extra }
             if name == "to_s" && recv is .String(i) {
                 if vm.heap.cells[i].klass != 0 { return string_copy(mut vm.heap, i) }
@@ -392,6 +402,12 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         let key = symbol_id(mut vm, "@result")
         return get_field(vm, recv, key)
     }
+    if name == "chain" && object_is_a(vm, recv, vm.enumerable) {
+        let inputs: Vec<Value> = [recv]
+        for x in args { inputs.push(x) }
+        return new_composite(mut vm, vm.chain_class, inputs)
+    }
+    if name == "each_entry" && object_is_a(vm, recv, vm.enumerable) { return each_entry(mut vm, recv, args, block) }
     if name == "zip" && object_is_a(vm, recv, vm.enumerable) { return zip_values(mut vm, recv, args, block) }
     if grouping_method(name) && object_is_a(vm, recv, vm.enumerable) {
         return grouped_enumerator(mut vm, recv, name, args, block)

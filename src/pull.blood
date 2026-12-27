@@ -16,7 +16,7 @@ priv fn new_cursor(mut vm: Vm, source: Value) -> Value {
     let args = Value.Nil
     let method = "each"
     if source is .Object(id) && vm.heap.cells[id].klass == vm.enum_class &&
-       vm.heap.cells[id].text != "producer" && vm.heap.cells[id].items.len() >= 2 {
+       vm.heap.cells[id].text.is_empty() && vm.heap.cells[id].items.len() >= 2 {
         target = vm.heap.cells[id].items[1]
         args = vm.heap.cells[id].extra
         method = vm.code.names[vm.heap.cells[id].meta].clone()
@@ -36,7 +36,7 @@ priv fn external_next(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value ne
     if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Enumerator") }
     if name == "rewind" {
         let source = if vm.heap.cells[id].klass == vm.lazy_class { vm.heap.cells[id].extra }
-            else if vm.heap.cells[id].text == "producer" { Value.Nil } else { vm.heap.cells[id].items[1] }
+            else if vm.heap.cells[id].text is "producer" | "produce" { Value.Nil } else { vm.heap.cells[id].items[1] }
         if responds(vm, source, "rewind") {
             let sym = symbol_id(mut vm, "rewind")
             let _ = send(mut vm, source, sym, [], .Nil)
@@ -99,7 +99,9 @@ priv fn pull_step(mut vm: Vm, cursor: u64) -> Value needs { RubyRuntime } {
     }
     if name == "each" && source is .Object(id) {
         let k = vm.heap.cells[id].klass
+        if k == vm.enum_class && vm.heap.cells[id].text == "produce" { return pull_produce(mut vm, cursor, id) }
         if k == vm.lazy_class { return pull_lazy(mut vm, cursor, id) }
+        if composite_class(vm, k) { return pull_composite(mut vm, cursor, id, args) }
         if k == vm.sequence_class { return pull_sequence(mut vm, cursor, step_spec(vm, id)) }
         if (k == vm.enum_class || k == vm.generator_class) && vm.heap.cells[id].text == "producer" {
             return pull_generator(mut vm, cursor, source, vm.heap.cells[id].items[0], args)

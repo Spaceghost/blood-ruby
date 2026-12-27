@@ -17,6 +17,15 @@ priv fn init_copy(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value ne
     if class_of(vm, recv) != class_of(vm, src) {
         return problem(mut vm, "TypeError", "initialize_copy should take same class object")
     }
+    if recv is .Object(id) && src is .Object(other) && composite_class(vm, vm.heap.cells[id].klass) {
+        let .Array(inputs) = vm.heap.cells[other].extra else {
+            let kind = if inherits(vm, vm.heap.cells[id].klass, vm.product_class) { "product" } else { "chain" }
+            return problem(mut vm, "ArgumentError", "uninitialized $kind")
+        }
+        vm.heap.cells[id].extra = .Array(inputs)
+        vm.heap.cells[id].meta = vm.heap.cells[other].meta
+        vm.heap.cells[id].items = [.Nil, .Nil, .Nil]
+    }
     recv
 }
 

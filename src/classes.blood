@@ -116,6 +116,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
         }
         return make_range(mut vm, k, args[0], args[1], truth(arg_at(args, 2)))
     }
+    if k == vm.chain_class || k == vm.product_class { return new_composite(mut vm, k, args) }
     if k == vm.enum_class || k == vm.lazy_class || k == vm.generator_class || k == vm.yielder_class {
         let obj = raw_instance(mut vm, k)
         vm.roots.push(obj)
@@ -218,6 +219,8 @@ priv fn math_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
 }
 
 priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if k == vm.enum_class && name == "product" { return product_constructor(mut vm, args, block) }
+    if k == vm.enum_class && name == "produce" { return produce_enum(mut vm, args, block) }
     if name == "sqrt" && vm.classes[k].name == "Integer" { return integer_sqrt(mut vm, args) }
     if name == "try_convert" && !conversion_method(vm.classes[k].name).is_empty() {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }

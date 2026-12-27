@@ -111,6 +111,9 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
         .Proc(_) => "#<Proc>",
         .Object(i) => {
             if inspect && vm.heap.cells[i].sequence { return sequence_display(vm, i) }
+            if inspect && inherits(vm, vm.heap.cells[i].klass, vm.enum_class) {
+                return enumerator_display(vm, i, mut path)
+            }
             if vm.heap.cells[i].klass == vm.status_class { return status_display(vm.heap.cells[i], inspect) }
             if vm.heap.cells[i].klass == vm.encoding_class {
                 let name = vm.heap.cells[i].text

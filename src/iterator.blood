@@ -30,6 +30,7 @@ priv fn window_size(mut vm: Vm, name: str, args: [Value]) -> i64 needs { RubyRun
 // and to_enum use the caller's size block or report an unknown size.
 priv fn enumerator_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
     let cell = vm.heap.cells[id]
+    if cell.text == "produce" { return .Float(std.f64.INFINITY) }
     if cell.text == "producer" {
         let size = cell.items[1]
         return producer_size(mut vm, size)
@@ -76,6 +77,10 @@ priv fn enumerator_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
 // forwarding its block directly must preserve the number of yielded values.
 priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let id = cell_id(recv)
+    if composite_class(vm, vm.heap.cells[id].klass) { return composite_each(mut vm, id, args, block) }
+    if vm.heap.cells[id].klass == vm.enum_class && vm.heap.cells[id].text == "produce" {
+        return each_produce(mut vm, id, block)
+    }
     if vm.heap.cells[id].klass == vm.lazy_class { return each_lazy(mut vm, id, args, block) }
     if vm.heap.cells[id].klass == vm.generator_class || (vm.heap.cells[id].klass == vm.enum_class && vm.heap.cells[id].text == "producer") {
         return each_producer(mut vm, id, args, block)
@@ -142,7 +147,7 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     let width = if windows { window_size(mut vm, name, args) } else { 0 }
     if vm.signal.kind != .Normal { return .Nil }
     if windows && block == .Nil { return enumerator(mut vm, recv, name, [.Int(width)]) }
-    let streamed = windows || name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
+    let streamed = windows || name == "take_while" || name == "drop_while" || name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
                    name == "with_object" || name == "each_with_object" || name == "select" || name == "reject"
     if streamed && block == .Nil { return enumerator(mut vm, recv, name, args) }
     if name == "sum" && args.len() > 1 {
@@ -229,6 +234,11 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
         vm.heap.cells[id].items.push(values)
         return .Nil
     }
+    if mode == .Product { return product_accept(mut vm, id, args) }
+    if mode == .Entry {
+        let item = if args.len() > 1 { array_value(mut vm.heap, args.to_vec()) } else { arg_at(args, 0) }
+        return call_block(mut vm, target, [item])
+    }
     if mode == .Lazy { return lazy_callback(mut vm, id, args) }
     if mode == .Bound {
         if target is .Symbol(sym) {
@@ -255,6 +265,26 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
     let block = vm.heap.cells[id].items[1]
     let first = vm.heap.cells[id].items[2]
     let item = if args.len() > 1 { array_value(mut vm.heap, args.to_vec()) } else { arg_at(args, 0) }
+    if name == "take_while" || name == "drop_while" {
+        if !vm.heap.cells[id].flag {
+            let top = vm.roots.len()
+            vm.roots.push(item)
+            // take_while forwards yields. drop_while packs multiple arguments.
+            let keep = if name == "drop_while" && args.len() > 1 { call_block(mut vm, block, [item]) }
+                       else { call_block(mut vm, block, args) }
+            vm.roots.truncate(top)
+            if vm.signal.kind != .Normal { return .Nil }
+            if name == "drop_while" {
+                if truth(keep) { return .Nil }
+                vm.heap.cells[id].flag = true
+            } else if !truth(keep) {
+                vm.signal = Signal { kind: .IterationEnd, value: .Proc(id) }
+                return .Nil
+            }
+        }
+        vm.heap.cells[out].items.push(item)
+        return .Nil
+    }
     if name is "first" | "take" | "drop" | "member?" | "include?" {
         if name == "drop" {
             if vm.heap.cells[id].meta > 0 { vm.heap.cells[id].meta -= 1 }
