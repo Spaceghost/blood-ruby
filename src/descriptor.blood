@@ -58,3 +58,59 @@ priv fn stream_label(vm: Vm, id: u64) -> str {
     }
     if anonymous || path.is_empty() { "(closed)" } else { "$path (closed)" }
 }
+// Read directly at the given offset, bypassing any unread input. Conversions
+// can run Ruby code, so recover the descriptor only after all coercions.
+priv fn positioned_read(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() < 2 || args.len() > 3 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 2..3)")
+    }
+    let .Int(length) = slice_index(mut vm, args[0]) else { return .Nil }
+    let .Int(at) = slice_index(mut vm, args[1]) else { return .Nil }
+    let buffer = arg_at(args, 2)
+    if buffer != .Nil {
+        buffer = implicit_string(mut vm, buffer)
+        if vm.signal.kind != .Normal { return .Nil }
+        if buffer is .String(b) && vm.heap.cells[b].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
+    }
+    if length < 0 { return problem(mut vm, "ArgumentError", "negative string size (or size too big)") }
+    // Ruby 3.4 leaves an existing buffer unchanged on a zero-length request.
+    if length == 0 { return if buffer == .Nil { encoded_value(mut vm.heap, [], .Binary) } else { buffer } }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+    if !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
+    if state.pipe || state.input { return problem(mut vm, "Errno::ESPIPE", "Illegal seek") }
+    if at < 0 { return problem(mut vm, "Errno::EINVAL", "Invalid argument") }
+    state.position = at.to_u64()
+    let bytes = read_source(mut vm, id, state, length.to_u64(), .Full) catch {
+        std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    }
+    let eof = bytes.is_empty()
+    if buffer is .String(s) {
+        let enc = vm.heap.cells[s].encoding
+        replace_bytes(mut vm.heap.cells[s], bytes, enc)
+        if !eof { return buffer }
+    }
+    if eof { return problem(mut vm, "EOFError", "end of file reached") }
+    encoded_value(mut vm.heap, bytes, .Binary)
+}
+
+priv fn positioned_write(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
+    let .Int(at) = slice_index(mut vm, args[1]) else { return .Nil }
+    let text = if args[0] is .String(_) { args[0] } else { send_named(mut vm, args[0], "to_s", []) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let .String(s) = text else { return problem(mut vm, "TypeError", "to_s did not return String") }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+    if !state.writable { return problem(mut vm, "IOError", "not opened for writing") }
+    if state.pipe || state.input { return problem(mut vm, "Errno::ESPIPE", "Illegal seek") }
+    if at < 0 { return problem(mut vm, "Errno::EINVAL", "Invalid argument") }
+    if state.pushed != 0 {
+        if state.position >= state.pushed { state.position -= state.pushed }
+        state.pushed = 0
+        remember_stream(mut vm, id, state)
+    }
+    let bytes = string_bytes(vm.heap.cells[s])
+    write_disk(state, at.to_u64(), bytes) catch {
+        std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    }
+    .Int(bytes.len().to_i64())
+}

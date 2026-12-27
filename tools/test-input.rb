@@ -26,6 +26,54 @@ Dir.mktmpdir("blood-ruby-input-") do |dir|
   File.binwrite(File.join(dir, "first"), "alpha\nbeta\n")
   File.binwrite(File.join(dir, "last"), "gamma\ndelta\n")
   File.binwrite(File.join(dir, "empty"), "")
+  compare.call(<<~'RUBY')
+    File.binwrite("ranges", "abcdefghijk")
+    File.open("ranges", "r+b") do |f|
+      p f.pread(3, 1), f.pos
+      b = +"old data"
+      p f.pread(2, 9, b).equal?(b), b, b.encoding.name
+      p f.getbyte, f.pread(4, 5), f.readpartial(2)
+      f.ungetbyte("z")
+      p f.pread(1, 2), f.getbyte
+      p f.pwrite("XYZ", 3), f.pos, f.read(4)
+      begin
+        f.pread(2, -1, b)
+      rescue => e
+        p e.class, b
+      end
+      begin
+        f.pread(2, 99, b)
+      rescue => e
+        p e.class, b
+      end
+      p f.pread(20,0), f.pos
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    class Str
+      def to_s; "hello"; end
+    end
+    class Offset
+      def to_int; 2; end
+    end
+    File.open("positioned", "w+b") do |f|
+      p f.pwrite(Str.new, Offset.new)
+      p f.pos, f.pread(12, 0).bytes
+      begin
+        f.pwrite("xy", -1)
+      rescue => e
+        p e.class
+      end
+    end
+    r,w = IO.pipe
+    begin
+      r.pread(1, 1)
+    rescue => e
+      p e.class
+    end
+    r.close
+    w.close
+  RUBY
   # Exercise reads that cross a buffer boundary and replay the same mixed
   # sequence of buffered and unbuffered operations on each interpreter.
   compare.call(<<~'RUBY')

@@ -791,7 +791,7 @@ priv fn stream_output(mut vm: Vm, target: Value, name: str, args: [Value], mut p
 }
 
 priv fn stream_name(name: str, disk: bool) -> bool {
-    if disk && (name == "set_encoding_by_bom" || wait_name(name)) { return true }
+    if disk && ((name is "set_encoding_by_bom" | "pread" | "pwrite") || wait_name(name)) { return true }
     if disk && (name is "autoclose=" | "autoclose?" | "path" | "to_path" | "to_io" | "stat" | "lstat" | "binmode?" | "chmod" | "flock") { return true }
     if !disk && (name is "string" | "string=" | "closed_read?" | "closed_write?" | "length") { return true }
     name is "read_nonblock" | "write_nonblock" | "close" | "close_read" | "close_write" | "closed?" | "binmode" | "external_encoding" | "internal_encoding" |
@@ -839,6 +839,8 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         return nonblocking_io(mut vm, id, name, args)
     }
+    if name == "pread" { return positioned_read(mut vm, id, args) }
+    if name == "pwrite" { return positioned_write(mut vm, id, args) }
     if name == "set_encoding_by_bom" { return encoding_by_bom(mut vm, id, args) }
     if name is "write" | "syswrite" | "putc" | "<<" { return stream_write(mut vm, id, name, args) }
     if name == "print" {

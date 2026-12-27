@@ -56,7 +56,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
             """,
         "File" => """
              path to_path to_io autoclose? stat lstat binmode? chmod flock close close_read close_write closed? binmode
-             external_encoding internal_encoding set_encoding read readpartial sysread getbyte getc readbyte readchar ungetc ungetbyte
+             external_encoding internal_encoding set_encoding read readpartial sysread pread pwrite getbyte getc readbyte readchar ungetc ungetbyte
              write syswrite puts print printf putc << seek pos tell pos= rewind lineno lineno= size truncate eof? eof
              flush fsync sync sync= tty? isatty fileno pid gets readline readlines each_line each each_byte each_char
             """,
