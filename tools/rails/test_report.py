@@ -23,6 +23,13 @@ class DirectComparison(unittest.TestCase):
             "previous": {"version": "blood-ruby 0.11.0", "sha256": "a" * 64},
         }
 
+    def test_warm_cpu_time(self):
+        for samples in self.run_data["processes"].values():
+            samples["cpu_ns"] = [30_000, 90_000, 60_000, 30_000]
+        self.assertEqual(1.5, direct_summary(self.probe)["keys"]["ruby"]["cpu_us"])
+        self.run_data["processes"]["previous"]["cpu_ns"].pop()
+        self.assertRaises(ValueError, direct_summary, self.probe)
+
     def test_time_per_call_and_both_directions(self):
         for value, label in [(70_000, "-30.0%"), (120_000, "+20.0%")]:
             self.run_data["processes"]["blood-ruby"]["loops_ns"] = [value] * 12
@@ -66,6 +73,12 @@ class ControllerComparison(unittest.TestCase):
         summary = controller_summary(self.run_data)
         self.assertEqual(1.0, summary["ruby"]["call_us"])
         self.assertEqual(3.0, summary["blood-ruby"]["call_us"])
+
+    def test_cpu_time_uses_all_warm_requests(self):
+        self.run_data["cpu_ns"] = {k: [768_000] * 4 for k in self.run_data["processes"]}
+        self.assertEqual(2, controller_summary(self.run_data)["ruby"]["cpu_us"])
+        self.run_data["cpu_ns"]["blood-ruby"] = []
+        self.assertRaises(ValueError, controller_summary, self.run_data)
 
     def test_invalid_result(self):
         self.run_data["output"] = "[500]"

@@ -49,6 +49,41 @@ def tests(log):
                 cases_sha256=sha256("\n".join(verified).encode()).hexdigest())
 
 
+def series_cpu(readings, runs, rounds, iterations):
+    if not readings:
+        return {}
+    verify(len(readings) == runs and all(type(n) is int and n > 0 for n in readings),
+           "Incomplete main-thread CPU sample")
+    return {"cpu_us": median(readings) / rounds / iterations / 1000}
+
+
+def warm_cpu_report(data):
+    direct = data["summary"]["direct"]
+    if "cpu_us" not in next(iter(direct.values()))["ruby"]:
+        return ""
+    keys = ["ruby", "blood-ruby", "blood-ruby+adapter"]
+    titles = ["CRuby", "Blood Ruby", "VM + adapter"]
+    if data.get("previous"):
+        keys.insert(1, "previous")
+        titles.insert(1, "Previous VM")
+    rows = [
+        "### CPU time after warmup", "",
+        "Median main-thread CPU microseconds per call. One pair of reads from the",
+        "[Linux scheduler counter](https://docs.kernel.org/scheduler/sched-stats.html#proc-pid-schedstat)",
+        "spans all nine loops in each of four processes. This includes the small",
+        "loop and checking overhead between samples. Reading once per process",
+        "reduces the impact of scheduler accounting intervals. The elapsed times",
+        "above use the monotonic clock around each loop and include scheduling delays.",
+        "",
+        "| Task | " + " | ".join(titles) + " |",
+        "|---|" + "---:|" * len(keys),
+    ]
+    for name, values in direct.items():
+        cells = [f"{values[key]['cpu_us']:.3f}" if key in values else "—" for key in keys]
+        rows.append(f"| {name} | " + " | ".join(cells) + " |")
+    return "\n".join(rows) + "\n\n"
+
+
 def controller_summary(run):
     modes = ["ruby", "blood-ruby"]
     verify(run["warm_order"] == [modes, modes[::-1], modes[::-1], modes],
@@ -65,6 +100,8 @@ def controller_summary(run):
                and all(isinstance(t, int) and t > 0 for samples in batches for t in samples),
                "Incomplete controller timing")
         result[mode] = {"call_us": median(t for samples in batches for t in samples) / run["iterations"] / 1000}
+        result[mode].update(series_cpu(run.get("cpu_ns", {}).get(mode), len(batches), run["rounds"], run["iterations"]))
+    verify(len({len(r) for r in result.values()}) == 1, "Missing controller CPU samples")
     return result
 
 
@@ -72,13 +109,17 @@ def controller_report(data):
     if not (row := data["summary"].get("controller")):
         return ""
     sample = data["samples"]["controller"]
+    cpu = ""
+    if "cpu_us" in row["ruby"]:
+        cpu = (f"Main-thread CPU time was {row['ruby']['cpu_us']:.2f} µs per request on CRuby "
+               f"and {row['blood-ruby']['cpu_us']:.2f} µs on Blood Ruby. ")
     return f"""### One Rails JSON request
 
 A fresh Rack environment goes through [ActionController::Metal](../tools/rails/controller.rb).
 The controller reads a nested query and returns HTTP 200 with `{{"id":42,"status":"open"}}`.
 Each timed call checks the status, content type and response body. CRuby took
 **{row["ruby"]["call_us"]:.2f} µs** per request and Blood Ruby took **{row["blood-ruby"]["call_us"]:.2f} µs**.
-Blood Ruby preloads RubyGems, Monitor and its concurrent map adapter. Neither runtime uses
+{cpu}Blood Ruby preloads RubyGems, Monitor and its concurrent map adapter. Neither runtime uses
 the ActiveSupport accelerator. This endpoint has no templates, database or Redmine boot.
 
 Each runtime starts four times, alternating which runs first in each pair. Each process
@@ -118,13 +159,15 @@ def direct_summary(probe):
             row[mode] = {
                 "process_ms": median(samples["process_ns"]) / 1e6,
                 "call_us": median(samples["loops_ns"]) / result["iterations"] / 1000,
+                **series_cpu(samples.get("cpu_ns"), runs, len(samples["process_ns"]), result["iterations"]),
             }
+    verify(len({len(x) for row in rows.values() for x in row.values()}) <= 1, "Missing warm CPU samples")
     return rows
 
 
 def replay_summary(replays):
     rows = {}
-    verify(replays["stock"].keys() == replays["adapter"].keys(), "Different replays")
+    verify(replays["stock"] and replays["stock"].keys() == replays["adapter"].keys(), "Different replays")
     for method, before in replays["stock"].items():
         after = replays["adapter"][method]
         for key in ("calls", "unique", "repeats", "inputs_sha256", "outputs_sha256"):
@@ -132,7 +175,9 @@ def replay_summary(replays):
         row = rows[method] = {"calls": before["calls"]}
         for mode, data in zip(MODES, (before, after)):
             n = data["calls"] * data["repeats"]
-            verify(n > 0 and len(data["ns"]) == len(data["allocations"]) == 7, f"Missing {method} samples")
+            verify(n > 0 and len(data["ns"]) == len(data["allocations"]) == 7 and
+                   all(type(t) is int and t > 0 for t in data["ns"]) and
+                   all(type(n) is int and n >= 0 for n in data["allocations"]), f"Invalid {method} samples")
             row[mode] = {"ns": median(data["ns"]) / n, "allocations": median(data["allocations"]) / n}
         row["speedup"] = row["stock"]["ns"] / row["adapter"]["ns"]
     return rows
@@ -202,8 +247,11 @@ def request_summary(runs, cycles=1):
             for name in ("ruby", "redmine", "rails", "sqlite", "fixtures", "signatures"):
                 verify(first[name] == block[name], f"Request mismatch in {name}")
             verify(set(keys) == block["samples"].keys(), "Route mismatch")
+            verify(type(block["boot_ns"]) is int and block["boot_ns"] > 0, "Invalid boot time")
             for item in block["samples"].values():
-                verify(len(item["ns"]) == len(item["allocations"]) == ROUNDS, "Incomplete route samples")
+                verify(len(item["ns"]) == len(item["allocations"]) == ROUNDS and
+                       all(type(t) is int and t > 0 for t in item["ns"]) and
+                       all(type(n) is int and n >= 0 for n in item["allocations"]), "Invalid route samples")
         totals = [sum(b["samples"][path]["ns"][i] for path in keys) for b in blocks for i in range(ROUNDS)]
         results[mode] = {
             "boot_ms": median(b["boot_ns"] for b in blocks) / 1e6,
@@ -230,6 +278,14 @@ def pool_requests(reports):
     for data in reports:
         for key in ("cpu", "cpu_model", "sha256", "gems", "lock_sha256", "versions"):
             verify(data[key] == first[key], f"Cannot pool different {key}")
+        verify(data.get("previous") == first.get("previous"), "Different previous interpreter")
+        for name, summarize in (("replay", replay_summary), ("attributes", attribute_summary)):
+            present = name in first["samples"]
+            verify((name in data["samples"]) == (name in data["summary"]) == present,
+                   f"Missing {name} capture or summary")
+            if present:
+                verify(summarize(data["samples"][name]) == data["summary"][name],
+                       f"{name} summary does not match samples")
         runs = data["samples"]["requests"]
         digest = sha256(json.dumps(runs, sort_keys=True).encode()).hexdigest()
         verify(digest not in seen, "Duplicate request measurement")
@@ -239,13 +295,20 @@ def pool_requests(reports):
         cycles.append({"utc": data["utc"], "six_pages_ms": {k: v["six_pages_ms"] for k, v in values.items()}})
         for key in requests:
             requests[key].extend(runs[key])
-    # These runs repeat only the request experiment. Keep the original
-    # interpreter probe and method replay separate from the pooled timings.
+    # Page timings use every process. Replays use the first capture, and the
+    # independent interpreter experiment comes from the final verified probe.
+    final = reports[-1]
     pooled = request_summary(requests, cycles=len(cycles))
-    return {**first, "utc": reports[-1]["utc"], "runtime_commit": reports[-1]["runtime_commit"],
-            "request_cycles": cycles, "summary": {**first["summary"], "requests": pooled},
-            "samples": {**first["samples"], "requests": requests,
-                        "additional_replays": [r["samples"]["replay"] for r in reports[1:]]}}
+    summary = {**final["summary"], "requests": pooled}
+    samples = {**final["samples"], "requests": requests}
+    for name in ("replay", "attributes"):
+        if name in first["samples"]:
+            summary[name] = first["summary"][name]
+            samples[name] = first["samples"][name]
+            samples["additional_" + ("replays" if name == "replay" else name)] = [
+                r["samples"][name] for r in reports[1:]
+            ]
+    return {**final, "request_cycles": cycles, "summary": summary, "samples": samples}
 
 
 def cycle_table(data):
@@ -476,7 +539,7 @@ We discard the first run and report the median of nine subsequent runs in altern
 Warm times are medians of 36 samples from four processes, divided by loop count.
 Each process warms up with ten calls. Only the loop runs inside the monotonic timer.
 
-{controller_report(data)}{vm_comparison(data)}### Installed gems on Blood Ruby
+{controller_report(data)}{vm_comparison(data)}{warm_cpu_report(data)}### Installed gems on Blood Ruby
 
 This experiment installs the same source packages in a fresh Blood Ruby gem directory.
 The interpreter supplies the compiled Blood methods and loads the Ruby wrappers.

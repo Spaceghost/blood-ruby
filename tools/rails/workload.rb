@@ -102,12 +102,19 @@ rounds = ARGV[1].to_i
 repetitions = ARGV[2].to_i
 if rounds > 0
   10.times { workload }
+  # One Linux main-thread CPU reading per entire set of warmed loops.
+  # Keep both procfs reads and any printing outside the wall timer.
+  samples = []
+  cpu = File.read("/proc/self/schedstat").to_i if ARGV[3] == "cpu"
   rounds.times do
     result = nil
     start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
     repetitions.times { result = workload }
     elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start
     raise "changed answer" unless result == expected
-    puts elapsed
+    samples << elapsed
   end
+  cpu = File.read("/proc/self/schedstat").to_i - cpu if cpu
+  samples.each { |ns| puts ns }
+  puts "cpu #{cpu}" if cpu
 end

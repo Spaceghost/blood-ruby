@@ -1,7 +1,7 @@
 """Test the four-way Redmine comparison without running Rails."""
 
 import unittest
-from report import REQUEST_ORDER, ROUNDS, request_summary, pool_requests, attribute_summary
+from report import REQUEST_ORDER, ROUNDS, request_summary, pool_requests, attribute_summary, replay_summary
 
 
 def fixtures():
@@ -51,9 +51,13 @@ class RequestTests(unittest.TestCase):
                 for block in mode:
                     for page in block["samples"].values():
                         page["ns"] = [value * 1_000_000] * ROUNDS
+            row = dict(calls=2, repeats=10, unique=2, inputs_sha256="i", outputs_sha256="o",
+                       ns=[20 * value] * 7, allocations=[1] * 7)
+            replay = {mode: {"underscore": row} for mode in ("stock", "adapter")}
             return dict(utc=str(value), cpu=3, cpu_model="test", sha256="build", gems={}, versions={},
-                        lock_sha256="lock", runtime_commit="source", summary={"requests": request_summary(runs)},
-                        samples={"requests": runs, "replay": {}})
+                        lock_sha256="lock", runtime_commit="source",
+                        summary={"requests": request_summary(runs), "replay": replay_summary(replay), "direct": value},
+                        samples={"requests": runs, "replay": replay, "direct": [value]})
 
         a, b = report(1), report(3)
         pooled = pool_requests([a, b])
@@ -61,7 +65,14 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(len(pooled["samples"]["requests"]["adapter"]), 8)
         self.assertEqual(pooled["request_cycles"][1]["six_pages_ms"]["yaml"], 18)
         self.assertEqual(len(a["samples"]["requests"]["text"]), 4)
-        for invalid in (a, dict(b, gems={"gem": "other"}), dict(b, cpu=4), dict(b, summary=a["summary"])):
+        for key, source in (("replay", a), ("direct", b)):
+            for kind in ("samples", "summary"):
+                self.assertEqual(pooled[kind][key], source[kind][key])
+        self.assertEqual(pooled["samples"]["additional_replays"], [b["samples"]["replay"]])
+        for invalid in (a, dict(b, gems={"gem": "other"}), dict(b, cpu=4), dict(b, summary=a["summary"]),
+                        dict(b, previous={"sha256": "different"}),
+                        dict(b, summary=dict(b["summary"], replay=a["summary"]["replay"])),
+                        dict(b, samples={"requests": b["samples"]["requests"]})):
             with self.assertRaises(ValueError):
                 pool_requests([a, invalid])
         b["samples"]["requests"]["text"][0]["seed"] += 1
@@ -74,6 +85,13 @@ class RequestTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 runs = fixtures()
                 runs["adapter"][1][key] = value
+                request_summary(runs)
+
+    def test_invalid_observations(self):
+        for field, value in (("ns", 0), ("ns", True), ("allocations", -1), ("allocations", 1.1)):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                runs = fixtures()
+                runs["stock"][0]["samples"]["/1"][field][0] = value
                 request_summary(runs)
 
     def test_yaml_streams_and_lookup_counts_must_match(self):

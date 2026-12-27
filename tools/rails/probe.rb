@@ -23,6 +23,21 @@ LOCAL_GEMS = VM_GEMS.merge("GEM_PATH" => ENV.fetch("VM_GEMS")).freeze
 ADAPTER = [BIN, "-rblood-ruby-activesupport"].freeze
 ROUNDS = Integer(ENV.fetch("DIRECT_ROUNDS", "9"))
 WORKLOAD = File.join(__dir__, "workload.rb")
+# Older Blood Ruby versions lack a CPU clock. Read the same kernel
+# counter on every VM, once per warm series. Some kernels omit it.
+CPU_TIMING = File.readable?("/proc/self/schedstat") && File.read("/proc/self/schedstat").to_i > 0
+CPU_FLAGS = (CPU_TIMING ? ["cpu"] : []).freeze
+
+def finish_warm_series(lines, readings)
+  if CPU_TIMING
+    match = /\Acpu (\d+)\s*\z/.match(lines.pop.to_s)
+    raise "missing CPU time" unless match && match[1].to_i.positive?
+    readings << Integer(match[1], 10)
+  end
+  samples = lines.map { |line| Integer(line, 10) }
+  raise "incomplete hot samples" unless samples.size == ROUNDS && samples.all?(&:positive?)
+  samples
+end
 
 def elapsed
   Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
@@ -60,7 +75,7 @@ def direct(name, loops)
   runners["previous"] = [PREVIOUS] if PREVIOUS
   runners["blood-ruby"] = BLOOD
   runners["blood-ruby+adapter"] = ADAPTER if %w[inflector text keys].include?(name)
-  runners.each_key { |key| results[:processes][key] = { process_ns: [], loops_ns: [] } }
+  runners.each_key { |key| results[:processes][key] = { process_ns: [], loops_ns: [], cpu_ns: [] } }
   expected = nil
   (ROUNDS + 1).times do |i|
     keys = runners.keys
@@ -83,12 +98,11 @@ def direct(name, loops)
   results[:warm_order] = [keys, keys.reverse, rotated, rotated.reverse]
   results[:warm_order].each do |order|
     order.each do |key|
-      out, err, status = Open3.capture3(VM_GEMS, *runners.fetch(key), *paths, WORKLOAD, name, ROUNDS.to_s, loops.to_s)
+      out, err, status = Open3.capture3(VM_GEMS, *runners.fetch(key), *paths, WORKLOAD, name, ROUNDS.to_s, loops.to_s, *CPU_FLAGS)
       lines = out.lines
       raise "#{key} failed #{name}: #{err}" unless status.success? && lines.shift == expected
-      samples = lines.map { |line| Integer(line, 10) }
-      raise "incomplete hot samples" unless samples.size == ROUNDS && samples.all?(&:positive?)
-      results[:processes][key][:loops_ns].concat(samples)
+      run = results[:processes][key]
+      run[:loops_ns].concat(finish_warm_series(lines, run[:cpu_ns]))
     end
   end
   results[:output] = expected.strip
@@ -107,18 +121,17 @@ def controller
   orders = [keys, keys.reverse, keys.reverse, keys]
   count = 128
   result = { iterations: count, rounds: ROUNDS, warm_order: orders, blood_preloads: flags,
-             warmup: 16, processes: {}, output: nil }
+             warmup: 16, processes: {}, cpu_ns: {}, output: nil }
   orders.each do |order|
     order.each do |key|
-      argv = [*runners.fetch(key), "-rrails", File.join(__dir__, "controller.rb"), ROUNDS.to_s, count.to_s]
+      argv = [*runners.fetch(key), "-rrails", File.join(__dir__, "controller.rb"), ROUNDS.to_s, count.to_s, *CPU_FLAGS]
       out, err, status = Open3.capture3(GEMS, "timeout", "120", *argv)
       raise "#{key} controller failed: #{err}" unless status.success?
       lines = out.lines
       answer = lines.shift&.strip
       result[:output] ||= answer
       raise "#{key} controller output mismatch" unless answer && !answer.empty? && answer == result[:output]
-      samples = lines.map { |line| Integer(line, 10) }
-      raise "incomplete controller samples" unless samples.size == ROUNDS && samples.all?(&:positive?)
+      samples = finish_warm_series(lines, result[:cpu_ns][key] ||= [])
       (result[:processes][key] ||= []) << samples
     end
   end

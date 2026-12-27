@@ -44,6 +44,14 @@ within each pair of sweeps and rotates the starting runner for the second
 pair. `samples.direct` records the order, iteration count and raw times.
 The adapter is a separate run on the current VM.
 
+When Linux provides [scheduler statistics](https://docs.kernel.org/scheduler/sched-stats.html#proc-pid-schedstat),
+the runner also reads the first field of `/proc/self/schedstat` on the main
+thread before and after the nine warmed loops. The median of the four
+per-process readings divided by the total calls per process estimates CPU
+microseconds per call. It includes the checks between loops, excludes time
+waiting to be scheduled, and leaves the elapsed-time samples unchanged.
+The same measurement covers the small JSON endpoint.
+
 The optional `tools/rails/redmine quick` runs only the direct workloads, useful
 during VM development. Set `BR_CPU` to an allowed Linux CPU number to choose
 a benchmark core. Avoid running competing measurements at the same time.
@@ -83,7 +91,7 @@ tools/rails/test-activesupport.sh
 ```
 
 Each row below ran twice on CRuby 4.1.0 with seed 42, first on stock
-ActiveSupport and then with all 31 methods enabled. Both configurations
+ActiveSupport and then with all 33 methods enabled. Both configurations
 passed with no skips.
 
 | ActiveSupport | Tests per run | Assertions per run |
@@ -94,7 +102,7 @@ passed with no skips.
 
 On JRuby 10.1 and TruffleRuby Community 40.1, run
 `tools/rails/test-activesupport.sh --compare` to compare both configurations
-even when stock Rails fails. In the 0.11.0 checks for each Rails version,
+even when stock Rails fails. In the 0.12.0 checks for each Rails version,
 JRuby had six failures and two errors and TruffleRuby had five failures.
 The failures covered grapheme length and constant lookup on both engines,
 plus timestamps and indifferent hash key transforms on JRuby.
@@ -180,7 +188,7 @@ Each group uses one seed for the route shuffles. A balanced Latin square
 gives every selection a turn in each position and after each other selection.
 There are seven timed rounds per process. Each round includes all six pages.
 
-For 0.10.0 and 0.11.0 we repeated all 16 processes three times after seeing substantial
+For 0.10.0, 0.11.0 and 0.12.0 we repeated all 16 processes three times after seeing substantial
 variation between processes. To pool complete rotations, save a copy of
 `results/redmine.json` after each `measure` and `report` pair. Then run
 `python3 tools/rails/report.py --pool first.json second.json third.json`.
@@ -188,7 +196,9 @@ The report checks the executable, packages, machine, fixture set and each
 rotation’s order, timings and outputs. It rejects duplicate samples. The
 published median uses all 84 six-page rounds per configuration. Individual
 rotation medians and the original samples stay in the report. The separate
-method table uses the first replay. Later replays stay in the JSON.
+method and attribute tables use the first replay. Later replays stay in the JSON.
+The final report supplies the separate verified VM probe. All rotations must
+use identical current and previous binaries and matching adapter gems.
 
 In the pinned CRuby 3.4.13 image, Psych 5.2.2 searches for `stringio` for
 each YAML write. The `yaml` selection moves that lookup to installation and

@@ -34,9 +34,14 @@ p expected
 rounds, count = ARGV.map(&:to_i)
 if rounds && rounds > 0
   16.times { raise "warmup changed response" unless serve == expected }
+  samples = []
+  cpu = File.read("/proc/self/schedstat").to_i if ARGV[2] == "cpu"
   rounds.times do
     start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
     count.times { raise "response changed" unless serve == expected }
-    puts Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start
+    samples << (Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start)
   end
+  cpu = File.read("/proc/self/schedstat").to_i - cpu if cpu
+  samples.each { |ns| puts ns }
+  puts "cpu #{cpu}" if cpu
 end
