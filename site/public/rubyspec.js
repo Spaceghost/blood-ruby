@@ -272,9 +272,11 @@ function explore(data,baseline) {
       const info = $('spec-history')
       info.hidden = !history || !visible.length
       if (!info.hidden) {
-        const total = key=>number(visible.reduce((n,f)=>n+f[key],0))
-        info.textContent = total('gained')+' newly counted passes · '+total('lost')+' lost passes · '+
-          total('checks')+' passes with changed expectation counts'
+        const total = key=>visible.reduce((n,f)=>n+f[key],0)
+        const passes = (n,label)=>number(n)+' '+label+(n===1?' pass':' passes')
+        const checks = total('checks')
+        info.textContent = passes(total('gained'),'new')+' · '+passes(total('lost'),'lost')+' · '+
+          number(checks)+' passing '+(checks===1?'example':'examples')+' ran a different number of checks'
       }
       $('spec-delta').textContent = visible.length ?
         plus+number(delta)+' matching passes · '+number(finished)+' newly complete · '+number(unfinished)+' newly incomplete' : ''

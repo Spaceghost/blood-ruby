@@ -2,19 +2,36 @@ const $ = id => document.getElementById(id)
 const code = $('code')
 const examples = {
   facets: code.value,
+  pairs: `# Try changing the budget for a matched pair.
+prices = {"Rose" => 80, "Oval" => 95, "Step" => 120}
+budget = 400
+cheapest = prices.values.min
+
+# Stop the endless stream when no cut can fit.
+pairs = Enumerator.product((1..), prices)
+offers = pairs.lazy.take_while do |ct, _|
+  2 * ct * cheapest <= budget
+end
+
+offers.each do |ct, (cut, price)|
+  total = 2 * ct * price
+  next if total > budget
+  puts "◆ #{cut.ljust(5)}  2 × #{ct} ct  $#{total}"
+end`,
   julia: `# Change c to redraw the Julia set.
 c = -0.4 + 0.6i
 ink = "   ·.:░▒▓██"
+limit = 3 * (ink.size - 1)
 (-12..12).each do |y|
   row = ""
   (-32..32).each do |x|
     z = x / 20.0 + (y / 10.0).i
     n = 0
-    while n < 50 && z.abs2 <= 4
+    while n < limit && z.abs2 <= 4
       z = z * z + c
       n += 1
     end
-    row << ink[[n / 3, 10].min]
+    row << ink[n / 3]
   end
   puts row
 end`,

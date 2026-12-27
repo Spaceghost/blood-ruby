@@ -6,7 +6,7 @@ export LC_ALL=C
 if [[ ${1:-} != --skip-compile ]]; then make build wasm; fi
 dir=site/dist
 mkdir -p "$dir/files" "$dir/results"
-cp results/{single,batch,bootstrap,redmine,components,rubyspec,append}.json "$dir/results/"
+cp results/{single,batch,bootstrap,redmine,components,adapters-v0.11.0,rubyspec,append}.json "$dir/results/"
 python3 tools/rubyspec/examples.py --site "$dir/results"
 cp -a site/public/. "$dir/"
 # Keep the archive available when a new announcement goes live. Each cut has
@@ -64,7 +64,7 @@ sources=(Makefile package.blood package.lock notices src/*.blood tests/*.blood
          tools/rails/{redmine,Redmine.lock,*.sh,*.rb,*.py,README.md} docs/*.md blood-ruby-*.gemspec lib/*.rb lib/blood_ruby/*.rb
          ext/blood_ruby_inflector/{*.rb,*.c,*.blood.in} gem/RELEASE.md
          film/{README.md,*.sh,*.rb,*.py,*.mjs,*.in,*.ffgraph,*.frag,*.glsl,*.c,clang,Containerfile,contact.flac}
-         site/public/{film/announce.rb.txt,live.html,live.css,reel.js,cut.js,optics.js,favicon.svg,mark.svg,fonts/*}
+         site/public/{film/announce.rb.txt,live.html,live.css,reel.js,webm.js,cut.js,optics.js,favicon.svg,mark.svg,fonts/*}
          motion/*.gemspec motion/README.md motion/examples/*.rb motion/lib/*.rb motion/lib/blood_motion/*.rb motion/test/*.rb motion/exe/*
          gem/*.gemspec gem/README.md gem/examples/*.rb gem/lib/*.rb gem/lib/bloodshot/*.rb gem/test/*.rb gem/exe/*)
 tar "${opts[@]}" --transform='s,^,blood-ruby/,' -cf - "${sources[@]}" -C "$src_metadata" README.md | gzip -n > "$dir/files/blood-ruby-src.tar.gz"

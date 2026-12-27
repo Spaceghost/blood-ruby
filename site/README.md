@@ -18,12 +18,19 @@ build. Keep this list up to date as releases ship so existing lockfiles
 continue to work.
 The site build assembles a static tree using the current source, the native CLI,
 the WASI playground and the checked-in results. After VM changes rerun
-`make compare`, [the Redmine suite](../tools/rails/README.md) and
+[the paired runtime comparison](../README.md#compare-the-runtimes), [the Redmine suite](../tools/rails/README.md) and
 [both RubySpec export steps](../tools/rubyspec/README.md#publish-a-full-snapshot). Keep
 the same native binary for the measurements and the download. Use
 `site/build.sh --skip-compile` to package an already measured build.
 `python3 site/check-build.py` verifies that the packaged Linux executable,
 component gems, RubySpec harness and published samples have matching hashes.
+
+In the four-engine chart, **Wall time** includes process launch and time
+waiting for the host. **CPU time** counts user and system time in the
+Ruby process. The release comparison shows the same program and timer
+for the previous and current binaries. Negative changes mean less time
+or memory. The Redmine section separates the small JSON endpoint on both
+VMs from full Redmine requests served by CRuby.
 
 The [RubySpec explorer](https://spacegho.st/blood-ruby#rubyspec) uses one
 mark per source file. Filters update both engines and the shared example
@@ -38,8 +45,22 @@ For a new component release, build the Linux and Java gems with
 then [measure the installed files](../docs/components.md#measure-your-runtime).
 A clean checkout downloads missing platform gems from the tagged release.
 The site verifies every package against `results/components.json`. The chart
-can link directly to a workload, for example
+links to individual calls such as
 [`titleize` on JRuby](https://spacegho.st/blood-ruby?engine=jruby&workload=titleize#activesupport).
+
+The expandable comparisons below the ActiveSupport and six-page charts
+use stock Rails from each release's own run. The old medians and input
+and output checksums come from the tagged reports. Reproduce the snapshot
+with `python3 site/adapter-history.py v0.11.0 | cmp - results/adapters-v0.11.0.json`.
+The charts hide historical rows when the versions, routes or examples
+no longer match.
+
+The runtime and Redmine charts also provide links that preserve the displayed
+measurement, program, timer and comparison. Open
+[repeated Mandelbrot](https://spacegho.st/blood-ruby?metric=batch&program=floats#compare),
+[array allocation CPU time](https://spacegho.st/blood-ruby?metric=batch&program=allocations&clock=cpu#compare),
+[the two warmed VMs](https://spacegho.st/blood-ruby?rails=warm&against=previous#rails) or
+[the YAML-only page test](https://spacegho.st/blood-ruby?rails=pages&config=yaml#rails).
 
 The announcement uses v0.10.0 measurements. Its [Ruby program](public/film/announce.rb.txt)
 uses Blood Motion and Bloodshot. Use the matching results from the v0.10.0
@@ -64,9 +85,26 @@ In another terminal, set `CHROME` to the installed browser's executable
 and run `npm test --prefix site`. The test runs real programs through WASI,
 checks errors and timeout handling, and exercises the charts and responsive
 layout. The benchmark film test checks the canvas and table against every median
-in both JSON files. Run `WEBM=/tmp/bench.webm FULL=1 node site/test-live.mjs`
-to capture a complete export. To check a local run, supply the full loopback URL
-from `python3 tools/live.py --runs 7` including the `#live` suffix.
+in both JSON files, including CPU time, peak memory and release changes.
+Use [the release comparison](https://spacegho.st/blood-ruby/live.html?compare=releases&metric=batch&program=floats)
+to start on Mandelbrot. For a fresh run, pass the full loopback URL printed
+by `python3 tools/live.py --runs 7` to `node site/test-live.mjs`, including
+the `#live` suffix.
+
+**Save WebM** renders 1,200 frames at 30 fps for all ten programs. On browsers
+with [WebCodecs](https://www.w3.org/TR/webcodecs/) VP8 encoding, each frame
+gets its own timestamp. Rendering can take longer than playback. Every
+program starts a new [WebM cluster](https://www.webmproject.org/docs/container/)
+with a keyframe and a seek point. **Stop and save** downloads the frames
+already rendered. Where only real-time capture is available, **Record WebM**
+records at up to 30 fps. Busy systems can drop frames in that mode. The
+movie stays in the browser until download.
+
+Run `WEBM=/tmp/bench.webm FULL=1 node site/test-live.mjs` to save a
+full-length export. `node site/test-webm.mjs` uses Chromium to encode,
+decode and seek across three short scenes. Set `SAMPLE_WEBM` to keep
+its test file.
+
 A second pass exercises the interactive canvas renderer without WebGL2.
 Set `SLOW_WORKER=1` to delay the first worker download beyond the execution
 limit and verify that the budget starts with the interpreter. Font licenses
@@ -90,3 +128,6 @@ Keep credentials out of the tree. After local tests, run
 `node site/deploy.mjs` and verify both public URLs with
 `node site/test-browser.mjs https://spacegho.st/blood.rb` and
 `node site/test-browser.mjs https://spacegho.st/blood-ruby`.
+The browser checks exercise both animation renderers. They sample the tip
+of the ruby immediately before and after the drop detaches, the next drop
+forms and the 32-second cycle restarts.

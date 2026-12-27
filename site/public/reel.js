@@ -2,6 +2,7 @@
 // Only the loopback server exposes an in-progress benchmark.
 import {pose} from './optics.js'
 import {drawCut} from './cut.js'
+import {encodeFilm, supportsExport} from './webm.js'
 
 const $=id=>document.getElementById(id)
 const canvas=$('screen'), ctx=canvas.getContext('2d',{alpha:false})
@@ -11,8 +12,16 @@ const renderCut=drawCut(cut)
 const local=location.hostname==='127.0.0.1' && location.hash==='#live'
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 const names={'blood-ruby':'blood-ruby',cruby:'CRuby',mruby:'mruby',zruby:'ZRuby'}
-const titles={startup:'Startup',integers:'Integers',fibonacci:'Fibonacci',floats:'Floats',sieve:'Prime sieve',
-  blocks:'Blocks',objects:'Objects',hashes:'Hashes',words:'Word count',allocations:'Allocations'}
+const titles={startup:'Startup',integers:'Integer loop',fibonacci:'Fibonacci',floats:'Mandelbrot',sieve:'Prime sieve',
+  blocks:'Blocks',objects:'Object calls',hashes:'Hash keys',words:'Word count',allocations:'Arrays'}
+const query=new URLSearchParams(location.search)
+if(!local){
+  const metric=query.get('metric')
+  if(metric==='rss')$('dataset').value='rss'
+  else $('dataset').value=(metric==='batch'?'batch':'single')+(query.get('clock')==='cpu'?'-cpu':'')
+  if(query.get('compare')==='releases')$('comparison').value='releases'
+}
+let initialProgram=query.get('program')
 const paper='#fff1d8',red='#ff2633',faded='#dab6a5'
 const two=v=>String(v).padStart(2,'0')
 const median=(arr)=>{
@@ -24,7 +33,9 @@ const saturate=x=>Math.min(1,Math.max(0,x))
 const ease=x=>1-(1-saturate(x))**4
 const span=4
 let rows=[], total=0, timing, tick=0, playing=false, ready=false, previous=0, frame
-let recording, generation=0
+let recording, exporting, displayed, snapshot, resume, generation=0
+const precise = await supportsExport(canvas)
+const realtime = canvas.captureStream && window.MediaRecorder && MediaRecorder.isTypeSupported('video/webm')
 const grain=document.createElement('canvas')
 grain.width=grain.height=240
 const g=grain.getContext('2d'),img=g.createImageData(240,240)
@@ -68,27 +79,40 @@ function draw() {
     box(x-12,y,25,2,paper)
     box(x,y-12,2,26,paper)
   }
-  label('BLOOD-RUBY   /   '+(local&&timing.pending?'LIVE MEASUREMENTS':'BENCHMARK REPLAY'),100,65,26)
+  const {memory,cpu,paired,precision,labels}=timing
+  const kind=local&&timing.pending?'LIVE MEASUREMENTS':paired?'RELEASE COMPARISON':'BENCHMARK REPLAY'
+  label('BLOOD-RUBY   /   '+kind,100,65,26)
   label(lead+'    /    '+two(rows.length),1300,65,26,red)
   label(titles[key].toUpperCase(),92,254+25*(1-ease(t*3)),153,paper,true,930)
-  label('MEDIAN  /  MS PER RUN',1112,184,26)
-  label('LOWER IS FASTER',1112,225,26,red)
-  const max=Math.max(.0001,...row.series.map(r=>r.ms??0))
+  label(memory?'MEDIAN PEAK RSS  /  MiB':cpu?'CPU TIME  /  MS PER RUN':'WALL TIME  /  MS PER RUN',1094,184,26)
+  label(memory?'LOWER USES LESS MEMORY':'LOWER IS FASTER',1094,225,26,red)
+  const max=Math.max(.0001,...row.series.map(r=>r.value??0))
   const dy=row.series.length===4?107:126
-  row.series.forEach(({engine,ms,count},i)=>{
+  row.series.forEach(({engine,value,count},i)=>{
     const y=327+dy*i, hot=engine==='blood-ruby'
     const color=hot?red:paper
     const arrive=ease((t-.11*i)/.98)
-    label(names[engine],100,y+38,42,color)
+    label(labels[engine],100,y+38,42,color,false,304)
     box(427,y+22,721,2,'#773031')
-    if(ms!==null){
-      const length=721*ms/max*arrive
+    if(value!==null){
+      const length=721*value/max*arrive
       box(427,y+2,length,43,color)
       box(427+length,y-6,3,59,color)
-      label(ms.toFixed(3),1200,y+40,52,color,false,252)
+      label(value.toFixed(precision),1200,y+40,52,color,false,252)
     }else label('pending',1200,y+38,37,faded)
     label(count+'/'+timing.runs,1483,y+32,18,faded,false,66)
   })
+  if(paired && row.series.every(entry=>entry.value!==null)){
+    const [old,now]=row.series
+    const change=100*(now.value/old.value-1)
+    const direction=Math.abs(change)<.05?'SAME':change<0?'LESS':'MORE'
+    const measure=memory?'PEAK MEMORY':cpu?'CPU TIME':'WALL TIME'
+    const title=direction==='SAME'?'CHANGE UNDER 0.05%':Math.abs(change).toFixed(1)+'% '+direction+' '+measure
+    ctx.save()
+    ctx.globalAlpha=ease((t-.38)*1.7)
+    label(title,95,690,105,paper,true,1370)
+    ctx.restore()
+  }
   const unit=timing.repeat===1?'FRESH PROCESS':timing.repeat+' RUNS PER PROCESS'
   label(unit+'    /    '+timing.utc.slice(0,10)+' UTC',100,794,26)
   label(timing.cpu_model,100,852,21,faded,false,1125)
@@ -100,18 +124,28 @@ function draw() {
   $('scrub').value=tick
   if(!playing)$('toggle').textContent=tick>=total?'Replay':'Play'
   $('clock').textContent=two(Math.floor(tick/60))+':'+two(Math.floor(tick%60))
-  if($('workload').value!==key || row.refresh){
+  // Selecting a program changes the control before draw runs. Compare
+  // the actual row on screen so revisiting a program also updates the table.
+  if(displayed!==row){
     $('workload').value=key
+    if(!local){
+      const target=new URL('./',location.href)
+      target.searchParams.set('metric',memory?'rss':timing.repeat===1?'single':'batch')
+      target.searchParams.set('program',key)
+      if(cpu)target.searchParams.set('clock','cpu')
+      target.hash='compare'
+      $('explorer').href=target
+    }
     $('numbers').replaceChildren()
     for(const entry of row.series){
       const tr=document.createElement('tr')
-      for(const text of [names[entry.engine],entry.ms?.toFixed(3)??'pending',entry.count]){
+      for(const text of [labels[entry.engine],entry.value?.toFixed(precision)??'pending',entry.count]){
         const cell=tr.insertCell()
         cell.textContent=text
       }
       $('numbers').append(tr)
     }
-    row.refresh=false
+    displayed=row
   }
 }
 
@@ -142,46 +176,79 @@ function animate(now) {
 }
 
 function update(data) {
+  const metric=$('dataset').value
+  const paired=$('comparison').value==='releases'
+  const memory=!local && metric==='rss', cpu=metric.endsWith('-cpu')
+  const field=memory?'peak_kib':cpu?'cpu_ms':'wall_ms'
+  const runs=memory?data.rss_runs:data.runs
+  const scale=memory?1024:data.repeat
   const keys=Object.keys(titles).filter(k=>Object.hasOwn(data.samples,k))
-  if(!keys.length || (!local && keys.length!==Object.keys(titles).length) || !Number.isInteger(data.runs) || data.runs<1 ||
+  if(!keys.length || (!local && keys.length!==Object.keys(titles).length) || !Number.isInteger(runs) || runs<1 ||
      !Number.isInteger(data.repeat) || data.repeat<1)throw Error('Bad snapshot')
+  const versions=paired ? {previous:data.previous.version,'blood-ruby':data.versions['blood-ruby']} : data.versions
+  const labels=paired ? Object.fromEntries(Object.entries(versions).map(([engine,v])=>[engine,'v'+v.split(' ')[1]])) : names
   const next=keys.map(key=>{
-    const series=Object.keys(names).filter(engine=>data.samples[key][engine]).map(engine=>{
-      const samples=data.samples[key][engine].wall_ms
-      if(!Array.isArray(samples)||samples.length>data.runs||samples.some(n=>!Number.isFinite(n)||n<0))
+    const series=Object.keys(labels).filter(engine=>engine==='previous'||data.samples[key][engine]).map(engine=>{
+      const job=engine==='previous'?data.previous.samples[key]:data.samples[key][engine]
+      const samples=job[field]
+      if(!Array.isArray(samples)||samples.length>runs||samples.some(n=>!Number.isFinite(n)||n<=0))
         throw Error('Bad measurement')
-      const ms=median(samples)
-      return {engine,ms:ms===null?null:ms/data.repeat,count:samples.length}
+      const value=median(samples)
+      return {engine,value:value===null?null:value/scale,count:samples.length}
     })
-    if(!series.length || (!local && series.length!==Object.keys(names).length))throw Error('Missing runtimes')
-    return {key,series,refresh:true}
+    if(!series.length || (!local && series.length!==Object.keys(labels).length))throw Error('Missing runtimes')
+    return {key,series}
   })
   const all=next.flatMap(r=>r.series)
-  const count=all.reduce((n,s)=>n+s.count,0), target=all.length*data.runs
-  const pending=count<target
+  const count=all.reduce((n,s)=>n+s.count,0), target=all.length*runs
+  const unfinished=job=>job.wall_ms.length<data.runs
+  const pending=count<target || (local && keys.some(key=>
+    Object.values(data.samples[key]).some(unfinished) ||
+    (data.previous && unfinished(data.previous.samples[key]))))
   if(!local && pending)throw Error('Incomplete run')
-  timing={...data,pending}
+  if(local){
+    snapshot=data
+    $('dataset').disabled=false
+    $('comparison').parentElement.hidden=!data.previous
+    $('comparison').options[0].textContent='Selected runtimes'
+  }
+  timing={...data,runs,pending,paired,memory,cpu,labels,precision:memory?2:3}
   rows=next
   if(!ready){
-    $('versions').replaceChildren(...Object.values(data.versions).map(version=>{
+    $('versions').replaceChildren(...Object.values(versions).map(version=>{
       const li=document.createElement('li')
       li.textContent=version
       return li
     }))
+    const chosen=initialProgram||$('workload').value
+    initialProgram=null
     $('workload').replaceChildren(...keys.map(k=>new Option(titles[k],k)))
     $('toggle').disabled=$('scrub').disabled=$('workload').disabled=false
     total=keys.length*span
     $('scrub').max=total
-    tick=reduced.matches ? 1.2 : 0
+    tick=Math.max(0,keys.indexOf(chosen))*span+((resume ?? !reduced.matches) && !document.hidden ? 0 : 1.4)
   }
+  $('measurement').textContent=memory?'Median peak MiB':cpu?'Median CPU ms / run':'Median wall ms / run'
   $('state').textContent=local ? (pending?'Live ':'Complete ')+count+'/'+target : 'Recorded  /  '+data.utc.slice(0,10)
-  $('detail').textContent=`${count} checked timings · ${data.repeat} run${data.repeat===1?'':'s'} per process. `+
-    (pending?'Medians change as samples arrive.':'Numbers include process startup, parsing, output and exit.')
+  const scope=memory?'Peak resident memory from separate processes.':
+    cpu?'User and system CPU time, excluding time waiting to run.':
+    'Wall time includes startup, parsing, output, exit and scheduling delays.'
+  const runsPerProcess=data.repeat+' run'+(data.repeat===1?'':'s')+' per process'
+  const basis=runs===1?'one process':'the median of '+runs+' processes'
+  $('detail').textContent=(pending?
+    count+' of '+target+' samples checked. Medians update as programs finish.':
+    'Each bar shows '+basis+', with '+runsPerProcess+'. '+scope)+
+    (paired?' Change from '+labels.previous+' to '+labels['blood-ruby']+'. The releases alternated which ran first. Small differences may be noise.':'')
   $('machine').textContent=`${data.cpu_model} · CPU ${data.cpu} · ${data.os} · ${data.utc}`
-  $('export').hidden=pending || !canvas.captureStream || !window.MediaRecorder || !MediaRecorder.isTypeSupported('video/webm')
+  $('export').hidden=pending || !(precise || realtime)
+  $('export').textContent=precise?'Save WebM':'Record WebM'
+  $('export').title=precise?'Render all frames at 30 fps':'Record in real time at up to 30 fps'
   draw()
-  if(!ready)transport(!reduced.matches && !document.hidden)
-  ready=true
+  if(!ready){
+    transport((resume ?? !reduced.matches) && !document.hidden)
+    resume=undefined
+    ready=true
+  }
 }
 
 async function load() {
@@ -198,7 +265,8 @@ async function load() {
     ctx.clearRect(0,0,canvas.width,canvas.height)
   }
   try {
-    const url=local?'./stream.json':'./results/'+$('dataset').value+'.json'
+    const source=$('dataset').value.startsWith('batch')?'batch':'single'
+    const url=local?'./stream.json':'./results/'+source+'.json'
     const r=await fetch(url,{cache:'no-store'})
     if(turn!==generation)return
     if(!r.ok)throw Error('Benchmark unavailable')
@@ -224,11 +292,62 @@ $('workload').onchange=()=>{
   tick=rows.findIndex(row=>row.key===$('workload').value)*span+(playing?0:1.3)
   draw()
 }
-$('dataset').onchange=load
-$('dataset').parentElement.hidden=local
+$('comparison').onchange=$('dataset').onchange=()=>{
+  if(ready)resume=playing
+  if(!local)return load()
+  if(!snapshot)return
+  transport(false)
+  ready=false
+  update(snapshot)
+}
+if(local){
+  $('dataset').replaceChildren(new Option('Wall time','live'),new Option('CPU time','live-cpu'))
+  $('dataset').disabled=true
+  $('comparison').parentElement.hidden=true
+}
 $('fullscreen').hidden=!canvas.requestFullscreen
 $('fullscreen').onclick=()=>canvas.requestFullscreen().catch(()=>{$('fullscreen').hidden=true})
+const controls=['toggle','dataset','comparison','scrub','workload']
+function download(blob,partial=false) {
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(blob)
+  const topic=$('comparison').value+'-'+$('dataset').value
+  a.download='blood-ruby-'+timing.utc.slice(0,10)+'-'+topic+'-'+timing.repeat+'x'+(partial?'-partial':'')+'.webm'
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+}
+
+async function renderFilm() {
+  transport(false)
+  exporting=new AbortController()
+  const detail=$('detail').textContent
+  const playhead=tick
+  for(const id of controls)$(id).disabled=true
+  $('export').textContent='Stop and save'
+  try {
+    const movie=await encodeFilm(canvas,total,span,t=>{
+      tick=t
+      draw()
+      if(Math.round(t*30)%6===0){
+        $('detail').textContent='Rendering at 30 fps · '+Math.floor(t*100/total)+'% · Keep this tab open until the download starts.'
+      }
+    },exporting.signal)
+    download(movie,exporting.signal.aborted)
+    $('detail').textContent=detail
+  } catch(error) {
+    $('detail').textContent='Video export failed. '+error.message
+  } finally {
+    exporting=null
+    for(const id of controls)$(id).disabled=false
+    $('export').textContent='Save WebM'
+    tick=playhead
+    draw()
+  }
+}
+
 $('export').onclick=()=>{
+  if(exporting)return exporting.abort()
+  if(precise)return renderFilm()
   if(recording){
     if(recording.state==='recording')recording.stop()
     transport(false)
@@ -245,7 +364,6 @@ $('export').onclick=()=>{
     $('detail').textContent='This browser could not start a WebM recording.'
     return
   }
-  const controls=['toggle','dataset','scrub','workload']
   for(const id of controls)$(id).disabled=true
   $('export').textContent='Stop recording'
   recorder.onerror=()=>{
@@ -257,13 +375,8 @@ $('export').onclick=()=>{
     stream.getTracks().forEach(track=>track.stop())
     recording=null
     for(const id of controls)$(id).disabled=false
-    $('export').textContent='Save WebM'
-    if(!chunks.length)return
-    const a=document.createElement('a')
-    a.href=URL.createObjectURL(new Blob(chunks,{type:'video/webm'}))
-    a.download='blood-ruby-'+timing.utc.slice(0,10)+'-'+timing.repeat+'x.webm'
-    a.click()
-    setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+    $('export').textContent='Record WebM'
+    if(chunks.length)download(new Blob(chunks,{type:'video/webm'}),tick<total)
   }
   transport(false)
   tick=0

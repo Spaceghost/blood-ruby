@@ -5,7 +5,7 @@
   "scripts": {
     "identity": "node identity.mjs",
     "build": "./build.sh",
-    "test": "node test-worker.mjs && node test-browser.mjs && node test-live.mjs",
+    "test": "node test-worker.mjs && node test-browser.mjs && node test-live.mjs && node test-webm.mjs",
     "deploy": "node deploy.mjs"
   },
   "devDependencies": {

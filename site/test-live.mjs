@@ -29,7 +29,8 @@ try {
   for(const width of [320,390,768,1280]){
     await page.setViewportSize({width,height:764})
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth))
-    assert.equal(await page.isHidden('#dataset'),local)
+    assert(await page.isVisible('#dataset'))
+    if(!local)assert(await page.isVisible('#comparison'))
   }
   await page.locator('details:first-of-type summary').click()
   if(local){
@@ -60,7 +61,80 @@ try {
       }
       assert.deepEqual(rows,expected)
     }
+    if(local){
+      assert.equal(await page.isVisible('#comparison'),!!data.previous)
+      await page.selectOption('#dataset','live-cpu')
+      if(data.previous)await page.selectOption('#comparison','releases')
+      const program=Object.keys(data.samples)[0]
+      await page.selectOption('#workload',program)
+      const measured=await page.locator('#numbers tr td:nth-child(2)').allTextContents()
+      const engines=data.previous?[data.previous.samples[program],data.samples[program]['blood-ruby']]:
+        Object.keys(names).filter(k=>data.samples[program][k]).map(k=>data.samples[program][k])
+      assert.deepEqual(measured,engines.map(row=>{
+        const a=row.cpu_ms.sort((a,b)=>a-b)
+        return ((a[Math.floor(a.length/2)]+a[Math.floor((a.length-1)/2)])/2/data.repeat).toFixed(3)
+      }))
+    }
     console.log('Checked canvas and table',file,data.runs,'samples',data.repeat,'runs per process')
+  }
+  if(!local){
+    const files={}
+    for (const type of ['single','batch']) {
+      files[type]=await (await page.request.get(new URL('results/'+type+'.json',url).href)).json()
+    }
+    for (const mode of ['engines','releases']){
+      await page.selectOption('#comparison',mode)
+      await page.waitForSelector('#workload:enabled')
+      for(const dataset of ['single','batch','single-cpu','batch-cpu','rss']){
+        await page.selectOption('#dataset',dataset)
+        await page.waitForSelector('#workload:enabled')
+        const data=files[dataset.startsWith('batch')?'batch':'single']
+        const memory=dataset==='rss', cpu=dataset.endsWith('-cpu')
+        const key=memory?'peak_kib':cpu?'cpu_ms':'wall_ms'
+        const digits=memory?2:3
+        const scale=memory?1024:data.repeat
+        const count=memory?data.rss_runs:data.runs
+        const expected=mode==='releases'?{previous:'v'+data.previous.version.split(' ')[1],
+          'blood-ruby':'v'+data.versions['blood-ruby'].split(' ')[1]}:names
+        assert.equal(await page.locator('#versions li').count(),Object.keys(expected).length)
+        assert.equal(await page.textContent('#measurement'),memory?'Median peak MiB':cpu?'Median CPU ms / run':'Median wall ms / run')
+        for(const [program,engines] of Object.entries(data.samples)){
+          await page.selectOption('#workload',program)
+          const {frame,rows,href}=await page.evaluate(()=>({frame:window.film,href:document.querySelector('#explorer').href,
+            rows:Array.from(document.querySelectorAll('#numbers tr'),row=>Array.from(row.cells,c=>c.textContent))}))
+          const wanted=[], medians=[]
+          for (const [engine,label] of Object.entries(expected)){
+            const sample=engine==='previous'?data.previous.samples[program]:engines[engine]
+            const x=[...sample[key]].sort((a,b)=>a-b)
+            assert.equal(x.length,count)
+            const value=(x[Math.floor(x.length/2)]+x[Math.floor((x.length-1)/2)])/2/scale
+            medians.push(value)
+            wanted.push([label,value.toFixed(digits),String(count)])
+            assert(frame.includes(label) && frame.includes(value.toFixed(digits)))
+          }
+          assert.deepEqual(rows,wanted)
+          assert(frame.includes(memory?'MEDIAN PEAK RSS  /  MiB':cpu?'CPU TIME  /  MS PER RUN':'WALL TIME  /  MS PER RUN'))
+          assert.equal(new URL(href).searchParams.get('program'),program)
+          if(program==='floats')assert(frame.includes('MANDELBROT'))
+          if(mode==='releases'){
+            const change=100*(medians[1]/medians[0]-1)
+            const suffix=memory?'PEAK MEMORY':cpu?'CPU TIME':'WALL TIME'
+            const text=Math.abs(change)<.05?'CHANGE UNDER 0.05%':
+              Math.abs(change).toFixed(1)+'% '+(change<0?'LESS ':'MORE ')+suffix
+            assert(frame.includes(text),[program,text,frame].join(' '))
+          }
+        }
+      }
+      console.log('All wall, CPU and memory frames verified for',mode)
+    }
+    const link=new URL(url)
+    link.search='?metric=batch&clock=cpu&program=floats&compare=releases'
+    await page.goto(link.href)
+    await page.waitForSelector('#workload:enabled')
+    assert.equal(await page.inputValue('#dataset'),'batch-cpu')
+    assert.equal(await page.inputValue('#comparison'),'releases')
+    assert.equal(await page.inputValue('#workload'),'floats')
+    assert.equal(await page.locator('#numbers tr').count(),2)
   }
   await page.locator('#scrub').evaluate(el=>{el.value=el.max;el.dispatchEvent(new Event('input'))})
   assert.equal(await page.textContent('#toggle'),'Replay')
@@ -70,11 +144,12 @@ try {
   assert.equal(await page.textContent('#toggle'),'Play')
   if(process.env.WEBM){
     assert(await page.isVisible('#export'))
-    const saved=page.waitForEvent('download',{timeout:75000})
+    const saved=page.waitForEvent('download',{timeout:process.env.FULL?900000:120000})
     await page.click('#export')
     assert(await page.isDisabled('#toggle'))
+    assert(await page.isDisabled('#comparison'))
     if(!process.env.FULL){
-      await page.waitForFunction(()=>document.querySelector('#clock').textContent==='00:02')
+      await page.waitForFunction(()=>+document.querySelector('#scrub').value>=2,null,{timeout:110000})
       await page.click('#export')
     }
     const download=await saved
@@ -82,6 +157,8 @@ try {
     assert((await stat(process.env.WEBM)).size>1024)
     console.log('Recorded',download.suggestedFilename())
     await page.waitForSelector('#toggle:enabled')
+    if(!process.env.FULL)assert(download.suggestedFilename().endsWith('-partial.webm'))
+    else assert(!download.suggestedFilename().endsWith('-partial.webm'))
   }
   assert.deepEqual(errors,[])
 } finally {

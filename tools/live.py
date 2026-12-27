@@ -17,6 +17,7 @@ PREFIX = "/blood-ruby/"
 FILES = {
     "live.html": "text/html; charset=utf-8",
     "reel.js": "text/javascript; charset=utf-8",
+    "webm.js": "text/javascript; charset=utf-8",
     "live.css": "text/css; charset=utf-8",
     "cut.js": "text/javascript; charset=utf-8",
     "optics.js": "text/javascript; charset=utf-8",

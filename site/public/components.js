@@ -1,8 +1,41 @@
+import {historyData, componentHistory} from './adapter-history.js'
+
 // Each notch marks the median of one fresh process. Compute each mark
 // from the raw samples, using the same aggregation as compare-components.py.
 const $ = id => document.getElementById(id)
 const engines = {ruby:'CRuby', jruby:'JRuby', truffleruby:'TruffleRuby'}
+// Keep method names searchable. Distinguish the inputs behind the variants.
+const labels = {
+  issue_card: 'Issue card · 5 calls',
+  interpolate: 'I18n · issue update',
+  interpolate_notice: 'I18n · error notice',
+  interpolate_long: 'I18n · long bulletin',
+  to_query: 'to_query · nested',
+  to_query_flat: 'to_query · flat',
+  to_query_namespace: 'to_query · namespace',
+  transliterate_ascii: 'transliterate · ASCII',
+  transliterate_decomposed: 'transliterate · NFD',
+  transliterate_long: 'transliterate · 6 titles',
+  parameterize_unicode: 'parameterize · Unicode',
+  parameterize_long: 'parameterize · 6 titles',
+  tidy_bytes: 'tidy_bytes · ASCII',
+  tidy_bytes_unicode: 'tidy_bytes · UTF-8',
+  tidy_bytes_repair: 'tidy_bytes · repair',
+  tidy_bytes_force: 'tidy_bytes · force',
+  truncate_words_omission: 'truncate_words · ellipsis',
+  truncate_words_separator: 'truncate_words · paths',
+  truncate_words_long: 'truncate_words · 50 words',
+  truncate_bytes_no_omission: 'truncate_bytes · no suffix',
+  truncate_bytes_marker: 'truncate_bytes · two dots',
+  truncate_bytes_unicode: 'truncate_bytes · emoji',
+  xml_name_escape_unicode: 'xml_name_escape · Unicode',
+  truncate_separator: 'truncate · word boundary',
+  truncate_unicode: 'truncate · Unicode'
+}
 const descriptions = {
+  interpolate: 'Fill in the issue number and author in a Redmine notification, including names like José and 早川.',
+  interpolate_notice: 'Insert the count, total and issue numbers into a Redmine error message.',
+  interpolate_long: 'Format a longer bulletin with repeated issue updates, errors, author names and escaped percent signs.',
   stringify_keys: 'Copy a flat issue hash and turn its symbol keys into strings.',
   symbolize_keys: 'Copy a flat issue hash and turn its string keys into symbols.',
   deep_dup: 'Copy a nested issue while keeping mutable strings and arrays independent.',
@@ -99,7 +132,7 @@ function trace(name, values, limit, units) {
   return node
 }
 
-function chart(data) {
+function chart(data, history) {
   const selector = $('assay-op')
   const buttons = document.querySelectorAll('[data-host]')
   const query = new URLSearchParams(location.search)
@@ -119,11 +152,15 @@ function chart(data) {
     $('assay-host').textContent = engines[host]+' '+version+' / AS '+results.active_support
     $('assay-ratio').textContent = (median(stock)/median(blood)).toFixed(2)+'×'
     $('assay-description').textContent = descriptions[method]
+    componentHistory(history, results, method)
     $('assay-max').textContent = units(limit)
-    $('assay-traces').replaceChildren(trace('Rails',stock,limit,units),trace('Rails + Blood',blood,limit,units))
-    $('assay-method').textContent = `${row.inputs} Redmine fixture inputs. ${results.pairs} pairs of processes, ${results.rounds} samples each. Bars show medians. Marks show individual processes. Timings exclude page rendering.`
+    $('assay-traces').replaceChildren(trace('Rails',stock,limit,units),trace('Rails + gem',blood,limit,units))
+    const ratios = stock.map((value, i) => value / blood[i])
+    const wins = ratios.filter(ratio => ratio > 1).length
+    const spread = Math.min(...ratios).toFixed(2)+'× to '+Math.max(...ratios).toFixed(2)+'×'
+    $('assay-method').textContent = `The gem was faster in ${wins} of ${ratios.length} pairs (${spread}). ${row.inputs} inputs from Redmine, ${results.rounds} samples per process. Each mark shows one process. Bars show medians. These timings exclude page rendering.`
     if (host==='ruby') {
-      $('assay-method').textContent += ' Allocations per operation (Rails / Rails + Blood) '+
+      $('assay-method').textContent += ' Allocations per operation (Rails / Rails + gem) '+
         row.stock_allocations.toFixed(2)+' / '+row.adapter_allocations.toFixed(2)+'.'
     }
     const target = new URL(location.pathname, location.origin)
@@ -135,7 +172,7 @@ function chart(data) {
     host = engine
     for (const btn of buttons) btn.setAttribute('aria-pressed',String(btn.dataset.host===engine))
     const enabled = Object.keys(data[engine].summary).filter(name=>name!=='issue_card' && data[engine].summary[name].enabled)
-    const options = ['issue_card',...enabled].map(name=>new Option(name==='issue_card'?'Issue card':name,name))
+    const options = ['issue_card',...enabled].map(name=>new Option(labels[name] || name, name))
     selector.replaceChildren(...options)
     selector.value = enabled.includes(previous) ? previous : 'issue_card'
     show()
@@ -150,7 +187,7 @@ function chart(data) {
 async function load() {
   const response = await fetch('/blood-ruby/results/components.json')
   if (!response.ok) throw new Error('Missing component report')
-  chart(await response.json())
+  chart(await response.json(), await historyData)
 }
 
 for (const copy of document.querySelectorAll('#gems [data-copy], #assay-copy')) {

@@ -32,20 +32,29 @@
 </div>
 </section>
 <div class="actions">
-<label>Dataset
-<select id="dataset">
-<option value="single">Fresh process</option>
-<option value="batch">Ten runs per process</option>
+<label>Compare
+<select id="comparison">
+<option value="engines">Four runtimes</option>
+<option value="releases">Blood Ruby releases</option>
 </select>
 </label>
-<label>Workload <select id="workload" disabled></select></label>
+<label>Measure
+<select id="dataset">
+<option value="single">Fresh · wall time</option>
+<option value="batch">10× · wall time</option>
+<option value="single-cpu">Fresh · CPU time</option>
+<option value="batch-cpu">10× · CPU time</option>
+<option value="rss">Peak memory</option>
+</select>
+</label>
+<label>Program <select id="workload" disabled></select></label>
 <button type="button" id="export" hidden>Save WebM</button>
 </div>
 <p id="detail" role="status"></p>
 <details>
 <summary>Inspect this frame</summary>
 <table>
-<thead><tr><th>Runtime</th><th>Median ms / run</th><th>Samples</th></tr></thead>
+<thead><tr><th>Runtime</th><th id="measurement">Median ms / run</th><th>Samples</th></tr></thead>
 <tbody id="numbers"></tbody>
 </table>
 <p id="machine"></p>
@@ -55,9 +64,10 @@
 <summary>Play a live run on your machine</summary>
 <p>With the <a href="https://github.com/Spaceghost/blood-ruby#compare-the-runtimes">four local runtimes installed</a>, run this from the repository root.</p>
 <pre><code>python3 tools/live.py --runs 7</code></pre>
+<p>Pass <code>--previous /path/to/older/blood-ruby</code> to compare releases. Each round switches which interpreter runs first.</p>
 <p>Open the loopback URL printed in your terminal. Each verified program adds a sample to the animation. Stop the server with Ctrl+C. Live recording can affect the timings, so the published samples come from a separate benchmark run.</p>
 </details>
-<footer><a href="https://spacegho.st/blood-ruby#compare">Benchmark explorer ↗</a><a href="https://github.com/Spaceghost/blood-ruby/tree/main/results">Raw data ↗</a></footer>
+<footer><a id="explorer" href="https://spacegho.st/blood-ruby#compare">Benchmark explorer ↗</a><a href="https://github.com/Spaceghost/blood-ruby/tree/v0.12.0/results">Raw data ↗</a></footer>
 </main>
 <script type="module" src="./reel.js"></script>
 </body>
