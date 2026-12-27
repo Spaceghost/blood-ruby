@@ -147,3 +147,26 @@ its verdict stays the same. The `--strict`
 flag still exits nonzero on any lost pass or newly
 incomplete file, even when the pass total grows. `--json` lists every change.
 Use `--engine ruby` to check for drift in the reference run.
+
+## Compare released examples on the site
+
+**Newly counted passes** uses the same completed-file rule and positive
+expectation counts as `pass_delta`. It includes previously incomplete files.
+**Changed expectations** shows cases that passed twice but executed a
+different number of checks. Both filters show the previous Blood Ruby
+result below the current example. The shared count compares each run with
+its own CRuby run, so these three numbers can change independently.
+
+To rebuild the comparison from the previous tag and the working tree, run
+
+```sh
+git show v0.10.0:results/rubyspec-examples.json > /tmp/examples-0.10.0.json
+python3 site/spec-baseline.py --previous-examples /tmp/examples-0.10.0.json \
+  < results/rubyspec-v0.10.0.json > site/public/spec-base.json
+```
+
+The projection checks both example exports against the associated reports.
+It records only the row indices that changed, the previous result and lost
+pass counts. The browser loads descriptions on demand from the current
+shards. `site/check-build.py` checks the two example digests, the row
+positions and the change totals before publication.

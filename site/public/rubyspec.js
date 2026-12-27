@@ -18,7 +18,7 @@ function decode(row, columns) {
 
 // Load one group of 128 files when a reader opens the example table.
 // Each row aligns one occurrence of a description across the two engines.
-function examplePanel(data) {
+function examplePanel(data,previousVersion) {
   const panel = $('spec-examples'), state = $('case-status'), filter = $('case-filter')
   const table = $('case-scroll'), rows = $('case-rows')
   const chunks = new Map()
@@ -44,11 +44,18 @@ function examplePanel(data) {
     return chunks.get(id)
   }
 
-  function makeRow([name,occurrence,blood,ruby]) {
+  function makeRow([name,occurrence,blood,ruby],prior) {
     const tr = document.createElement('tr')
     const label = document.createElement('th')
     label.scope = 'row'
     label.textContent = name.replaceAll('\0','\\0').replaceAll('\n','\\n')+(occurrence>1?' (#'+occurrence+')':'')
+    if (prior) {
+      const note = document.createElement('small')
+      const result = prior[0]==='incomplete' ? 'file incomplete' : prior[0]==='absent' ?
+        'no result' : prior[0]+' · '+number(prior[1])
+      note.textContent = 'v'+previousVersion+' · '+result
+      label.append(note)
+    }
     tr.append(label)
     for (const cell of [blood,ruby]) {
       const td = document.createElement('td')
@@ -78,9 +85,16 @@ function examplePanel(data) {
       const shared = ([,,a,b])=>!file.blood.incomplete && !file.ruby.incomplete &&
         a?.[0]==='pass' && b?.[0]==='pass' && a[1]>0 && a[1]===b[1]
       if (all.filter(shared).length!==file.shared) throw Error('Inconsistent example data')
-      const filtered = all.filter(row=>key==='all' || (key==='matched' ? shared(row) :
-        key==='unmatched' ? !shared(row) : row[2]?.[0]===key))
-      rows.replaceChildren(...filtered.map(makeRow))
+      const notes = new Map(file.notes.map(([index,verdict,count])=>[all[index],[verdict,count]]))
+      const filtered = all.filter(row=>{
+        const prior = notes.get(row)
+        if (key==='new') return prior && (prior[0]!=='pass' || !prior[1])
+        if (key==='checks') return prior?.[0]==='pass' && prior[1]>0
+        if (key==='matched') return shared(row)
+        if (key==='unmatched') return !shared(row)
+        return key==='all' || row[2]?.[0]===key
+      })
+      rows.replaceChildren(...filtered.map(row=>makeRow(row,notes.get(row))))
       table.hidden = !filtered.length
       table.scrollTop = 0
       state.textContent = all.length ? number(filtered.length)+' of '+number(all.length)+
@@ -99,7 +113,6 @@ function examplePanel(data) {
 }
 
 function explore(data,baseline) {
-  const selectFile = examplePanel(data)
   const report = document.querySelector('.spec-report')
   const buttons = document.querySelectorAll('[data-suite]')
   const filters = document.querySelectorAll('[data-outcome]')
@@ -117,12 +130,28 @@ function explore(data,baseline) {
     baseline.reference?.ruby === versions.ruby.ruby &&
     Object.entries(data.harness).every(([path,sha])=>baseline.harness?.[path] === sha) &&
     ['spec','mspec'].every(k=>baseline.sources?.[k]?.commit === data.sources[k].commit)
-  const files = Object.entries(data.files).map(([path,row],i)=>({
-    path, chunk:Math.floor(i/128), shared:row.shared, previous:compare ? baseline.matches[i] : null,
-    blood:decode(row['blood-ruby'],data.file_columns), ruby:decode(row.ruby,data.file_columns)
-  }))
+  const history = compare && baseline.changes?.utc===data.utc &&
+    baseline.changes.binary_sha256===data.binary_sha256 ? baseline.changes : null
+  if (history) {
+    for (const [key,label] of [['new','Newly counted passes'],['checks','Changed expectations']]) {
+      change.add(new Option(label,key))
+      $('case-filter').add(new Option(label,key))
+    }
+  }
+  const selectFile = examplePanel(data,baseline?.version)
+  const files = Object.entries(data.files).map(([path,row],i)=>{
+    const [notes,lost] = history?.files[path] || [[],0]
+    const checks = notes.filter(([,result,n])=>result==='pass' && n>0).length
+    return {
+      path, chunk:Math.floor(i/128), shared:row.shared, previous:compare ? baseline.matches[i] : null,
+      notes, lost, checks, gained:notes.length-checks,
+      blood:decode(row['blood-ruby'],data.file_columns), ruby:decode(row.ruby,data.file_columns)
+    }
+  })
   const changes = {
     all:()=>true,
+    new:f=>f.gained>0,
+    checks:f=>f.checks>0,
     gain:f=>f.shared>(f.previous??0),
     loss:f=>f.shared<(f.previous??0),
     finished:f=>f.previous===null && !f.blood.incomplete,
@@ -240,6 +269,13 @@ function explore(data,baseline) {
       const plus = delta>0 ? '+' : ''
       const finished = visible.filter(changes.finished).length
       const unfinished = visible.filter(changes.unfinished).length
+      const info = $('spec-history')
+      info.hidden = !history || !visible.length
+      if (!info.hidden) {
+        const total = key=>number(visible.reduce((n,f)=>n+f[key],0))
+        info.textContent = total('gained')+' newly counted passes · '+total('lost')+' lost passes · '+
+          total('checks')+' passes with changed expectation counts'
+      }
       $('spec-delta').textContent = visible.length ?
         plus+number(delta)+' matching passes · '+number(finished)+' newly complete · '+number(unfinished)+' newly incomplete' : ''
     }
@@ -262,9 +298,20 @@ function explore(data,baseline) {
     choose(0)
   }
 
+  function followHistory() {
+    const select = $('case-filter')
+    if (history && (change.value==='new' || change.value==='checks')) {
+      select.value = change.value
+      $('spec-examples').open = true
+    } else if (select.value==='new' || select.value==='checks') {
+      select.value = 'all'
+    }
+  }
+
   for (const btn of buttons) btn.addEventListener('click',()=>{
     suite = btn.dataset.suite
     change.value = outcome = 'all'
+    followHistory()
     search.value = ''
     filter()
   })
@@ -273,6 +320,7 @@ function explore(data,baseline) {
     filter()
   })
   change.addEventListener('change',()=>{
+    followHistory()
     outcome = 'all'
     filter()
   })
@@ -280,6 +328,7 @@ function explore(data,baseline) {
   $('spec-clear').addEventListener('click',()=>{
     search.value = suite = ''
     change.value = outcome = 'all'
+    followHistory()
     search.focus()
     filter()
   })
@@ -305,7 +354,8 @@ function explore(data,baseline) {
   } else {
     for (const btn of buttons) if (btn.dataset.suite===query.get('suite')) suite = btn.dataset.suite
     for (const btn of filters) if (btn.dataset.outcome===query.get('outcome')) outcome = btn.dataset.outcome
-    if (compare && Object.hasOwn(changes,query.get('change'))) change.value = query.get('change')
+    if (compare && [...change.options].some(o=>o.value===query.get('change'))) change.value = query.get('change')
+    followHistory()
     search.value = (query.get('find')||'').slice(0,search.maxLength)
   }
   report.hidden = false
