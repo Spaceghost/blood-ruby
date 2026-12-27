@@ -1,0 +1,55 @@
+namespace blood_ruby
+
+// Ruby can publish a constant through const_set, class definitions, autoload
+// or a bytecode assignment. Keep the invalidation on the table itself.
+pub struct ConstantTable {
+    priv entries: Map<str, Value> = Map.new()
+    priv sites: Vec<ConstantSite> = []
+    priv version: u64 = 1
+}
+
+@derive(Copy)
+priv struct ConstantSite {
+    version: u64
+    owner: u64
+    klass: u64
+}
+
+pub fn ConstantTable.changed(mut table: ConstantTable) {
+    if table.version == NO_SLOT {
+        for i in 0..table.sites.len() { table.sites[i].version = 0 }
+        table.version = 0
+    }
+    table.version += 1
+}
+
+pub fn ConstantTable.insert(mut table: ConstantTable, key: str, value: Value) {
+    table.changed()
+    table.entries.insert(key.clone(), value)
+}
+
+pub fn ConstantTable.remove(mut table: ConstantTable, key: str) -> Option<Value> {
+    table.changed()
+    table.entries.remove(key)
+}
+
+pub fn ConstantTable.contains(table: ConstantTable, key: str) -> bool { table.entries.contains(key) }
+pub fn ConstantTable.lookup(table: ConstantTable, key: str) -> Option<Value> { table.entries.lookup(key) }
+
+// Cache only real class and module bindings. Missing constants can run Ruby,
+// autoload may replace an entry, and deprecation warnings must repeat. Class
+// IDs have VM lifetime, so a site can never retain a dead heap reference.
+priv fn resolved_constant(mut vm: Vm, owner: u64, fun: u64, pc: u64, key: str, value: Value) -> Value needs { RubyRuntime } {
+    if value is .Class(klass) && vm.deprecated.is_empty() && (vm.time_loaded || key != "Time") {
+        let slot = vm.code.functions[fun].code[pc].w
+        let entry = ConstantSite { version: vm.constants.version, owner, klass }
+        if slot == 0 {
+            vm.constants.sites.push(entry)
+            vm.code.functions[fun].code[pc].w = vm.constants.sites.len()
+        } else {
+            vm.constants.sites[slot-1] = entry
+        }
+        return value
+    }
+    resolve_autoload(mut vm, key, value)
+}

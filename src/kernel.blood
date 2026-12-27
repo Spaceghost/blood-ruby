@@ -83,7 +83,7 @@ priv fn copy_constants(mut vm: Vm, source: u64, target: u64) {
     let prefix = qualified(vm, target, "")
     if old == prefix { return }
     let names: Vec<str> = []
-    for key in vm.constants.keys_view() {
+    for key in vm.constants.entries.keys_view() {
         if key.starts_with(old) && !key[old.len()..].contains("::") { names.push(key.clone()) }
     }
     for key in names {

@@ -53,14 +53,12 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     call_frame(mut vm, frame, none)
 }
 
-priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) -> Value needs { RubyRuntime } {
+priv fn get_constant(mut vm: Vm, owner: u64, fun: u64, pc: u64, ins: Instruction) -> Value needs { RubyRuntime } {
     let name = vm.code.names[ins.y]
     if (name == "TOPLEVEL_BINDING" || name == "::TOPLEVEL_BINDING") && !vm.constants.contains("TOPLEVEL_BINDING") {
         let top = binding_at(mut vm, 0)
         vm.constants.insert("TOPLEVEL_BINDING", top)
     }
-    if ins.z != 0 && !(recv is .Class(_)) { return problem(mut vm, "TypeError", "expected a class or module") }
-    let owner = if ins.z != 0 && recv is .Class(k) { k } else { lexical_scope(frame) }
     // `def self.foo` keeps the enclosing lexical scope. Inside `class << self`
     // the singleton class owns its own constants and precedes the outer scopes.
     if !vm.deprecated.is_empty() && (vm.warnings.lookup("deprecated") ?? false) {
@@ -77,40 +75,40 @@ priv fn get_constant(mut vm: Vm, frame: Frame, ins: Instruction, recv: Value) ->
             if name == "E" { return .Float(std.f64.E) }
         }
         let key = qualified(vm, owner, name)
-        if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
+        if vm.constants.lookup(key) is .Some(v) { return resolved_constant(mut vm, owner, fun, pc, key, v) }
         if ins.z == 0 {
-            let wrapper = vm.code.functions[frame.fun].wrapper
-            let scopes = vm.code.functions[frame.fun].nesting
+            let wrapper = vm.code.functions[fun].wrapper
+            let scopes = vm.code.functions[fun].nesting
             let i = scopes.len()
             while i > 0 {
                 i -= 1
                 let path = vm.code.names[scopes[i]]
                 if path == vm.classes[owner].name { continue }
                 let scope = qualified(vm, wrapper, "${path}::$name")
-                if vm.constants.lookup(scope) is .Some(v) { return resolve_autoload(mut vm, scope, v) }
+                if vm.constants.lookup(scope) is .Some(v) { return resolved_constant(mut vm, owner, fun, pc, scope, v) }
             }
             if wrapper != 0 {
                 let scope = qualified(vm, wrapper, name)
-                if vm.constants.lookup(scope) is .Some(v) { return resolve_autoload(mut vm, scope, v) }
+                if vm.constants.lookup(scope) is .Some(v) { return resolved_constant(mut vm, owner, fun, pc, scope, v) }
             }
         }
         let cls = owner
         while cls != 0 {
             if cls != owner {
                 let key = qualified(vm, cls, name)
-                if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
+                if vm.constants.lookup(key) is .Some(v) { return resolved_constant(mut vm, owner, fun, pc, key, v) }
             }
             for mod_id in vm.classes[cls].chain {
                 if mod_id == cls { continue }
                 let key = qualified(vm, mod_id, name)
-                if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
+                if vm.constants.lookup(key) is .Some(v) { return resolved_constant(mut vm, owner, fun, pc, key, v) }
             }
             cls = vm.classes[cls].parent
         }
     }
     if owner == 0 || name.starts_with("::") || (ins.z == 0 && (vm.classes[owner].is_module || inherits(vm, owner, 0))) {
         let key = qualified(vm, 0, name)
-        if vm.constants.lookup(key) is .Some(v) { return resolve_autoload(mut vm, key, v) }
+        if vm.constants.lookup(key) is .Some(v) { return resolved_constant(mut vm, owner, fun, pc, key, v) }
     }
     if vm.code.symbols.lookup("const_missing") is .Some(sym) && lookup_method(vm, owner, sym, true) is .Some(m) {
         return invoke_method(mut vm, m, .Class(owner), [.Symbol(ins.y)], .Nil)
@@ -318,12 +316,25 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 if vm.traces.contains(y) { trace_assignment(mut vm, y, value) }
             },
             .Const => {
+                let owner = lexical_scope(vm.frames[fi])
+                if ins.z != 0 {
+                    let .Class(id) = vm.regs[x] else {
+                        let _ = problem(mut vm, "TypeError", "expected a class or module")
+                        continue
+                    }
+                    owner = id
+                }
+                if ins.w != 0 {
+                    let cached = vm.constants.sites[ins.w-1]
+                    if cached.owner == owner && cached.version == vm.constants.version {
+                        vm.regs[x] = .Class(cached.klass)
+                        continue
+                    }
+                }
                 if !vm.argf_loaded && (vm.code.names[y] is "ARGF" | "::ARGF") { ensure_argf(mut vm) }
                 if !vm.set_loaded && (vm.code.names[y] is "Set" | "::Set") { ensure_set(mut vm) }
                 if !vm.threads && thread_name(vm.code.names[y]) { ensure_threads(mut vm) }
-                let recv = vm.regs[x]
-                let f = vm.frames[fi]
-                let v = get_constant(mut vm, f, ins, recv)
+                let v = get_constant(mut vm, owner, function, pc-1, ins)
                 if !vm.io_wait && v == .Class(vm.io_class) { ensure_io_wait(mut vm) }
                 vm.regs[x] = v
             },

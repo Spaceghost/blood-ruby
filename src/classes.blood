@@ -100,6 +100,7 @@ priv fn initialize_class(mut vm: Vm, id: u64, args: [Value], block: Value) -> Va
         return problem(mut vm, "TypeError", "invalid superclass")
     }
     invalidate_calls(mut vm)
+    vm.constants.changed()
     vm.classes[id].parent = parent
     vm.classes[id].uninitialized = false
     if !is_module {
@@ -471,7 +472,7 @@ priv fn bind_class_name(mut vm: Vm, value: Value, name: str) {
     let old = qualified(vm, id, "")
     vm.classes[id].name = name.clone()
     let nested: Vec<str> = []
-    for key in vm.constants.keys_view() {
+    for key in vm.constants.entries.keys_view() {
         if key.starts_with(old) { nested.push(key.clone()) }
     }
     for key in nested {

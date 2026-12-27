@@ -214,6 +214,7 @@ priv fn constant_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Val
         if text.is_empty() { return problem(mut vm, "TypeError", "expected a constant name") }
         let key = qualified(vm, k, text)
         if !vm.constants.contains(key) { return problem(mut vm, "NameError", "constant $key not defined") }
+        vm.constants.changed()
         if name == "deprecate_constant" { vm.deprecated.insert(key, true) }
         else if name == "private_constant" { vm.private_constants.insert(key, true) }
         else { let _ = vm.private_constants.remove(key) }
@@ -228,7 +229,7 @@ priv fn constant_names(mut vm: Vm, k: u64, args: [Value]) -> Value {
     for owner in chain {
         if owner == 0 && k != 0 { continue }
         let prefix = qualified(vm, owner, "")
-        vm.constants.for_each { key, _v =>
+        vm.constants.entries.for_each { key, _v =>
             if key.starts_with(prefix) && !vm.private_constants.contains(key) {
                 let tail = key[prefix.len()..]
                 if !tail.contains("::") && !names.contains(tail) { names.push(tail.clone()) }

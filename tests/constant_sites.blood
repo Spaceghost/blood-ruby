@@ -1,0 +1,99 @@
+namespace blood_ruby
+
+test "changing a local constant invalidates the site and misses remain dynamic" {
+    check_ruby(r##"
+        module Bar
+          C = Hash
+          def self.which
+            C
+          end
+        end
+        4.times {p Bar.which}
+        Bar.send(:remove_const,:C)
+        Bar.const_set(:C, Array)
+        p Bar.which
+        Bar.send(:remove_const,:C)
+        def Bar.const_missing(name)
+          @hits ||= 0
+          @hits += 1
+          @hits
+        end
+        p [Bar.which,Bar.which]
+        "##, "Hash\nHash\nHash\nHash\nArray\n[1, 2]\n")?
+}
+
+test "qualified reads follow their receiver and private constants stay private" {
+    check_ruby(r##"
+        module X
+          VALUE = String
+        end
+        module Y
+          VALUE = Hash
+        end
+        def get(mod)
+          mod::VALUE
+        end
+        p [get(X),get(Y),get(X)]
+        X.send(:private_constant,:VALUE)
+        begin
+          get(X)
+        rescue NameError
+          p :private
+        end
+        p get(Y)
+        X.send(:public_constant,:VALUE)
+        p get(X)
+        Y.send(:remove_const,:VALUE)
+        Y.const_set(:VALUE,nil)
+        p get(Y)
+        "##, "[String, Hash, String]\n:private\nHash\nString\nnil\n")?
+}
+
+test "included and inherited constants follow ancestors after cache invalidation" {
+    check_ruby(r##"
+        class A
+          V = String
+        end
+        class B < A
+          def read
+            V
+          end
+        end
+        module M
+          V = Array
+        end
+        a=B.new
+        p [a.read,a.read]
+        B.include(M)
+        p a.read
+        class B
+          V=Hash
+        end
+        p a.read
+        B.send(:remove_const,:V)
+        GC.start
+        p a.read
+        "##, "[String, String]\nArray\nHash\nArray\n")?
+}
+
+test "const_missing never seeds constant caches and bad owners still fail" {
+    check_ruby(r##"
+        module Scope
+          def self.const_missing(n)
+            @i=(@i||0)+1
+            @i.odd? ? Array : Hash
+          end
+        end
+        def get(x)
+          x::THING
+        end
+        p [get(Scope),get(Scope)]
+        Scope.const_set(:THING,String)
+        p get(Scope)
+        begin
+          get(1)
+        rescue TypeError
+          p :type
+        end
+        "##, "[Array, Hash]\nString\n:type\n")?
+}
