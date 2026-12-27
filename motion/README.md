@@ -16,14 +16,14 @@ On blood-ruby use `blood-ruby gem install blood-motion` and
 
 ## Render a two-second shot
 
-Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23),
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
 Python 3.9+ and FFmpeg with libx264, AAC and ffprobe. Generate an independent
-project using the [tested starter revision](https://github.com/Spaceghost/blood-motion/commit/a240b75dfe06d38e89752aabc77ebbd3565b51e5).
+project using the [tested starter revision](https://github.com/Spaceghost/blood-motion/commit/321d41e83bc1ef05e271cee127393e98134d23fc).
 The starter and its art are separate from this gem.
 
 ```sh
 git clone https://github.com/Spaceghost/blood-motion.git starter
-git -C starter checkout a240b75dfe06d38e89752aabc77ebbd3565b51e5
+git -C starter checkout 321d41e83bc1ef05e271cee127393e98134d23fc
 python3 starter/skills/blood-motion/scripts/new.py cut
 cd cut
 blood-motion-rb --scene >> scenes.blood

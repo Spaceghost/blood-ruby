@@ -13,7 +13,7 @@ Both builds execute the same register bytecode. No installed Ruby is needed to r
 
 ## Build
 
-Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24)
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
 and make sure `blood` is on PATH. Run these commands from the project root.
 
 ```sh
@@ -470,7 +470,7 @@ The native installer also accepts this index. Run
 `blood-ruby gem install blood-motion --source https://spacegho.st/blood-ruby/`
 then `blood-ruby gem exec blood-motion-rb --demo`.
 
-The [upstream update for Blood 0.0.24](https://github.com/alexanderop/blood-motion/pull/1)
+The [upstream update for Blood 0.0.25](https://github.com/alexanderop/blood-motion/pull/1)
 includes a refreshed starter lockfile. The animated ruby rendered 60 frames
 with audio and captions on that toolchain.
 
