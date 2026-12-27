@@ -123,6 +123,8 @@ priv struct Vm {
     no_method_error: u64 = NO_SLOT
     load_error_class: u64 = 0
     system_exit_class: u64 = 0
+    system_error_class: u64 = 0
+    errno_classes: Map<u64, u64> = Map.new()
     comparable: u64 = 0
     regexp_class: u64 = 0
     match_class: u64 = 0
@@ -415,10 +417,10 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     init_refinements(mut vm)
     let io_error = create_class(mut vm, "IOError", std_error, false)
     let _ = create_class(mut vm, "EOFError", io_error, false)
-    let system_error = create_class(mut vm, "SystemCallError", std_error, false)
+    vm.system_error_class = create_class(mut vm, "SystemCallError", std_error, false)
     let _ = create_class(mut vm, "Errno", 0, true)
     let errors: Vec<(str, i64)> = [
-        ("EPERM", 1), ("ENOENT", 2), ("ESRCH", 3), ("EINTR", 4), ("EIO", 5), ("EBADF", 9), ("ECHILD", 10), ("EAGAIN", 11),
+        ("NOERROR", 0), ("EPERM", 1), ("ENOENT", 2), ("ESRCH", 3), ("EINTR", 4), ("EIO", 5), ("EBADF", 9), ("ECHILD", 10), ("EAGAIN", 11),
         ("ENOMEM", 12), ("EACCES", 13), ("EFAULT", 14), ("EBUSY", 16), ("EEXIST", 17), ("EXDEV", 18), ("ENODEV", 19),
         ("ENOTDIR", 20), ("EISDIR", 21), ("EINVAL", 22), ("ENFILE", 23), ("EMFILE", 24), ("ENOTTY", 25), ("EFBIG", 27),
         ("ENOSPC", 28), ("ESPIPE", 29), ("EROFS", 30), ("EPIPE", 32), ("EDOM", 33), ("ERANGE", 34), ("ENAMETOOLONG", 36),
@@ -429,7 +431,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
         ("EHOSTUNREACH", 113), ("EALREADY", 114), ("EINPROGRESS", 115),
     ]
     for item in errors {
-        let _ = create_class(mut vm, "Errno::${item.0}", system_error, false)
+        let cls = create_class(mut vm, "Errno::${item.0}", vm.system_error_class, false)
+        vm.errno_classes.insert(item.1.to_u64(), cls)
         vm.constants.insert("Errno::${item.0}::Errno", .Int(item.1))
     }
     vm.constants.insert("Errno::EWOULDBLOCK", vm.constants.lookup("Errno::EAGAIN") ?? .Nil)

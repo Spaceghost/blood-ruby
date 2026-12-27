@@ -1,0 +1,147 @@
+namespace blood_ruby
+
+test "Exception subclasses initialize the same object and see the active rescue" {
+    check_ruby(r##"
+        class PageFailure < StandardError
+          attr_reader :page, :original
+          def initialize(page)
+            @page = page
+            @original = $!
+            super("failed #{page}: #{$!.message}")
+          end
+        end
+        begin
+          begin
+            raise "source problem"
+          rescue
+            raise PageFailure.new("/issues")
+          end
+        rescue PageFailure => e
+          p [e.message, e.to_s, e.page, e.cause.equal?(e.original)]
+        end
+        class DetailError < RuntimeError
+          attr_reader :data
+          def initialize(x, prefix: "error")
+            @data = x
+            super("#{prefix} #{x}")
+          end
+        end
+        e = DetailError.new(42, prefix: "stop")
+        p [e.data, e.message, e.to_s, e.inspect]
+        p [DetailError.exception(7).message, e.exception.equal?(e), e.exception(e).equal?(e)]
+        p [e.exception("new").message,e.exception("new").data,e.message]
+        begin
+          raise DetailError, 12
+        rescue DetailError => e
+          p [e.class,e.message,e.data]
+        end
+        class MissingField < NameError
+          def initialize(field); super("missing field", field, receiver: 55); end
+        end
+        x = MissingField.new(:title)
+        p [x.name, x.message, x.receiver]
+        begin
+          raise x, "custom"
+        rescue NameError => err
+          p [err.message, err.name, err.receiver, x.message, x.equal?(err)]
+        end
+        class CustomExit < SystemExit
+          def initialize(n); super(n+1, "end"); end
+        end
+        p [CustomExit.new(2).status, CustomExit.new(3).message]
+        class BlankError < StandardError
+          def initialize(arg); @x = arg; end
+        end
+        p [BlankError.new("abc").message, RuntimeError.new(nil).message]
+        class BadConstructor < RuntimeError
+          def initialize(x); raise ArgumentError, "bad #{x}"; end
+        end
+        begin raise BadConstructor, 7; rescue => e; p [e.class,e.message]; end
+        "##, "[\"failed /issues: source problem\", \"failed /issues: source problem\", \"/issues\", true]\n[42, \"stop 42\", \"stop 42\", \"#<DetailError: stop 42>\"]\n[\"error 7\", true, true]\n[\"new\", 42, \"stop 42\"]\n[DetailError, \"error 12\", 12]\n[:title, \"missing field\", 55]\n[\"custom\", :title, 55, \"missing field\", false]\n[3, \"end\"]\n[\"BlankError\", \"RuntimeError\"]\n[ArgumentError, \"bad 7\"]\n")?
+}
+test "Raise dispatches exception and checks its result, arity and backtrace" {
+    check_ruby(r##"
+        obj = Object.new
+        def obj.exception(x = "hello"); ArgumentError.new(x); end
+        bad = Object.new
+        def bad.exception; "not an exception"; end
+        [[], [nil], [7], [true], [Object.new], [obj], [obj,"oops"], [bad], [Hash], ["one","two"], [RuntimeError,"a",["bb"],"cc"]].each do |args|
+          begin
+            raise(*args)
+          rescue => e
+            p [e.class, e.message]
+          end
+        end
+        p [StandardError.respond_to?(:exception), StandardError.new.respond_to?(:exception)]
+        begin
+          raise ArgumentError,"oops",["x","y"]
+        rescue => error
+          p [error.message,error.backtrace]
+        end
+        begin RuntimeError.new(1,2);rescue => e; p e.class;end
+        class MessageError < StandardError
+          def to_s; "custom text"; end
+        end
+        p MessageError.new("hello").message
+        "##, "[RuntimeError, \"\"]\n[TypeError, \"exception class/object expected\"]\n[TypeError, \"exception class/object expected\"]\n[TypeError, \"exception class/object expected\"]\n[TypeError, \"exception class/object expected\"]\n[ArgumentError, \"hello\"]\n[ArgumentError, \"oops\"]\n[TypeError, \"exception object expected\"]\n[TypeError, \"exception class/object expected\"]\n[TypeError, \"exception class/object expected\"]\n[ArgumentError, \"wrong number of arguments (given 4, expected 0..3)\"]\n[true, true]\n[\"oops\", [\"x\", \"y\"]]\nArgumentError\n\"custom text\"\n")?
+}
+test "Raise handles explicit causes without passing them to exception constructors" {
+    check_ruby(r##"
+        a = StandardError.new("original")
+        def check
+          yield
+        rescue => e
+          p [e.class,e.message,e.cause && e.cause.message]
+        end
+        check { raise "wrapper", cause: a }
+        check { raise StandardError, "wrapper", ["bt"], cause: a }
+        check { raise cause: nil }
+        check { raise cause: a }
+        check { raise a,cause: a }
+        check { raise "wrapper",cause: true }
+        check { raise "wrapper", {cause: a} }
+        check { raise "wrapper",cause: "invalid" }
+        check { raise RuntimeError, "hi", nil, cause: a }
+        begin
+          raise "active"
+        rescue
+          check { raise "without", cause: nil }
+          check { raise RuntimeError, "automatic" }
+          check { raise "with", cause: a }
+        end
+        class DataFailure < StandardError
+          attr_reader :d
+          def initialize(d); @d = d; super("detail"); end
+        end
+        begin
+          raise DataFailure, data: 42, cause: a
+        rescue => e
+          p [e.class, e.message, e.cause == a, e.respond_to?(:d) ? e.d : nil]
+        end
+        b = StandardError.new("two")
+        begin
+          raise b, cause: a
+        rescue
+          check { raise a, cause: b }
+        end
+        "##, "[RuntimeError, \"wrapper\", \"original\"]\n[StandardError, \"wrapper\", \"original\"]\n[ArgumentError, \"only cause is given with no arguments\", nil]\n[ArgumentError, \"only cause is given with no arguments\", nil]\n[StandardError, \"original\", nil]\n[TypeError, \"exception object expected\", nil]\n[TypeError, \"exception class/object expected\", nil]\n[TypeError, \"exception object expected\", nil]\n[RuntimeError, \"hi\", \"original\"]\n[RuntimeError, \"without\", nil]\n[RuntimeError, \"automatic\", \"active\"]\n[RuntimeError, \"with\", \"original\"]\n[DataFailure, \"detail\", true, {data: 42}]\n[ArgumentError, \"circular causes\", \"two\"]\n")?
+}
+test "SystemCallError uses errno classes and re-raises preserve prior causes" {
+    check_ruby(r##"
+        missing = SystemCallError.new("draft", 2, :read)
+        p [missing.class, missing.message, missing.errno, missing.backtrace]
+        p [SystemCallError === missing, Errno::ENOENT === missing, Errno::EINVAL === missing]
+        p [Errno::EINVAL.new("mode").message, SystemCallError.new(nil).errno]
+        p [SystemCallError.new(-1).errno, SystemCallError.new(99999).class]
+        begin
+          File.read("gone")
+        rescue SystemCallError => error
+          p [error.class, error.errno]
+        end
+        begin
+          begin raise "first"; rescue; raise "second"; end
+        rescue => e
+          begin raise e, cause: nil; rescue => raised; p raised.cause.message; end
+        end
+        "##, "[Errno::ENOENT, \"No such file or directory @ read - draft\", 2, nil]\n[true, true, false]\n[\"Invalid argument - mode\", nil]\n[-1, SystemCallError]\n[Errno::ENOENT, 2]\n\"first\"\n")?
+}

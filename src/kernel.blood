@@ -122,7 +122,9 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     }
     if obj is .Object(id) && stat_time(name) && (vm.heap.cells[id].klass == vm.file_class || vm.heap.cells[id].klass == vm.stat_class) { return true }
     if obj is .Object(id) && (input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) { return true }
-    if (name is "backtrace" | "backtrace_locations" | "set_backtrace" | "message" | "cause") &&
+    if name == "errno" && obj is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.system_error_class) { return true }
+    if name == "exception" && obj is .Class(k) && inherits(vm, k, vm.exception_class) { return true }
+    if (name is "backtrace" | "backtrace_locations" | "set_backtrace" | "message" | "cause" | "exception") &&
        obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.exception_class) { return true }
     if name == "path" && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.load_error_class) { return true }
     if obj is .Object(id) && struct_layout(vm, vm.heap.cells[id].klass) != NO_SLOT &&
@@ -452,6 +454,17 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
             if name == "cause" { return .Some(item_at(vm.heap.cells[cell_id(recv)].items, 0)) }
             .Some(exception_trace(mut vm, recv, name == "backtrace_locations"))
+        },
+        "errno" if recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.system_error_class) => {
+            if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+            .Some(exception_errno(vm, cell_id(recv)))
+        },
+        "exception" if recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.exception_class) => {
+            .Some(exception_copy(mut vm, recv, args))
+        },
+        "message" if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.exception_class) => {
+            if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+            .Some(send_named(mut vm, recv, "to_s", []))
         },
         "message" if recv is .Object(_) => {
             let text = vm.heap.cells[cell_id(recv)].text.clone()

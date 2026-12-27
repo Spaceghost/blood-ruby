@@ -10,7 +10,7 @@ priv fn name_details(mut heap: Heap, error: Value, name: Value, args: Value, pri
     heap.cells[id].extra = extra
 }
 
-priv fn init_name_error(mut vm: Vm, k: u64, args: [Value]) -> Value {
+priv fn init_name_error(mut vm: Vm, error: Value, k: u64, args: [Value]) -> Value {
     let length = args.len()
     let receiver: Option<Value> = .None
     if length > 0 && args[length-1] is .Hash(opts) && vm.heap.cells[opts].keywords {
@@ -25,7 +25,7 @@ priv fn init_name_error(mut vm: Vm, k: u64, args: [Value]) -> Value {
     let limit: u64 = if inherits(vm, k, vm.no_method_error) { 4 } else { 2 }
     if length > limit { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $length, expected 0..$limit)") }
     let text = if length == 0 || args[0] == .Nil { vm.classes[k].name.clone() } else { show_value(vm, args[0], false) }
-    let error = Value.Object(alloc(mut vm.heap, Cell { klass: k, text }))
+    vm.heap.cells[cell_id(error)].text = text
     let values = args[0..length]
     name_details(mut vm.heap, error, arg_at(values, 1), arg_at(values, 2), truth(arg_at(values, 3)), receiver)
     error

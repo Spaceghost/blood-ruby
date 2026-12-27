@@ -162,11 +162,18 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
     }
     if vm.classes[k].is_module { return no_method(mut vm, .Class(k), "new") }
     if vm.classes[k].attached != .Nil { return problem(mut vm, "TypeError", "can't create instance of singleton class") }
-    if inherits(vm, k, vm.system_exit_class) { return system_exit(mut vm, k, args) }
     if inherits(vm, k, vm.exception_class) {
-        if inherits(vm, k, vm.name_error) { return init_name_error(mut vm, k, args) }
-        let text = if args.len() == 0 { name.clone() } else { show_value(vm, args[0], false) }
-        return .Object(alloc(mut vm.heap, Cell { klass: k, text }))
+        // The object must exist before user-defined initialize runs. It
+        // can read $!, attach state and choose whether to call super.
+        let obj = Value.Object(alloc(mut vm.heap, Cell { klass: k, text: name.clone() }))
+        let init = symbol_id(mut vm, "initialize")
+        if lookup_method(vm, k, init, false) is .Some(m) {
+            vm.roots.push(obj)
+            let _ = invoke_method(mut vm, m, obj, args, block)
+            if vm.signal.kind != .Normal { return .Nil }
+            return obj
+        }
+        return initialize_exception(mut vm, obj, args)
     }
     // Instances of a Module subclass are mixins with their own method tables.
     let obj = if inherits(vm, k, 14) {
@@ -290,7 +297,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         return .Nil
     }
-    if name == "new" { return construct(mut vm, k, args, block) }
+    if name == "new" || (name == "exception" && inherits(vm, k, vm.exception_class)) { return construct(mut vm, k, args, block) }
     if name == "[]" && inherits(vm, k, 9) {
         return .Array(alloc(mut vm.heap, Cell { klass: if k == 9 { 0 } else { k }, items: args.to_vec() }))
     }

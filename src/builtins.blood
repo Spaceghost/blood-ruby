@@ -135,6 +135,9 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
             return yielder_method(mut vm, id, name, args)
         }
     }
+    if name == "initialize" && recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.exception_class) {
+        return initialize_exception(mut vm, recv, args)
+    }
     if name == "initialize" && recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.io_class) {
         return initialize_descriptor(mut vm, vm.heap.cells[id].klass, args, recv)
     }
@@ -342,27 +345,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         },
         "exit" | "exit!" | "abort" => { return request_exit(mut vm, name, args) },
         "fork" | "system" => { return problem(mut vm, "NotImplementedError", "$name is unavailable in this runtime") },
-        "raise" | "fail" => {
-            if args.len() == 0 && vm.exception != .Nil { return raise_value(mut vm, vm.exception) }
-            if first is .Object(_) { return raise_value(mut vm, first) }
-            if first is .Class(k) && inherits(vm, k, vm.system_exit_class) {
-                let ex = system_exit(mut vm, k, args[1..])
-                if vm.signal.kind != .Normal { return .Nil }
-                return raise_value(mut vm, ex)
-            }
-            let cls = if first is .Class(i) { vm.classes[i].name.clone() } else { "RuntimeError" }
-            let msg = if first is .Class(_) { arg_at(args, 1) } else { first }
-            let text = if msg == .Nil { cls.clone() } else { show_value(vm, msg, false) }
-            if first is .Class(k) && inherits(vm, k, vm.exception_class) {
-                let ex = Value.Object(alloc(mut vm.heap, Cell { klass: k, text }))
-                if args.len() > 2 {
-                    let _ = set_exception_trace(mut vm, ex, args[2])
-                    if vm.signal.kind != .Normal { return .Nil }
-                }
-                return raise_value(mut vm, ex)
-            }
-            return problem(mut vm, cls, text)
-        },
+        "raise" | "fail" => { return kernel_raise(mut vm, args) },
         "catch" => {
             let tag = if args.len() == 0 { Value.Object(alloc(mut vm.heap, Cell {})) } else { first }
             let pos = vm.catches.len()

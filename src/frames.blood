@@ -460,6 +460,9 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
             return init_copy(mut vm, recv, hook, args)
         }
         if vm.code.names[name] == "initialize" {
+            if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.exception_class) {
+                return initialize_exception(mut vm, recv, args)
+            }
             if recv is .Class(k) && vm.classes[k].is_module { return initialize_module(mut vm, k, args, block) }
             if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.regexp_class) {
                 return initialize_regexp(mut vm, recv, args)

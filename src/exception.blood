@@ -1,0 +1,153 @@
+namespace blood_ruby
+
+priv fn initialize_exception(mut vm: Vm, obj: Value, args: [Value]) -> Value needs { RubyRuntime } {
+    let id = cell_id(obj)
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen exception") }
+    let k = vm.heap.cells[id].klass
+    if inherits(vm, k, vm.system_error_class) { return init_system_error(mut vm, obj, k, args) }
+    if inherits(vm, k, vm.system_exit_class) { return init_system_exit(mut vm, obj, k, args) }
+    if inherits(vm, k, vm.name_error) { return init_name_error(mut vm, obj, k, args) }
+    if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+    let msg = arg_at(args, 0)
+    let text = if msg == .Nil { vm.classes[k].name.clone() } else { show_value(vm, msg, false) }
+    vm.heap.cells[id].text = text
+    obj
+}
+
+priv fn exception_copy(mut vm: Vm, obj: Value, args: [Value]) -> Value {
+    if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+    if args.is_empty() || args[0] == obj { return obj }
+    // Replacing a message preserves details such as NameError#receiver.
+    let copy = duplicate(mut vm, obj, false)
+    if vm.signal.kind != .Normal { return .Nil }
+    let text = if args[0] == .Nil { class_name(vm, obj) } else { show_value(vm, args[0], false) }
+    vm.heap.cells[cell_id(copy)].text = text
+    copy
+}
+
+priv fn kernel_raise(mut vm: Vm, supplied: [Value]) -> Value needs { RubyRuntime } {
+    let args = supplied.to_vec()
+    let cause: Option<Value> = .None
+    if !args.is_empty() && args[args.len()-1] is .Hash(id) && vm.heap.cells[id].keywords {
+        let key = Value.Symbol(symbol_id(mut vm, "cause"))
+        let last = args.len() - 1
+        for i in 0..vm.heap.cells[id].items.len()/2 {
+            if vm.heap.cells[id].items[2*i] != key { continue }
+            cause = .Some(vm.heap.cells[id].items[2*i+1])
+            if vm.heap.cells[id].items.len() == 2 { let _ = args.pop() ?? Value.Nil }
+            else {
+                // Forward the other keywords without mutating the caller's hash.
+                let copy = duplicate(mut vm, .Hash(id), false)
+                remove_hash_pair(mut vm, cell_id(copy), i*2)
+                vm.heap.cells[cell_id(copy)].keywords = true
+                vm.roots.push(copy)
+                args[last] = copy
+            }
+            break
+        }
+    }
+    if args.is_empty() {
+        if cause.is_some() { return problem(mut vm, "ArgumentError", "only cause is given with no arguments") }
+        if vm.exception != .Nil { return raise_value(mut vm, vm.exception) }
+        return problem(mut vm, "RuntimeError", "")
+    }
+    if args.len() > 3 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..3)") }
+    let first = args[0]
+    let ex = Value.Nil
+    if args.len() == 1 && first is .String(i) {
+        let text = vm.heap.cells[i].text.clone()
+        let .Some(.Class(k)) = vm.constants.lookup("RuntimeError") else { return problem(mut vm, "TypeError", "exception class/object expected") }
+        ex = .Object(alloc(mut vm.heap, Cell { klass: k, text }))
+    } else {
+        if !responds(vm, first, "exception") { return problem(mut vm, "TypeError", "exception class/object expected") }
+        let end = if args.len() == 1 { 1u64 } else { 2u64 }
+        ex = send_named(mut vm, first, "exception", args[1..end])
+        if vm.signal.kind != .Normal { return .Nil }
+        if !(ex is .Object(_)) || !inherits(vm, class_of(vm, ex), vm.exception_class) {
+            return problem(mut vm, "TypeError", "exception object expected")
+        }
+    }
+    if cause is .Some(value) && value != .Nil && value != ex {
+        if !(value is .Object(_)) || !inherits(vm, class_of(vm, value), vm.exception_class) {
+            return problem(mut vm, "TypeError", "exception object expected")
+        }
+        let p = value
+        let limit = vm.heap.cells.len()
+        while p is .Object(id) {
+            if p == ex || limit == 0 { return problem(mut vm, "ArgumentError", "circular causes") }
+            limit -= 1
+            p = item_at(vm.heap.cells[id].items, 0)
+        }
+    }
+    if args.len() > 2 {
+        let _ = set_exception_trace(mut vm, ex, args[2])
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let id = cell_id(ex)
+    let original = item_at(vm.heap.cells[id].items, 0)
+    let _ = raise_value(mut vm, ex)
+    if cause is .Some(value) && value != ex && (value != .Nil || original == .Nil) {
+        vm.heap.cells[id].items[0] = value
+    }
+    .Nil
+}
+
+priv fn class_errno(vm: Vm, klass: u64) -> Value {
+    let k = klass
+    while k != vm.system_error_class && k != NO_SLOT {
+        if vm.constants.lookup("${vm.classes[k].name}::Errno") is .Some(value) { return value }
+        k = vm.classes[k].parent
+    }
+    .Nil
+}
+
+priv fn exception_errno(vm: Vm, id: u64) -> Value {
+    // Errors raised by a native file operation already have their class.
+    if vm.heap.cells[id].extra != .Nil { return vm.heap.cells[id].extra }
+    class_errno(vm, vm.heap.cells[id].klass)
+}
+
+priv fn init_system_error(mut vm: Vm, obj: Value, klass: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let id = cell_id(obj)
+    let generic = klass == vm.system_error_class
+    let message = arg_at(args, 0)
+    let operation = arg_at(args, 1)
+    let number = Value.Nil
+    if generic {
+        if args.is_empty() || args.len() > 3 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..3)") }
+        number = arg_at(args, 1)
+        operation = arg_at(args, 2)
+        if args.len() == 1 && message is .Int(_) | .Big(_) {
+            number = message
+            message = .Nil
+        }
+    } else {
+        if args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..2)") }
+        number = class_errno(vm, klass)
+        if number == .Nil { return problem(mut vm, "TypeError", "no implicit conversion of Module into Integer") }
+    }
+    let text = "unknown error"
+    if number != .Nil {
+        let code = implicit_int(mut vm, number)
+        if vm.signal.kind != .Normal { return .Nil }
+        let .Int(n) = code else { return problem(mut vm, "RangeError", "error number out of range") }
+        if n < -2147483648 || n > 2147483647 { return problem(mut vm, "RangeError", "error number out of range") }
+        text = if n == 0 { "Success" } else { std.os.Errno { code: n.to_i32() }.message() }
+        if generic && n >= 0 && vm.errno_classes.lookup(n.to_u64()) is .Some(cls) { vm.heap.cells[id].klass = cls }
+        number = code
+    }
+    if message != .Nil {
+        let .String(s) = implicit_string(mut vm, message) else { return .Nil }
+        let detail = vm.heap.cells[s].text.clone()
+        if operation != .Nil {
+            let .String(loc) = send_named(mut vm, operation, "to_s", []) else { return .Nil }
+            text.push(" @ ")
+            text.push(vm.heap.cells[loc].text)
+        }
+        text.push(" - ")
+        text.push(detail)
+    }
+    vm.heap.cells[id].text = text
+    vm.heap.cells[id].extra = number
+    obj
+}

@@ -94,12 +94,19 @@ priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value ne
     no_method(mut vm, .Class(k), name)
 }
 priv fn system_exit(mut vm: Vm, k: u64, args: [Value]) -> Value {
+    let obj = Value.Object(alloc(mut vm.heap, Cell { klass: k }))
+    init_system_exit(mut vm, obj, k, args)
+}
+
+priv fn init_system_exit(mut vm: Vm, obj: Value, k: u64, args: [Value]) -> Value {
     if args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..2)") }
     let first = arg_at(args, 0)
     let status = if first is .Int(_) { first } else if first == .False { Value.Int(1) } else { Value.Int(0) }
     let message = if first is .Int(_) | .True | .False { arg_at(args, 1) } else { first }
     let text = if message == .Nil { vm.classes[k].name.clone() } else { show_value(vm, message, false) }
-    .Object(alloc(mut vm.heap, Cell { klass: k, text, extra: status }))
+    vm.heap.cells[cell_id(obj)].text = text
+    vm.heap.cells[cell_id(obj)].extra = status
+    obj
 }
 
 priv fn request_exit(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
