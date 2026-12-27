@@ -538,3 +538,36 @@ priv fn array_values_at(mut vm: Vm, id: u64, args: [Value]) -> Value needs { Rub
     let _ = vm.roots.pop() ?? Value.Nil
     if vm.signal.kind == .Normal { result } else { .Nil }
 }
+// The forward iterator sees appended elements and stops at the current
+// length. In reverse, shrink the cursor if the block removed elements.
+// Keep map results rooted even when a callback allocates or runs GC.
+priv fn walk_array(mut vm: Vm, id: u64, name: str, block: Value) -> Value needs { RubyRuntime } {
+    if name == "reverse_each" {
+        let i = vm.heap.cells[id].items.len()
+        while i > 0 {
+            i -= 1
+            let item = vm.heap.cells[id].items[i]
+            let _ = call_block(mut vm, block, [item])
+            if vm.signal.kind != .Normal { return .Nil }
+            i = std.num.min(i, vm.heap.cells[id].items.len())
+        }
+        return .Array(id)
+    }
+    let mapping = name != "each"
+    let out = if mapping { array_value(mut vm.heap, []) } else { Value.Array(id) }
+    let dest = cell_id(out)
+    if mapping {
+        vm.roots.push(out)
+        let count = vm.heap.cells[id].items.len()
+        vm.heap.cells[dest].items.reserve(count)
+    }
+    let i: u64 = 0
+    while i < vm.heap.cells[id].items.len() {
+        let item = vm.heap.cells[id].items[i]
+        let result = call_block(mut vm, block, [item])
+        if vm.signal.kind != .Normal { return .Nil }
+        if mapping { vm.heap.cells[dest].items.push(result) }
+        i += 1
+    }
+    out
+}

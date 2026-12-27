@@ -1,0 +1,108 @@
+namespace blood_ruby
+
+test "simple blocks preserve destructuring and missing arguments" {
+    check_ruby(r##"
+        a=[]
+        def fetch_row
+          yield [1,2]
+          yield 3,4
+          yield
+        end
+        fetch_row { |x,y| a << [x,y] }
+        p a
+        a.clear
+        fetch_row { |x| a << x }
+        p a
+        p [{a:1},{a:3}].map { |v| v[:a] }
+        p({a:1,b:2}.each_with_object([]) { |(k,v),out| out << [k,v] })
+        p [1,2,3].each_with_object({}) { |i,out| out[i] = i*i }
+        "##, "[[1, 2], [3, 4], [nil, nil]]\n[[1, 2], 3, nil]\n[1, 3]\n[[:a, 1], [:b, 2]]\n{1 => 1, 2 => 4, 3 => 9}\n")?
+}
+
+test "nested blocks keep captured registers and the enclosing block" {
+    check_ruby(r##"
+        def capture(vals)
+          x = 0
+          vals.map do |n|
+            x+=1
+            s = "k#{n}"
+            proc { [s,n,x] }
+          end
+        end
+        p capture([1,2,3]).map { |b| GC.start; b.call }
+        def inherited
+          [1,2].map { |v| yield v }
+        end
+        p inherited { |v| v*5 }
+        p [1,2].map { |n| [3,4].map { |m| [n,m] } }
+        "##, "[[\"k1\", 1, 3], [\"k2\", 2, 3], [\"k3\", 3, 3]]\n[5, 10]\n[[[1, 3], [1, 4]], [[2, 3], [2, 4]]]\n")?
+}
+
+test "block control flow unwinds methods and runs ensure" {
+    check_ruby(r##"
+        def early
+          [1,2,3,4].each do |n|
+            return :returned if n==3
+          end
+        end
+        p early
+        p [1,2,3].each { |v| break 7 if v==2 }
+        p [1,2,3].map { |v| next :even if v==2; v }
+        a=[]
+        begin
+          [1,2,3].each do |x|
+            begin
+              raise "err" if x==2
+              a<<x
+            ensure
+              a<<:end
+            end
+          end
+        rescue RuntimeError => e
+          a<<e.message
+        end
+        p a
+        "##, ":returned\n7\n[1, :even, 3]\n[1, :end, :end, \"err\"]\n")?
+}
+
+test "blocks preserve match data and the lambda binder" {
+    check_ruby(r##"
+        /x(.)/ =~ "xa"
+        p ["b","c"].map { |n| /(.+)/ =~ n; $1 }
+        p $1
+        p [1,2].map { |n| a = proc { |k| k+n }; a.call(2) }
+        p [1,2,3].map { |n,*extra| [n,extra] }
+        p [1,2].map { |v,b=:b| [v,b] }
+        p [1,2].map(&->(v) { v+1 })
+        begin
+          [1,2].map(&->(a,b) { a+b })
+        rescue ArgumentError
+          p :arity
+        end
+        "##, "[\"b\", \"c\"]\n\"c\"\n[3, 4]\n[[1, []], [2, []], [3, []]]\n[[1, :b], [2, :b]]\n[2, 3]\n:arity\n")?
+}
+
+test "array walks see growth and clamp the reverse cursor on shrink" {
+    check_ruby(r##"
+        a=[1,2]
+        out=[]
+        a.each do |x|
+          out << x
+          a << 3 if x==1
+        end
+        p out
+        a=[1,2,3,4]
+        out=[]
+        a.reverse_each do |x|
+          out << x
+          if x==4
+            a.pop
+            a.pop
+            a.pop
+          end
+        end
+        p out
+        a=[1,2,3]
+        p a.map { |x| a.pop if x==1; x*2 }
+        "##, "[1, 2, 3]\n[4, 1]\n[2, 4]\n")?
+}

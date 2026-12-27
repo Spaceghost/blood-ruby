@@ -63,6 +63,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if n > 0 && supplied[n-1] is .Hash(h) && vm.heap.cells[h].keywords && vm.heap.cells[h].items.is_empty() { n -= 1 }
     let args = supplied[..n]
     let first = arg_at(args, 0)
+    if recv is .Array(id) && block != .Nil && (name is "each" | "reverse_each" | "map" | "collect") {
+        if n != 0 { return wrong_count(mut vm, n, 0) }
+        return walk_array(mut vm, id, name, block)
+    }
     if (name is "singleton_method_added" | "singleton_method_removed" | "singleton_method_undefined") ||
        (recv is .Class(_) && (name is "method_added" | "method_removed" | "method_undefined")) {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
