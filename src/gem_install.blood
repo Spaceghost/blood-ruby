@@ -21,7 +21,7 @@ priv fn gem_script_path(spec: GemInfo, cmd: str) -> str {
 // wrapper API and the exact extension path. Never run a gem's extconf.rb.
 priv fn supported_extension(spec: GemInfo) -> bool {
     spec.extensions.len() == 1 && match spec.name {
-        "blood-ruby-inflector" => (spec.version is "0.4.0" | "0.5.0" | "0.6.0" | "0.7.0" | "0.8.0" | "0.9.0") && spec.extensions[0] == "ext/blood_ruby_inflector/extconf.rb",
+        "blood-ruby-inflector" => (spec.version is "0.4.0" | "0.5.0" | "0.6.0" | "0.7.0" | "0.8.0" | "0.9.0" | "0.10.0" | "0.11.0") && spec.extensions[0] == "ext/blood_ruby_inflector/extconf.rb",
         "bigdecimal" => spec.version == "4.1.4" && spec.extensions[0] == "ext/bigdecimal/extconf.rb",
         // These gems ship working Ruby fallbacks and rescue LoadError
         // when the optional native escape helpers aren't available.
@@ -39,6 +39,10 @@ test "native substitutes match the component version and exact extension list" {
     assert supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.7.0", extensions: [ext.clone()] })
     assert supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.8.0", extensions: [ext.clone()] })
     assert supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.9.0", extensions: [ext.clone()] })
+    assert supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.10.0", extensions: [ext.clone()] })
+    assert supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.11.0", extensions: [ext.clone()] })
+    assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.11.1", extensions: [ext.clone()] })
+    assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.11.0", extensions: ["ext/other/extconf.rb"] })
     assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "99.0.0", extensions: [ext.clone()] })
     assert !supported_extension(GemInfo { name: "blood-ruby-inflector", version: "0.4.0", extensions: [ext, "other.rb"] })
     assert supported_extension(GemInfo { name: "bigdecimal", version: "4.1.4", extensions: ["ext/bigdecimal/extconf.rb"] })
