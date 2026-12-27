@@ -1,0 +1,100 @@
+namespace blood_ruby
+
+priv const JSON_GEM_VERSION: str = "3.3.2"
+
+// An installed, selected json gem provides its own Ruby front end. Keep
+// the built-in implementation for the browser, --disable-gems, and older
+// bundles. A lock or a previous activation must take priority over a newer gem.
+priv fn json_gem_enabled(mut vm: Vm) -> bool needs { std.sys.Fs } {
+    if vm.features.catalog.active.lookup("json") is .Some(version) { return version == JSON_GEM_VERSION }
+    if !vm.features.auto_gems || vm.features.gems.is_empty() { return false }
+    prepare_catalog(mut vm)
+    let found = NO_SLOT
+    for i in 0..vm.features.catalog.roots.len() {
+        let root = vm.features.catalog.roots[i]
+        if root.name != "json" || !allowed_gem(vm.features.catalog, root) { continue }
+        if found == NO_SLOT || prefer_gem(root, vm.features.catalog.roots[found]) { found = i }
+    }
+    found != NO_SLOT && vm.features.catalog.roots[found].variant == JSON_GEM_VERSION
+}
+
+// json/ext.rb chooses the C entry points on most VMs. The gem also ships
+// a portable generator. Use it with the original JSON::Coder and State
+// objects so custom #as_json, #to_json and IO callbacks stay in Ruby.
+priv fn require_json_extension(mut vm: Vm, feature: str) -> Value needs { RubyRuntime } {
+    if feature == "json/ext/generator" {
+        return require_embedded(mut vm, "json/ext/generator.rb", r##"
+require "json/truffle_ruby/generator"
+module JSON
+  module Ext
+    Generator = ::JSON::TruffleRuby::Generator
+  end
+end
+"##)
+    }
+    adapter_method(mut vm, "BloodRuby::JSON", "__parse")
+    require_embedded(mut vm, "json/ext/parser.rb", r##"
+module JSON
+  module Ext
+    class ParserConfig
+      class Decimal
+        attr_reader :text
+      end
+
+      def initialize(opts = nil)
+        options = opts ? opts.to_hash.dup : {}
+        @on_load = options.delete(:on_load)
+        if @on_load && !(Proc === @on_load)
+          @on_load = @on_load.to_proc if @on_load.respond_to?(:to_proc)
+          raise TypeError, "on_load must be a Proc" unless Proc === @on_load
+        end
+        @decimal = options[:decimal_class]
+        @freeze = options[:freeze]
+        limit = options[:max_nesting]
+        options[:max_nesting] = limit.to_int if limit && limit.respond_to?(:to_int)
+        @options = options.freeze
+      end
+
+      def parse(source)
+        unless String === source
+          converted = String.try_convert(source)
+          raise TypeError, "no implicit conversion into String" unless converted
+          source = converted
+        end
+        unless source.encoding == Encoding::UTF_8 || source.encoding == Encoding::BINARY || source.ascii_only?
+          source = source.encode(Encoding::UTF_8)
+        end
+        result = ::BloodRuby::JSON.__parse(source, @options)
+        @on_load || @decimal ? convert(result) : result
+      end
+
+      private
+
+      # Finish the native parse before a callback can run Ruby or trigger GC.
+      def convert(value)
+        case value
+        when Decimal
+          value = if @decimal.respond_to?(:try_convert)
+            @decimal.try_convert(value.text)
+          elsif @decimal.respond_to?(:new)
+            @decimal.new(value.text)
+          elsif defined?(::BigDecimal) && @decimal == ::BigDecimal
+            BigDecimal(value.text)
+          else
+            Float(value.text)
+          end
+        when Array
+          value = value.map { |item| convert(item) }
+          value.freeze if @freeze
+        when Hash
+          converted = {}
+          value.each { |key, item| converted[convert(key)] = convert(item) }
+          value = @freeze ? converted.freeze : converted
+        end
+        @on_load ? @on_load.call(value) : value
+      end
+    end
+  end
+end
+"##)
+}

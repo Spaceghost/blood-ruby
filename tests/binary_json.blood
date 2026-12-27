@@ -61,3 +61,56 @@ test "JSON generator bounds nesting and escapes astral codepoints" {
         p [JSON::State.new(max_nesting:false).max_nesting,JSON::State.new(max_nesting:nil).max_nesting]
         "##, "\"{\\\"caf\\\\u00e9\\\":[\\\"\\\\u8996\\\",\\\"\\\\u014d\\\",\\\"\\\\ud83d\\\\udc8e\\\"]}\"\n\"[NaN,Infinity,-Infinity]\"\n\"{---\\\"a\\\":[----1]}\"\n\"[[]]\"\n\"1\"\n\"[]\"\n\"[1]\"\nJSON::NestingError\nJSON::NestingError\nJSON::NestingError\n\"1\"\n\"[]\"\n\"[1]\"\n\"[[]]\"\n\"{\\\"a\\\":{}}\"\n\"[[[1]]]\"\n\"1\"\n\"[]\"\n\"[1]\"\n\"[[]]\"\n\"{\\\"a\\\":{}}\"\nJSON::NestingError\nJSON::ParserError\n[0, 0]\n")?
 }
+test "JSON load and dump operate on documents, streams and nested values" {
+    check_ruby(r##"
+        require "json"
+        require "stringio"
+        p [JSON.load("42"), JSON.load(nil), JSON.load(""), JSON.load(StringIO.new("[true,false,null]"))]
+        p JSON.load('{"n":[1,2]}', -> item { Integer === item ? item + 1 : item }).fetch("n")
+        target = StringIO.new
+        p [JSON.dump({ title: "crème" }, target).equal?(target), target.string]
+        p JSON.dump(["hi", "coffee"])
+        begin
+          JSON.load("broken")
+        rescue JSON::ParserError => e
+          p e.class
+        end
+        hash = JSON.parse('{"one":[1,"two"]}', freeze: true, symbolize_names: true)
+        p [hash.frozen?, hash[:one].frozen?, hash[:one].last.frozen?]
+        p JSON.parse('{"one": [1]}', max_nesting: false)["one"]
+        begin
+          JSON.parse("[[1]]", max_nesting: 1)
+        rescue JSON::NestingError => e
+          p e.class
+        end
+        "##, "[42, nil, nil, [true, false, nil]]\n[2, 3]\n[true, \"{\\\"title\\\":\\\"crème\\\"}\"]\n\"[\\\"hi\\\",\\\"coffee\\\"]\"\nJSON::ParserError\n[true, true, true]\n[1]\nJSON::NestingError\n")?
+}
+test "JSON relaxed parsing keeps escapes, delimiters and number positions distinct" {
+    check_ruby(r##"
+        require "json"
+        p JSON.parse('[0,"NaN",NaN,Infinity,{"a":-Infinity}]', allow_nan: true).map { |v| (Hash === v ? v.fetch("a") : v).to_s }
+        p JSON.parse("/*note*/[1, 2, // tail\n]", allow_comments: true, allow_trailing_comma: true)
+        p JSON.parse('{"a":0,}', allow_trailing_comma: true).fetch("a")
+        p JSON.parse('{"x":"雪 // , }", "b":[0e0,NaN]}', allow_comments: true, allow_nan: true).fetch("x")
+        p JSON.parse("\"a\nb\"", allow_control_characters: true).bytes
+        p JSON.parse('"\\q\\n"', allow_invalid_escape: true).bytes
+        bad = ['[,]', '{,}', '[1NaN]', 'Infinity01', '[0, ,]', '2,', '[NaN 1]', '[nul/*x*/l]', '["//"] /* comment', '[1,2,,]', '"bad\\q"', '"unfinished\"']
+        p bad.all? { |str|
+          begin
+            JSON.parse(str, allow_trailing_comma: true, allow_comments: true, allow_nan: true)
+            false
+          rescue JSON::ParserError
+            true
+          end
+        }
+        "##, "[\"0\", \"NaN\", \"NaN\", \"Infinity\", \"-Infinity\"]\n[1, 2]\n0\n\"雪 // , }\"\n[97, 10, 98]\n[113, 10]\ntrue\n")?
+}
+test "JSON matches Ruby numeric overflow, callback coercion and frozen containers" {
+    check_ruby(r##"
+        require "json"
+        p JSON.parse("[1e400,-1e600,1e-444,0e888]", decimal_class: nil).map(&:to_s)
+        p JSON.dump("é", {ascii_only: true})
+        p JSON.load("[1,2,3]", :to_s)
+        p JSON.load("[1,2]", ->(x) { Array === x ? [x.frozen?, x] : x }, freeze: true)
+        "##, "[\"Infinity\", \"-Infinity\", \"0.0\", \"0.0\"]\n\"\\\"\\\\u00e9\\\"\"\n\"[\\\"1\\\", \\\"2\\\", \\\"3\\\"]\"\n[true, [1, 2]]\n")?
+}

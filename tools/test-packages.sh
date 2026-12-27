@@ -241,5 +241,12 @@ if [[ ${1:-} == --online ]]; then
       raise unless BigDecimal("5.5").divmod(2).first.instance_of?(Integer)
       raise unless ["19.95", "6.74", "3.30"].sum(&:to_d).to_s("F") == "29.99"
     '
+    "$exe" gem install json -v 3.3.2
+    "$exe" gem install activesupport -v 8.1.4.1
+    offline "$PWD/tools/test-installed-json.rb"
+    offline --disable-gems -rjson -e '
+      raise if defined?(JSON::Coder)
+      raise unless JSON.load("[3,4]") == [3,4]
+    '
 fi
 echo "RubyGems archive, dependency, executable, interoperability and rejection checks passed."

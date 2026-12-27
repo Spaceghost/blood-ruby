@@ -20,6 +20,13 @@ priv fn gem_script_path(spec: GemInfo, cmd: str) -> str {
 // Components and the interpreter ship independently. Match the tested
 // wrapper API and the exact extension path. Never run a gem's extconf.rb.
 priv fn supported_extension(spec: GemInfo) -> bool {
+    // JSON has two native entry points. Use the gem's Ruby generator and
+    // the Blood parser, and never accept a partial or extra extension list.
+    if spec.name == "json" {
+        return spec.version == JSON_GEM_VERSION && spec.extensions.len() == 2 &&
+            spec.extensions[0] == "ext/json/ext/generator/extconf.rb" &&
+            spec.extensions[1] == "ext/json/ext/parser/extconf.rb"
+    }
     spec.extensions.len() == 1 && match spec.name {
         "blood-ruby-inflector" => (spec.version is "0.4.0" | "0.5.0" | "0.6.0" | "0.7.0" | "0.8.0" | "0.9.0" | "0.10.0" | "0.11.0" | "0.12.0" | "0.13.0") && spec.extensions[0] == "ext/blood_ruby_inflector/extconf.rb",
         "nokogiri" => std.os.target() is .Linux && spec.version == "1.19.8" && spec.extensions[0] == "ext/nokogiri/extconf.rb",
@@ -36,6 +43,16 @@ priv fn supported_extension(spec: GemInfo) -> bool {
         "erb" => spec.version == "6.1.0" && spec.extensions[0] == "ext/erb/escape/extconf.rb",
         _ => false,
     }
+}
+
+test "JSON requires both supported extensions from the tested version" {
+    let g = "ext/json/ext/generator/extconf.rb"
+    let p = "ext/json/ext/parser/extconf.rb"
+    assert supported_extension(GemInfo { name: "json", version: "3.3.2", extensions: [g.clone(), p.clone()] })
+    assert !supported_extension(GemInfo { name: "json", version: "3.3.3", extensions: [g.clone(), p.clone()] })
+    assert !supported_extension(GemInfo { name: "json", version: "3.3.2", extensions: [g.clone()] })
+    assert !supported_extension(GemInfo { name: "json", version: "3.3.2", extensions: [g.clone(), "ext/other.rb"] })
+    assert !supported_extension(GemInfo { name: "json", version: "3.3.2", extensions: [g, p, "ext/other.rb"] })
 }
 
 test "native substitutes match the component version and exact extension list" {

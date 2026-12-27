@@ -297,7 +297,7 @@ end
     if !reload && !relative && (feature == "blood_ruby/inflector" || feature == "blood_ruby/inflector.rb") {
         return require_inflector(mut vm)
     }
-    if !reload && !relative && (feature == "json" || feature == "json.rb") {
+    if !reload && !relative && (feature is "json" | "json.rb") && !json_gem_enabled(mut vm) {
         return require_json(mut vm)
     }
     if !reload && !relative && (feature is "bundler" | "bundler.rb") { return require_bundler(mut vm) }
@@ -339,6 +339,10 @@ end
 require "prism"
 Ripper = Prism::Translation::Ripper
 "##)
+        }
+        if !reload && !relative && (feature is "json/ext/parser" | "json/ext/generator") &&
+           active_wrapper(vm, "json", JSON_GEM_VERSION, "json/ext.rb") {
+            return require_json_extension(mut vm, feature)
         }
         if !reload && !relative && feature == "bcrypt_ext" &&
            active_wrapper(vm, "bcrypt", "3.1.22", "bcrypt.rb") &&
