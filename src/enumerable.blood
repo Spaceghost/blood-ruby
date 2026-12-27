@@ -80,8 +80,8 @@ priv fn enumerable_name(name: str) -> bool {
         "each" | "each_slice" | "each_cons" | "reverse_each" | "each_pair" | "each_with_index" | "each_with_object" |
         "each_key" | "each_value" | "map" | "map!" | "collect" | "collect!" | "flat_map" |
         "keep_if" | "delete_if" | "reject!" | "select!" | "filter!" |
-        "grep" | "grep_v" | "filter_map" | "select" | "filter" | "reject" | "find" | "detect" | "find_index" |
-        "any?" | "all?" | "none?" | "one?" | "count" | "reduce" | "inject" | "sum" |
+        "grep" | "grep_v" | "filter_map" | "select" | "filter" | "reject" |
+        "reduce" | "inject" | "sum" |
         "min" | "max" | "min_by" | "max_by" | "sort_by" | "group_by" | "partition" |
         "take_while" | "drop_while" | "tally" | "to_a" | "entries" => true,
         _ => false,
@@ -114,6 +114,17 @@ priv fn sum_pair(mut vm: Vm, acc: Value, value: Value, correction: f64) -> (Valu
     (operator_value(mut vm, .Add, a, value), 0.0)
 }
 
+priv fn unused_block_warning(mut vm: Vm, verbose_only: bool) needs { RubyRuntime } {
+    if vm.frames.is_empty() { return }
+    if verbose_only {
+        let .Some(key) = vm.code.symbols.lookup("$$VERBOSE") else { return }
+        if vm.globals.lookup(key) != .Some(.True) { return }
+    }
+    let caller = vm.frames[vm.frames.len() - 1].fun
+    let path = vm.code.names[vm.code.functions[caller].file].clone()
+    ruby_warning(mut vm, "$path:${vm.line}: warning: given block not used")
+}
+
 priv fn reduce_method(mut vm: Vm, args: [Value], has_block: bool) -> Value needs { RubyRuntime } {
     if args.len() > 2 || (!has_block && args.is_empty()) {
         return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)")
@@ -121,12 +132,8 @@ priv fn reduce_method(mut vm: Vm, args: [Value], has_block: bool) -> Value needs
     let symbol_reduce = !has_block || args.len() == 2
     let reducer = Value.Nil
     if symbol_reduce {
-        if has_block && vm.code.symbols.lookup("$$VERBOSE") is .Some(key) &&
-           vm.globals.lookup(key) is .Some(.True) && !vm.frames.is_empty() {
-            let caller = vm.frames[vm.frames.len() - 1].fun
-            let path = vm.code.names[vm.code.functions[caller].file].clone()
-            let msg = string_value(mut vm.heap, "$path:${vm.line}: warning: given block not used\n")
-            let _ = print_args(mut vm, .Nil, "warn", [msg])
+        if has_block {
+            unused_block_warning(mut vm, true)
             if vm.signal.kind != .Normal { return .Nil }
         }
         let method = args[args.len() - 1]
@@ -230,21 +237,17 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     let output_array = grep || transform || selecting || name == "flat_map" || name == "filter_map" ||
         name == "take_while" || name == "drop_while" || name == "entries" || name == "to_a" ||
         name == "partition" || name == "sort_by"
-    let count_arg = args.len() > 0
     let has_block = block != .Nil
     let reducer = if reducing { reduce_method(mut vm, args, has_block) } else { Value.Nil }
     if vm.signal.kind != .Normal { return .Nil }
-    let has_base = if reducer is .Symbol(_) { args.len() > 1 } else { count_arg }
+    let has_base = if reducer is .Symbol(_) { args.len() > 1 } else { !args.is_empty() }
     if mutate && (it.source != .Array || vm.heap.cells[it.id].frozen) {
         return problem(mut vm, "FrozenError", "can't map! this value")
     }
     if !has_block && (transform || selecting || name == "flat_map" || name == "filter_map" ||
            name == "sort_by" || name == "partition" || by_key || name == "group_by" ||
-           name == "find" || name == "take_while" || name == "drop_while" || name == "loop") {
+           name == "take_while" || name == "drop_while" || name == "loop") {
         return enumerator(mut vm, recv, name, args)
-    }
-    if !has_block && name == "count" && !count_arg && it.count <= std.i64.MAX.to_u64() {
-        return .Int(it.count.to_i64())
     }
     if !has_block && (name == "times" || name == "upto" || name == "downto" || name == "step" || name == "each" ||
         name == "each_with_index" || name == "each_with_object" || name == "each_key" || name == "each_value" || name == "reverse_each") {
@@ -262,7 +265,6 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     }
     let correction: f64 = 0.0
     let best = Value.Nil
-    let count: i64 = 0
     let dropping = name == "drop_while"
     let root = vm.roots.len()
     vm.roots.push(acc)
@@ -348,10 +350,6 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
             } else {
                 result = call_block(mut vm, block, [item])
             }
-        } else if count_arg && (name == "count" || name == "find_index") {
-            result = boolean(ruby_equal(mut vm, item, first, false))
-        } else if count_arg && (name == "any?" || name == "all?" || name == "none?" || name == "one?") {
-            result = operator_value(mut vm, .CaseEq, first, item)
         }
         if vm.signal.kind != .Normal { return .Nil }
         let yes = truth(result)
@@ -390,12 +388,6 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
                     if vm.signal.kind != .Normal { return .Nil }
                     vm.roots[root] = acc
                 },
-                "any?" => { if yes { return .True } },
-                "all?" => { if !yes { return .False } },
-                "none?" => { if yes { return .False } },
-                "count" | "one?" => { if yes { count += 1 } },
-                "find" | "detect" => { if yes { return item } },
-                "find_index" => { if yes { return .Int(i.to_i64()) } },
                 "flat_map" => {
                     if result is .Array(id) {
                         let len = vm.heap.cells[id].items.len()
@@ -472,11 +464,6 @@ priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Valu
     }
     if out != .Nil && !mutate { return out }
     match name {
-        "all?" | "none?" => .True,
-        "any?" => .False,
-        "one?" => boolean(count == 1),
-        "find" | "find_index" | "detect" => .Nil,
-        "count" => .Int(count),
         "each_with_object" => first,
         _ => recv,
     }

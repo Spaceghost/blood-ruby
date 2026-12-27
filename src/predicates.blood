@@ -1,0 +1,248 @@
+namespace blood_ruby
+
+@derive(Copy, Eq)
+priv enum Predicate { Find, Index, Any, All, None, One, Count }
+
+priv fn predicate_kind(name: str) -> Option<Predicate> {
+    match name {
+        "find" | "detect" => .Some(.Find),
+        "find_index" => .Some(.Index),
+        "any?" => .Some(.Any),
+        "all?" => .Some(.All),
+        "none?" => .Some(.None),
+        "one?" => .Some(.One),
+        "count" => .Some(.Count),
+        _ => .None,
+    }
+}
+
+// A nil argument is a pattern in its own right. A missing argument selects
+// the block form, or the truth value of the entry when no block was given.
+priv fn test_entry(mut vm: Vm, kind: Predicate, item: Value, args: [Value],
+                   block: Value, supplied: bool, first: Value) -> bool needs { RubyRuntime } {
+    if kind == .Find {
+        // find packs multiple arguments into one entry. A bare yield is
+        // still a call with no arguments, which matters to a lambda.
+        if args.len() > 1 { return truth(call_block(mut vm, block, [item])) }
+        return truth(call_block(mut vm, block, args))
+    }
+    if !supplied {
+        if block != .Nil { return truth(call_block(mut vm, block, args)) }
+        return kind == .Count || truth(item)
+    }
+    let equality = kind == .Count || kind == .Index
+    let lhs = if equality { item } else { first }
+    let rhs = if equality { first } else { item }
+    if equality && lhs == rhs { return true }
+    let key = symbol_id(mut vm, if equality { "==" } else { "===" })
+    if find_method(vm, lhs, key) is .Some(method) {
+        return truth(invoke_method(mut vm, method, lhs, [rhs], .Nil))
+    }
+    if !equality && lhs is .Proc(_) { return truth(call_block(mut vm, lhs, [rhs])) }
+    truth(operator_value(mut vm, if equality { .Eq } else { .CaseEq }, lhs, rhs))
+}
+
+priv fn predicate_done(kind: Predicate, yes: bool, item: Value, count: u64) -> Option<Value> {
+    if kind == .All && !yes { return .Some(.False) }
+    if !yes { return .None }
+    match kind {
+        .Find => .Some(item),
+        .Index => .Some(.Int(count.to_i64())),
+        .Any => .Some(.True),
+        .None => .Some(.False),
+        .One if count != 0 => .Some(.False),
+        _ => .None,
+    }
+}
+
+priv fn predicate_end(mut vm: Vm, kind: Predicate, matches: u64, first: Value) -> Value needs { RubyRuntime } {
+    if kind == .Find && first != .Nil {
+        let key = symbol_id(mut vm, "call")
+        return send(mut vm, first, key, [], .Nil)
+    }
+    match kind {
+        .All | .None => .True,
+        .Any => .False,
+        .Count => .Int(matches.to_i64()),
+        .One => boolean(matches == 1),
+        _ => .Nil,
+    }
+}
+
+// Array's own predicates inspect the backing array, even on a subclass.
+// On Ruby 3.4 find/detect come from Enumerable and respect a custom #each.
+priv fn array_predicate(mut vm: Vm, id: u64, kind: Predicate, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let supplied = !args.is_empty()
+    let first = arg_at(args, 0)
+    if kind == .Count && !supplied && block == .Nil {
+        return .Int(vm.heap.cells[id].items.len().to_i64())
+    }
+    let i: u64 = 0
+    if kind == .Find {
+        // A block may delete the current element and run GC before we return it.
+        let slot = vm.roots.len()
+        vm.roots.push(.Nil)
+        while i < vm.heap.cells[id].items.len() {
+            let item = vm.heap.cells[id].items[i]
+            vm.roots[slot] = item
+            let value = call_block(mut vm, block, [item])
+            if vm.signal.kind != .Normal || truth(value) {
+                vm.roots.truncate(slot)
+                return if vm.signal.kind == .Normal { item } else { .Nil }
+            }
+            i += 1
+        }
+        vm.roots.truncate(slot)
+        return predicate_end(mut vm, kind, 0, first)
+    }
+    let hits: u64 = 0
+    while i < vm.heap.cells[id].items.len() {
+        let item = vm.heap.cells[id].items[i]
+        let yes = test_entry(mut vm, kind, item, [item], block, supplied, first)
+        if vm.signal.kind != .Normal { return .Nil }
+        if predicate_done(kind, yes, item, if kind == .Index { i } else { hits }) is .Some(out) { return out }
+        if yes { hits += 1 }
+        i += 1
+    }
+    predicate_end(mut vm, kind, hits, first)
+}
+
+// Stream arbitrary #each yields. Stopping only this callback lets Ruby run
+// ensure clauses and propagate an outer break, throw or exception unchanged.
+priv fn predicate_accept(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let .Some(kind) = predicate_kind(vm.heap.cells[id].text) else { return .Nil }
+    let block = vm.heap.cells[id].extra
+    let first = vm.heap.cells[id].items[0]
+    let supplied = vm.heap.cells[id].flag
+    let item = if args.len() > 1 { array_value(mut vm.heap, args.to_vec()) } else { arg_at(args, 0) }
+    let base = vm.roots.len()
+    vm.roots.push(item)
+    let yes = test_entry(mut vm, kind, item, args, block, supplied, first)
+    vm.roots.truncate(base)
+    if vm.signal.kind != .Normal { return .Nil }
+    // find_index counts entries. one? and count only count matches.
+    let count = vm.heap.cells[id].meta
+    if predicate_done(kind, yes, item, count) is .Some(result) {
+        vm.heap.cells[id].items.push(result)
+        vm.signal = Signal { kind: .IterationEnd, value: .Proc(id) }
+    } else if kind == .Index || (yes && (kind == .Count || kind == .One)) {
+        vm.heap.cells[id].meta += 1
+    }
+    .Nil
+}
+
+priv fn enum_predicate(mut vm: Vm, recv: Value, name: str, kind: Predicate,
+                       args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if args.len() > 1 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)")
+    }
+    if block == .Nil && (kind == .Find || (kind == .Index && args.is_empty())) {
+        return enumerator(mut vm, recv, name, args)
+    }
+    if block != .Nil && !args.is_empty() && kind != .Find && !(recv is .Hash(_) && kind == .Any) {
+        unused_block_warning(mut vm, false)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    if recv is .Array(id) {
+        if kind != .Find || !custom_each(vm, recv) { return array_predicate(mut vm, id, kind, args, block) }
+    }
+    if kind == .Count && block == .Nil && args.is_empty() {
+        if recv is .Hash(id) && !custom_each(vm, recv) { return .Int((vm.heap.cells[id].items.len() / 2).to_i64()) }
+        if recv is .Range(id) {
+            if vm.heap.cells[id].items[0] == .Nil || vm.heap.cells[id].items[1] == .Nil {
+                return .Float(std.f64.INFINITY)
+            }
+            if !custom_each(vm, recv) && iteration(vm, recv, name, args) is .Some(it) && it.count <= std.i64.MAX.to_u64() {
+                return .Int(it.count.to_i64())
+            }
+        }
+    }
+    let first = arg_at(args, 0)
+    let id = alloc(mut vm.heap, Cell { callback: .Predicate, text: name.clone(), items: [first], extra: block, flag: !args.is_empty(), meta: 0 })
+    let callback = Value.Proc(id)
+    let base = vm.roots.len()
+    vm.roots.push(callback)
+    let _ = if recv is .Hash(_) && kind == .Any { builtin(mut vm, recv, "each", [], callback) }
+        else { drive_each(mut vm, recv, [], callback) }
+    vm.roots.truncate(base)
+    if vm.signal.kind == .IterationEnd && vm.signal.value == callback { vm.signal = Signal {} }
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.heap.cells[id].items.len() > 1 { return vm.heap.cells[id].items[1] }
+    let hits = vm.heap.cells[id].meta
+    predicate_end(mut vm, kind, hits, first)
+}
+
+priv fn custom_each(vm: Vm, recv: Value) -> bool {
+    if vm.code.symbols.lookup("each") is .Some(key) { return find_method(vm, recv, key).is_some() }
+    false
+}
+
+test "Enumerable search stops the producer, preserves yields and runs ensure" {
+    let result = eval("""
+        class Entries
+          include Enumerable
+          attr_reader :closed
+          def each
+            begin
+              yield 1, :a
+              yield 2, :b
+              raise "read past the match"
+            ensure
+              @closed = true
+            end
+          end
+        end
+        source = Entries.new
+        p source.detect { |*entry| entry == [[1, :a]] }
+        p [source.closed, source.find_index { |n, c| n == 2 && c == :b }]
+        p [source.any? { |n, c| c == :b }, source.all? { false }, source.none?(Array), source.one? { true }]
+        p source.find { break :early }
+        p source.find_index([2, :b])
+        p [(42..).find { |i| i == 44 }, (1..).one? { |i| i.even? }]
+        p [(..3).count, (3..).count]
+        p({x: 2}.one?(Array))
+        """)?
+    assert result.err == ""
+    assert result.out == "[1, :a]\n[true, 1]\n[true, false, false, false]\n:early\n1\n[44, false]\n[Infinity, Infinity]\ntrue\n"
+}
+
+test "Array find follows each, grows during iteration and roots removed values" {
+    let result = eval("""
+        a = [1]
+        p a.find { |x| a << 2 if x == 1; x == 2 }
+        a = [Object.new]
+        p a.find { |x| a.clear; GC.start; true }.class
+        a = [1, 2]
+        def a.each
+          yield :override
+        end
+        p [a.find { true }, a.find_index { |v| v == :override }, a.count]
+        p [nil].find(-> { raise "fallback called" }) { true }
+        e = [1,2].detect(-> { :missing })
+        p [e.class, e.size, e.each { false }, [false,true].find_index.each { true }]
+        p [nil, false, 1].one?(nil)
+        p [nil, false, 1].count(nil)
+        """)?
+    assert result.err == ""
+    assert result.out == "2\nObject\n[:override, nil, 2]\nnil\n[Enumerator, nil, :missing, 0]\ntrue\n1\n"
+}
+
+test "Enumerable uses case equality for patterns and ignores redundant blocks" {
+    let result = eval("""
+        class Color
+          def ===(entry)
+            entry == :blue
+          end
+        end
+        $$VERBOSE = nil
+        p [:red, :blue].any?(Color.new) { raise }
+        p [1,2,3].count(2) { raise }
+        p [1,2,3].find_index(2) { raise }
+        p [2,4].any?(->(n) { n == 4 })
+        p Enumerable.instance_method(:detect) == Enumerable.instance_method(:find)
+        $$VERBOSE = false
+        p [1,2].none?(String) { raise }
+        """)?
+    assert result.err.ends_with("warning: given block not used\n")
+    assert result.out == "true\n1\n1\ntrue\ntrue\ntrue\n"
+}

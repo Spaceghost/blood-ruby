@@ -50,7 +50,7 @@ priv fn enumerator_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
     if name == "step" && numeric(source) && args.len() == 2 {
         return step_count(mut vm, StepSpec { first: source, limit: args[0], by: args[1] })
     }
-    if name is "find" | "take_while" | "drop_while" | "bsearch" | "bsearch_index" { return .Nil }
+    if name is "find" | "detect" | "find_index" | "take_while" | "drop_while" | "bsearch" | "bsearch_index" { return .Nil }
     let n: i64 = 0
     if iteration(vm, source, name, args) is .Some(it) {
         if it.source == .Strings || it.count > std.i64.MAX.to_u64() { return .Nil }
@@ -78,6 +78,7 @@ priv fn enumerator_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
 // forwarding its block directly must preserve the number of yielded values.
 priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let id = cell_id(recv)
+    if id == NO_SLOT { return no_method(mut vm, recv, "each") }
     if composite_class(vm, vm.heap.cells[id].klass) { return composite_each(mut vm, id, args, block) }
     if vm.heap.cells[id].klass == vm.enum_class && vm.heap.cells[id].text == "produce" {
         return each_produce(mut vm, id, block)
@@ -108,6 +109,17 @@ priv fn each_source(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Val
     let key = symbol_id(mut vm, "each")
     if find_method(vm, recv, key).is_none() { return no_method(mut vm, recv, "each") }
     send(mut vm, recv, key, args, block)
+}
+
+// An Enumerator can have its own each. Respect it while driving
+// Enumerable methods, including an override which forwards to super.
+priv fn drive_each(mut vm: Vm, recv: Value, forwarded: [Value], callback: Value) -> Value needs { RubyRuntime } {
+    let key = symbol_id(mut vm, "each")
+    if find_method(vm, recv, key) is .Some(m) {
+        invoke_method(mut vm, m, recv, forwarded, callback)
+    } else if recv is .Range(_) | .Array(_) | .Hash(_) {
+        send(mut vm, recv, key, forwarded, callback)
+    } else { each_source(mut vm, recv, forwarded, callback) }
 }
 
 priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
@@ -179,15 +191,8 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     let top = vm.roots.len()
     vm.roots.push(out)
     vm.roots.push(callback)
-    // An Enumerator can have its own each. Respect it while driving
-    // Enumerable methods, including an override which forwards to super.
-    let key = symbol_id(mut vm, "each")
     let forwarded: Vec<Value> = if name is "to_h" | "to_a" | "entries" | "each_with_index" { args.to_vec() } else { [] }
-    let result = if find_method(vm, recv, key) is .Some(m) {
-        invoke_method(mut vm, m, recv, forwarded, callback)
-    } else if recv is .Range(_) | .Array(_) | .Hash(_) {
-        send(mut vm, recv, key, forwarded, callback)
-    } else { each_source(mut vm, recv, forwarded, callback) }
+    let result = drive_each(mut vm, recv, forwarded, callback)
     vm.roots.truncate(top)
     if vm.signal.kind == .IterationEnd && vm.signal.value == callback { vm.signal = Signal {} }
     if vm.signal.kind != .Normal { return .Nil }
@@ -230,6 +235,7 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
         vm.signal = Signal { kind: .Suspend, value: values }
         return .Nil
     }
+    if mode == .Predicate { return predicate_accept(mut vm, id, args) }
     if mode == .Minmax { return minmax_accept(mut vm, id, args) }
     if mode == .Cycle { return cycle_accept(mut vm, id, args) }
     if mode == .Collect {

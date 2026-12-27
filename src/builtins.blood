@@ -67,6 +67,9 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         if n != 0 { return wrong_count(mut vm, n, 0) }
         return walk_array(mut vm, id, name, block)
     }
+    if recv is .Array(id) && block != .Nil && n == 0 && (name is "find" | "detect") && !custom_each(vm, recv) {
+        return array_predicate(mut vm, id, .Find, args, block)
+    }
     if (name is "singleton_method_added" | "singleton_method_removed" | "singleton_method_undefined") ||
        (recv is .Class(_) && (name is "method_added" | "method_removed" | "method_undefined")) {
         if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
@@ -428,6 +431,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     }
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.lazy_class {
         if lazy_method(mut vm, id, name, args, block) is .Some(value) { return value }
+    }
+    if predicate_kind(name) is .Some(kind) && (recv is .Array(_) | .Hash(_) | .Range(_) ||
+       (recv is .Object(_) | .Class(_) && object_is_a(vm, recv, vm.enumerable))) {
+        return enum_predicate(mut vm, recv, name, kind, args, block)
     }
     if name == "find_all" && object_is_a(vm, recv, vm.enumerable) {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
