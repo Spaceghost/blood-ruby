@@ -48,6 +48,49 @@ def compatibility(data):
     return table("Suite (cases)", rows)
 
 
+def previous_report(cold, batch):
+    if "previous" not in cold and "previous" not in batch:
+        return ""
+    old = cold["previous"]
+    for data in (cold, batch):
+        before = data["previous"]
+        if before["version"] != old["version"] or before["sha256"] != old["sha256"]:
+            raise ValueError("Previous runtime differs between runs")
+        if before["sha256"] == data["executables_sha256"]["blood-ruby"]:
+            raise ValueError("Identical interpreter for both versions")
+        if before["samples"].keys() != data["samples"].keys() or data["samples"].keys() != cold["samples"].keys():
+            raise ValueError("Different programs in comparison")
+        for name, row in data["samples"].items():
+            for samples in [*row.values(), before["samples"][name]]:
+                for field, n in [("wall_ms", data["runs"]), ("cpu_ms", data["runs"]), ("peak_kib", data["rss_runs"])]:
+                    if len(samples[field]) != n or any(t <= 0 for t in samples[field]):
+                        raise ValueError(f"Incomplete samples for {name} {field}")
+
+    previous = old["version"].split()[1]
+    current = cold["versions"]["blood-ruby"].split()[1]
+    text = [
+        f"## Blood Ruby {previous} to {current}",
+        "",
+        "Both binaries ran the same scripts back to back, reversing order each round.",
+        "Negative percentages mean less elapsed time or memory. Each change uses the",
+        "ratio of the two medians. Small changes can come from noise on the shared host.",
+        "",
+        f"| Program | Single ms {previous} → {current} | Change | Repeated ms {previous} → {current} | Change | Peak MiB {previous} → {current} | Change |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name in cold["samples"]:
+        cells = [name]
+        for data, field, unit in [(cold, "wall_ms", 1), (batch, "wall_ms", batch["repeat"]), (cold, "peak_kib", 1024)]:
+            a = median(data["previous"]["samples"][name][field]) / unit
+            b = median(data["samples"][name]["blood-ruby"][field]) / unit
+            cells += [f"{a:.3f} → {b:.3f}", f"{(b / a - 1) * 100:+.1f}%"]
+        text.append("| " + " | ".join(cells) + " |")
+    text += ["", f"Previous binary SHA-256 `{old['sha256']}`.", "",
+             "The raw files also contain child CPU milliseconds (user plus system time).",
+             "Comparing those with wall time helps spot scheduling delays.", ""]
+    return "\n".join(text) + "\n"
+
+
 def main():
     cold, batch, checks = [json.loads((RESULTS / f"{name}.json").read_bytes())
                            for name in ("single", "batch", "bootstrap")]
@@ -96,7 +139,7 @@ It excludes dynamically generated assertions, other assertion types, most
 standard library APIs, and the rest of the Ruby test suite. These cases guided
 development of blood-ruby. The percentages describe only this selection.
 
-## Single invocation
+{previous_report(cold, batch)}## Single invocation
 
 Median wall time in milliseconds per process over {cold['runs']} samples, with
 {cold['warmup']} warm-up round{'' if cold['warmup'] == 1 else 's'}. Lower is faster. The ratio divides blood-ruby

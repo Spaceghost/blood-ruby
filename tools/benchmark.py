@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import resource
 from statistics import median
 import subprocess
 import tempfile
@@ -28,7 +29,14 @@ def cpu_name():
     return platform.machine()
 
 
+def child_cpu():
+    # Children run serially. This excludes time another process held the CPU.
+    stat = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return stat.ru_utime + stat.ru_stime
+
+
 def execute(command, env, expected, timeout):
+    cpu = child_cpu()
     before = perf_counter_ns()
     result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=timeout)
@@ -37,7 +45,7 @@ def execute(command, env, expected, timeout):
         raise SystemExit(f"Failed {command}: exit {result.returncode}, "
                          f"stdout {result.stdout[:160]!r}, expected {expected!r}, "
                          f"stderr {result.stderr[:500]!r}")
-    return round(elapsed / 1e6, 4)
+    return round(elapsed / 1e6, 4), round((child_cpu() - cpu) * 1000, 4)
 
 
 def main():
@@ -50,6 +58,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1729)
     parser.add_argument("--cpu", type=int, help="default: last allowed CPU")
     parser.add_argument("--runtime", action="append", choices=RUNTIMES)
+    parser.add_argument("--previous", type=Path, help="pair Blood Ruby with this previously released executable")
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--live-output", type=Path, help="atomically refresh a JSON snapshot after each checked timing")
@@ -71,6 +80,16 @@ def main():
     env = environment()
     names = args.runtime or list(RUNTIMES)
     executables = {name: binary(name) for name in names}
+    if args.previous:
+        if "blood-ruby" not in executables:
+            parser.error("--previous requires blood-ruby")
+        args.previous = args.previous.resolve()
+        if not args.previous.is_file() or not os.access(args.previous, os.X_OK):
+            parser.error("--previous requires an executable")
+        if sha256(args.previous) == sha256(executables["blood-ruby"]):
+            parser.error("--previous and the current binary are identical")
+        if not version(args.previous).startswith("blood-ruby "):
+            parser.error("--previous requires a Blood Ruby executable")
     print(f"{cpu_name()} on CPU {cpu}", flush=True)
     versions = {k: version(v) for k, v in executables.items()}
     for name, text in versions.items():
@@ -94,6 +113,10 @@ def main():
 def measure(args, cpu, env, names, executables, versions, programs, expected):
     commands = {(key, name): [exe, file] for key, file in programs.items()
                 for name, exe in executables.items()}
+    order = list(commands)
+    if args.previous:
+        for key, file in programs.items():
+            commands[key, "previous"] = [str(args.previous), file]
     for (key, _), command in commands.items():
         execute(command, env, expected[key].encode(), args.timeout)
     print(f"{len(commands)} outputs verified", flush=True)
@@ -106,10 +129,28 @@ def measure(args, cpu, env, names, executables, versions, programs, expected):
         "seed": args.seed, "repeat": args.repeat, "runs": args.runs, "warmup": args.warmup, "rss_runs": args.rss_runs,
         "versions": versions, "executables_sha256": {k: sha256(v) for k, v in executables.items()},
         "programs_sha256": {k: sha256(ROOT / v) for k, v in programs.items()},
-        "samples": {key: {name: {"wall_ms": [], "peak_kib": []} for name in names}
+        "samples": {key: {name: {"wall_ms": [], "cpu_ms": [], "peak_kib": []} for name in names}
                     for key in expected},
     }
     samples = data["samples"]
+    if args.previous:
+        data["previous"] = {
+            "version": version(args.previous), "sha256": sha256(args.previous),
+            "order": "alternating pairs, current first in measured round 1",
+            "samples": {key: {"wall_ms": [], "cpu_ms": [], "peak_kib": []} for key in expected},
+        }
+
+    def ordered_round(index):
+        # The previous binary never enters the four-engine leaderboard.
+        # Place the pair together, flipping their order every round.
+        rng.shuffle(order)
+        for key, name in order:
+            paired = args.previous and name == "blood-ruby"
+            if paired and index % 2:
+                yield key, "previous", data["previous"]["samples"][key]
+            yield key, name, samples[key][name]
+            if paired and not index % 2:
+                yield key, "previous", data["previous"]["samples"][key]
 
     def snapshot():
         # Keep disk writes and JSON encoding outside the measured subprocess.
@@ -127,24 +168,22 @@ def measure(args, cpu, env, names, executables, versions, programs, expected):
     if args.live_output:
         snapshot()
     rng = random.Random(args.seed)
-    order = list(commands)
     for index in range(-args.warmup, args.runs):
-        rng.shuffle(order)
-        for key, name in order:
-            ms = execute(commands[key, name], env, expected[key].encode(), args.timeout)
+        for key, name, output in ordered_round(index):
+            ms, cpu_ms = execute(commands[key, name], env, expected[key].encode(), args.timeout)
             if index >= 0:
-                samples[key][name]["wall_ms"].append(ms)
+                output["wall_ms"].append(ms)
+                output["cpu_ms"].append(cpu_ms)
                 if args.live_output:
                     snapshot()
     # Keep the extra process used to collect RSS out of the wall-time samples.
     with tempfile.TemporaryDirectory(prefix="blood-ruby-rss-") as temp:
         path = Path(temp) / "rss"
-        for _ in range(args.rss_runs):
-            rng.shuffle(order)
-            for key, name in order:
+        for index in range(args.rss_runs):
+            for key, name, output in ordered_round(index):
                 command = ["/usr/bin/time", "-f", "%M", "-o", path, *commands[key, name]]
                 execute(command, env, expected[key].encode(), args.timeout)
-                samples[key][name]["peak_kib"].append(int(path.read_text()))
+                output["peak_kib"].append(int(path.read_text()))
                 if args.live_output:
                     snapshot()
     for field, unit in [("wall_ms", "ms"), ("peak_kib", "KiB")]:

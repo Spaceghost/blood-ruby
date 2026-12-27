@@ -522,9 +522,24 @@ For a strict check on one runtime, use
 Add `--verbose` to locate mismatches by file and line.
 
 Use `make compare` to check program outputs, run the selected CRuby
-bootstrap cases, measure ten workloads and write a report in `results/`.
+bootstrap cases, measure ten Ruby programs and write a report in `results/`.
 These tools use Bash, Python 3, a C build toolchain, GNU time and the
 reference CRuby's Prism parser. The interpreter itself is written in Blood.
+
+To include the previous release, use its [published Linux binary](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.11.0)
+as an additional paired measurement. First build the runtimes and run
+`make bootstrap` using the same candidate as both timing runs.
+
+```sh
+previous=/path/to/v0.11.0/blood-ruby
+python3 tools/benchmark.py --previous "$previous" --runs 15 --output results/single.json
+python3 tools/benchmark.py --previous "$previous" --repeat 10 --runs 7 --warmup 1 --rss-runs 0 --output results/batch.json
+python3 tools/report.py
+```
+
+The order of the two Blood Ruby versions reverses each round. Both run
+the same scripts and must match the same output. The charts use wall time.
+The JSON includes CPU time for each process to help identify scheduling delays.
 
 [Play the benchmark film](https://spacegho.st/blood-ruby/live.html) to
 scrub through all ten programs, switch between the two datasets and save
