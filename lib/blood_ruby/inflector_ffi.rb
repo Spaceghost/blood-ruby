@@ -42,6 +42,7 @@ module BloodRuby
       attach_function :bru_camelize, transform + [:uint8], :int64
       attach_function :bru_nfc, transform, :int64
       attach_function :bru_non_ascii, transform, :int64
+      attach_function :bru_interpolate, transform + input, :int64
       attach_function :bru_approximate, transform + input + input, :int64
       attach_function :bru_parameterize, transform + [:uint8, :uint8], :int64
       attach_function :bru_humanize, transform + [:uint8, :uint8], :int64
@@ -145,6 +146,29 @@ module BloodRuby
 
       def titleize(word, keep_id)
         transform(word, :bru_titleize, keep_id ? 1 : 0)
+      end
+
+      def interpolate(word, values)
+        s = utf8_snapshot(word)
+        return unless s && values.instance_of?(Hash) && values.singleton_methods.empty?
+        return word unless s.include?("%")
+        return if values.size > 32 || s.bytesize > 0x7fff_ff00
+        packed = +"".b
+        values.each_pair do |key, value|
+          return unless key.instance_of?(Symbol) && key.name.ascii_only? && !key.name.include?("\0")
+          case value
+          when String
+            return unless (text = utf8_snapshot(value))
+          when Integer, TrueClass, FalseClass, NilClass
+            text = value.to_s
+          else
+            return
+          end
+          return if value.respond_to?(:call) || text.include?("\0")
+          packed << key.name << 0 << text.b << 0
+        end
+        result = with_buffer(:bru_interpolate, s, s.bytesize, s.bytesize+128, packed, nil)
+        result.equal?(:unchanged) ? word : result
       end
 
       def nfc(word)
@@ -390,6 +414,7 @@ module BloodRuby
                when :bru_inflect_number then Native.bru_inflect_number(s, n, buffer, capacity, a, b)
                when :bru_underscore then Native.bru_underscore(s, n, buffer, capacity)
                when :bru_camelize then Native.bru_camelize(s, n, buffer, capacity, a)
+               when :bru_interpolate then Native.bru_interpolate(s, n, buffer, capacity, a, a.bytesize)
                when :bru_nfc then Native.bru_nfc(s, n, buffer, capacity)
                when :bru_non_ascii then Native.bru_non_ascii(s, n, buffer, capacity)
                when :bru_approximate then Native.bru_approximate(s, n, buffer, capacity, a, a.bytesize, b, b.bytesize)
@@ -403,12 +428,15 @@ module BloodRuby
                when :bru_squish then Native.bru_squish(s, n, buffer, capacity)
                when :bru_strip_heredoc then Native.bru_strip_heredoc(s, n, buffer, capacity)
                end
-        return unless Native.bru_last_trap_code.zero? && size >= 0
+        return unless Native.bru_last_trap_code.zero?
+        return :unchanged if operation == :bru_interpolate && size == -2
+        return if size < 0
         if size > capacity
           # The private snapshot makes the reported length exact on retry.
           first = operation == :bru_query_pair ? n + b + 64 : n + 128
           return unless capacity == first && size <= 0x7fff_ffff
           bound = case operation
+                  when :bru_interpolate then n + a.bytesize * 64
                   when :bru_query_pair then (n + b) * 3 + 1
                   when :bru_tidy_bytes then n * 3
                   when :bru_indent then n * (a + 1)

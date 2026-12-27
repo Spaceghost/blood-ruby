@@ -68,6 +68,24 @@ digests = multilingual.each_index.map do |i|
   6.times.map { |j| decomposed[(i + j) % decomposed.size] }.join(" / ")
 end
 raise "missing long UTF-8 inputs" unless digests.all? { |t| t.bytesize >= 192 }
+# Read just the two quoted messages from Redmine without loading its backend.
+english = File.read(File.join(root, "config/locales/en.yml"), encoding: "UTF-8")
+def notice(text, key)
+  text[/^  #{Regexp.escape(key)}: "([^"\n]+)"$/, 1] or raise "missing message #{key}"
+end
+updates = %w[text_issue_added text_issue_updated].map { |key| notice(english, key) }
+errors = %w[notice_failed_to_save_issues notice_failed_to_save_time_entries].map { |key| notice(english, key) }
+messages = subjects.each_index.map do |i|
+  [updates[i % updates.size], { id: i + 101, author: %w[José Martin 早川][i % 3] }]
+end
+failures = subjects.each_index.map do |i|
+  [errors[i % errors.size], { count: 2, total: 12, ids: "#{i + 1}, #{i + 2}" }]
+end
+bulletins = messages.each_with_index.map do |(msg, values), i|
+  failure, ids = failures[i]
+  [[msg, failure, "%{author} · %{id} · 100%%"].join("\n") * 4, values.merge(ids)]
+end
+interpolate = ->(row) { I18n.interpolate(row[0], row[1]) }
 jobs = {
   "stringify_keys" => [flat_symbols, ->(h) { h.stringify_keys }],
   "symbolize_keys" => [flat_strings, ->(h) { h.symbolize_keys }],
@@ -87,6 +105,9 @@ jobs = {
   "humanize" => [fields, ->(s) { s.humanize }],
   "titleize" => [constants, ->(s) { s.titleize }],
   "parameterize" => [subjects, ->(s) { s.parameterize }],
+  "interpolate" => [messages, interpolate],
+  "interpolate_notice" => [failures, interpolate],
+  "interpolate_long" => [bulletins, interpolate],
   "transliterate_ascii" => [subjects, ->(s) { ActiveSupport::Inflector.transliterate(s) }],
   "transliterate" => [multilingual, ->(s) { ActiveSupport::Inflector.transliterate(s) }],
   "transliterate_decomposed" => [decomposed, ->(s) { ActiveSupport::Inflector.transliterate(s) }],

@@ -12,7 +12,7 @@ Gem::Specification.new do |s|
   s.files = %w[
     lib/blood_ruby/inflector.rb lib/blood_ruby/inflector_ffi.rb lib/blood_ruby/inflector_methods.rb
     src/inflector.blood src/text_filters.blood src/english.blood
-    src/transliteration.blood src/latin_nfc_table.blood
+    src/transliteration.blood src/latin_nfc_table.blood src/interpolation.blood
     ext/blood_ruby_inflector/build.rb ext/blood_ruby_inflector/exports.blood.in
     ext/blood_ruby_inflector/extconf.rb ext/blood_ruby_inflector/inflector_native.c
     notices/ActiveSupport-MIT-LICENSE notices/Blood-LICENSE notices/Blood-THIRD-PARTY-NOTICES.md notices/Blood-UNICODE-LICENSE.txt

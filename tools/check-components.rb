@@ -9,6 +9,16 @@ tree = { id: 1, "id" => 2, "items" => [{ :"雪" => leaf }, nil, false] }.freeze
 strings = f.deep_keys(tree, false)
 symbols = f.deep_keys(tree, true)
 checks = [
+  [f.interpolate("Hello %{name} #%{count}, %%", { name: "Ω", count: 42 }), "Hello Ω #42, %"],
+  [f.interpolate("%{x}%%{x}%%%{x}", { x: "a" }), "a%{x}%a"],
+  [f.interpolate("%{x}", { x: "Y" * 240 }), "Y" * 240],
+  [f.interpolate("plain", {}), "plain"],
+  [f.interpolate("%{a}%{b}%{c}", { a: nil, b: false, c: true }), "falsetrue"],
+  [f.interpolate("%{x}", { "x" => 2 }), nil],
+  [f.interpolate("%{x}", { x: proc { raise } }), nil],
+  [f.interpolate("%<n>d", { n: 1 }), nil],
+  [f.interpolate("%{foo bar}", {}), nil],
+  [f.interpolate("%{x}" * 65, { x: "a" }), nil],
   [f.nfc("A\u030Angstro\u0308m / 東京"), "Ångström / 東京"],
   [f.nfc("Café\0métro \u{1f680}"), "Café\0métro \u{1f680}"],
   [f.nfc("a\u0301\u0300"), nil],

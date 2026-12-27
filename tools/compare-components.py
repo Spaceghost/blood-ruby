@@ -16,6 +16,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 METHODS = ("pluralize", "singularize", "tableize", "classify", "dasherize",
            "underscore", "camelize", "humanize", "titleize", "parameterize",
+           "interpolate", "interpolate_notice", "interpolate_long",
            "transliterate_ascii", "transliterate", "transliterate_decomposed", "transliterate_long",
            "parameterize_unicode", "parameterize_long",
            "truncate", "truncate_separator", "truncate_unicode", "remove", "remove!", "html_escape_once", "truncate_words",
@@ -35,6 +36,8 @@ COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize
               "truncate_bytes_marker": ("truncate_bytes",),
               "truncate_bytes_unicode": ("truncate_bytes",), "present?": ("blank?",), "presence": ("blank?",),
               "tidy_bytes_repair": ("tidy_bytes",), "tidy_bytes_unicode": ("tidy_bytes",),
+              "interpolate": ("interpolate_hash",), "interpolate_notice": ("interpolate_hash",),
+              "interpolate_long": ("interpolate_hash",),
               "transliterate_ascii": ("transliterate",), "transliterate_decomposed": ("transliterate",),
               "transliterate_long": ("transliterate",), "parameterize_unicode": ("parameterize", "transliterate"),
               "parameterize_long": ("parameterize", "transliterate"),
@@ -233,6 +236,8 @@ def report(args):
                   "come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. "
                   "We add multilingual place names and labels to 14 ASCII issue subjects. Decomposed cases use NFD, "
                   "and long cases join six consecutive decomposed subjects. Input preparation is outside the timer. "
+                  "The I18n cases use Redmine's English issue updates and failed-save notices. The long case "
+                  "repeats a joined pair with a percent escape four times and exercises repeated placeholders. "
                   "For nested keys, we build synthetic issue payloads from those inputs and verify the key types and "
                   "insertion order at every depth. The JSON test encodes the records before timing. The byte test allows 96 bytes per record. "
                   "The tidy_bytes variants use original subjects, an added UTF-8 prefix, or synthetic Windows-1252 "

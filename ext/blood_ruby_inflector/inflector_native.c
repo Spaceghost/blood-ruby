@@ -1,4 +1,4 @@
-/* The algorithms live in src/{inflector,text_filters,transliteration}.blood. This bridge
+/* The algorithms live in src/{inflector,text_filters,transliteration,interpolation}.blood. This bridge
  * owns the Ruby type/encoding checks and the disjoint byte buffers. */
 #include <ruby.h>
 #include <ruby/encoding.h>
@@ -219,6 +219,79 @@ static VALUE underscore(VALUE self, VALUE word)
 static VALUE camelize(VALUE self, VALUE word, VALUE upper)
 {
     return transform(word, CAMELIZE, RTEST(upper), 0);
+}
+
+/* Blood identifies ordinary I18n fields without allocating any Ruby
+ * objects. Only use values whose conversion can't invoke a user callback.
+ * A miss or format directive leaves the full template to I18n. */
+static VALUE interpolate(VALUE self, VALUE word, VALUE values)
+{
+    if (!plain_string(word) || rb_enc_get_index(word) != rb_utf8_encindex() ||
+        rb_enc_str_coderange(word) == ENC_CODERANGE_BROKEN ||
+        !RB_TYPE_P(values, T_HASH) || RBASIC_CLASS(values) != rb_cHash ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("[]")) ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("key?")) ||
+        !rb_method_basic_definition_p(rb_cString, rb_intern("gsub")) ||
+        !rb_method_basic_definition_p(rb_cString, rb_intern("to_s")))
+        return Qnil;
+
+    uint32_t spans[128];
+    long n = RSTRING_LEN(word);
+    int64_t count = bru_interpolation_spans((const uint8_t *)RSTRING_PTR(word), n, spans, 128);
+    if (bru_last_trap_code() || count < 0 || count > 64)
+        return Qnil;
+    if (count == 0)
+        return word;
+
+    long offset = 0;
+    VALUE result = rb_utf8_str_new(NULL, 0);
+    for (int64_t i = 0; i < count; i++) {
+        long a = spans[2*i], b = spans[2*i + 1];
+        if (RSTRING_LEN(word) != n || a < offset || b > n || b - a < 2)
+            return Qnil;
+        rb_str_cat(result, RSTRING_PTR(word) + offset, a - offset);
+        offset = b;
+        if (b - a == 2) {
+            rb_str_cat(result, "%", 1);
+            continue;
+        }
+        if (b - a < 4 || RSTRING_LEN(word) != n)
+            return Qnil;
+        VALUE key = rb_check_symbol_cstr(RSTRING_PTR(word) + a + 2, b - a - 3, rb_usascii_encoding());
+        if (NIL_P(key))
+            return Qnil;
+        VALUE value = rb_hash_lookup2(values, key, Qundef);
+        if (value == Qundef)
+            return Qnil;
+        if (plain_string(value)) {
+            if (rb_enc_get_index(value) != rb_utf8_encindex() ||
+                rb_enc_str_coderange(value) == ENC_CODERANGE_BROKEN)
+                return Qnil;
+        } else if (FIXNUM_P(value) || NIL_P(value) || value == Qtrue || value == Qfalse) {
+            if (!rb_method_basic_definition_p(CLASS_OF(value), rb_intern("to_s")))
+                return Qnil;
+        } else {
+            return Qnil;
+        }
+        if (rb_respond_to(value, rb_intern("call")))
+            return Qnil;
+        if (NIL_P(value))
+            continue;
+        if (value == Qtrue || value == Qfalse) {
+            rb_str_cat_cstr(result, value == Qtrue ? "true" : "false");
+            continue;
+        }
+        if (FIXNUM_P(value))
+            value = rb_fix2str(value, 10);
+        rb_str_buf_append(result, value);
+        RB_GC_GUARD(value);
+    }
+    if (RSTRING_LEN(word) != n)
+        return Qnil;
+    rb_str_cat(result, RSTRING_PTR(word) + offset, n - offset);
+    RB_GC_GUARD(word);
+    RB_GC_GUARD(values);
+    return result;
 }
 
 static VALUE nfc(VALUE self, VALUE word)
@@ -975,6 +1048,7 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "camelize", camelize, 2);
     latin_keys = rb_ary_new();
     rb_global_variable(&latin_keys);
+    rb_define_singleton_method(mod, "interpolate", interpolate, 2);
     rb_define_singleton_method(mod, "nfc", nfc, 1);
     rb_define_singleton_method(mod, "approximate", approximate, 3);
     rb_define_singleton_method(mod, "parameterize", parameterize, 3);

@@ -28,6 +28,7 @@ module BloodRuby
     METHODS << :transliterate if Inflector.respond_to?(:nfc) && Inflector.respond_to?(:approximate)
     # Short names cost more to marshal over FFI than to convert in Ruby.
     FFI_TRANSLITERATION = %w[jruby truffleruby].include?(RUBY_ENGINE)
+    METHODS << :interpolate_hash if Inflector.respond_to?(:interpolate)
     METHODS.concat(HASH_METHODS)
     METHODS << :to_query if defined?(Inflector::QueryMethods)
     # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
@@ -51,11 +52,11 @@ module BloodRuby
                  (METHODS - %i[xml_name_escape json_escape html_escape_once]).freeze
                when "truffleruby"
                  # On short model names the FFI call costs more than Rails' camelize.
-                 %i[pluralize singularize underscore humanize titleize transliterate
+                 %i[pluralize singularize underscore humanize titleize transliterate interpolate_hash
                     squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
                     tidy_bytes xml_name_escape].freeze
                else
-                 %i[pluralize singularize underscore camelize humanize titleize parameterize transliterate
+                 %i[pluralize singularize underscore camelize humanize titleize parameterize transliterate interpolate_hash
                     blank? squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
                     tidy_bytes xml_name_escape].freeze
                end
@@ -64,6 +65,7 @@ module BloodRuby
     module FastXML; end
     module FastUnicode; end
     module FastTransliteration; end
+    module FastInterpolation; end
     module FastStream; end
     module FastKeys; end
     module FastHash; end
@@ -150,6 +152,20 @@ module BloodRuby
         end
         return if set.uncountable?(word)
         Inflector.inflect_number(word, plural, false)
+      end
+    end
+
+    # Keep I18n.interpolate in charge of reserved keys and argument
+    # validation. Intercept only its stock pattern scanner. The patterns
+    # array is mutable, so compare the current entries for every call.
+    module Interpolation
+      def interpolate_hash(string, values)
+        patterns = ::I18n.config.interpolation_patterns
+        if patterns.instance_of?(Array) && patterns == ::I18n::DEFAULT_INTERPOLATION_PATTERNS
+          result = BloodRuby::Inflector.interpolate(string, values)
+          return result unless result.nil?
+        end
+        super
       end
     end
 
@@ -278,6 +294,11 @@ module BloodRuby
           require "active_support/core_ext/object/to_query"
           methods = methods - [:to_query] unless RUBY_ENGINE == "blood-ruby" || standard_query?
         end
+        if methods.include?(:interpolate_hash)
+          require "i18n"
+          methods = methods - [:interpolate_hash] unless standard_interpolation?
+        end
+        select_methods(defined?(::I18n) && ::I18n.singleton_class, FastInterpolation, Interpolation, methods)
         translator = nil
         if methods.include?(:transliterate)
           if RUBY_ENGINE == "blood-ruby" || rails_transliteration?
@@ -322,7 +343,7 @@ module BloodRuby
       end
 
       def disable!
-        [FastMethods, FastStrings, FastXML, FastUnicode, FastTransliteration, FastStream, FastKeys, FastHash, FastArray, FastQuery].each do |mod|
+        [FastMethods, FastStrings, FastXML, FastUnicode, FastTransliteration, FastInterpolation, FastStream, FastKeys, FastHash, FastArray, FastQuery].each do |mod|
           mod.instance_methods(false).each { |name| mod.remove_method(name) }
         end
         @methods = [].freeze
@@ -362,6 +383,16 @@ module BloodRuby
         method && method.owner == ::ActiveSupport::Inflector &&
           method.source_location&.first&.end_with?("/active_support/inflector/transliterate.rb") &&
           method.parameters == [[:req, :string], [:opt, :replacement], [:key, :locale]]
+      end
+
+      def standard_interpolation?
+        return false unless defined?(::I18n::DEFAULT_INTERPOLATION_PATTERNS) && ::I18n.respond_to?(:interpolate_hash)
+        return true if RUBY_ENGINE == "blood-ruby"
+        meth = ::I18n.method(:interpolate_hash)
+        meth = meth.super_method if meth.owner == FastInterpolation
+        meth && meth.owner == ::I18n.singleton_class &&
+          meth.source_location&.first&.end_with?("/i18n/interpolate/ruby.rb") &&
+          meth.parameters == [[:req, :string], [:req, :values]]
       end
 
       def standard_transliterator

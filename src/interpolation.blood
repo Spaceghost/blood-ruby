@@ -1,0 +1,113 @@
+namespace blood_ruby
+
+// Each start/end pair covers either %% or an ordinary named I18n value.
+// The host still owns option lookup, encoding, callbacks and formatting.
+// Decline the entire template before consulting a value if any directive
+// would require a custom pattern or sprintf.
+priv fn interpolation_spans(input: [u8], mut spans: [u32]) -> i64 {
+    if input.len() > 0xffffffff { return -1 }
+    let i: u64 = 0
+    let at: u64 = 0
+    while i+1 < input.len() {
+        if input[i] != '%' { i += 1; continue }
+        let start = i
+        let kind = input[i+1]
+        if kind == '<' { return -1 }
+        if kind == '%' {
+            i += 2
+        } else if kind == '{' {
+            i += 2
+            while i < input.len() && input[i] != '}' {
+                let ch = input[i]
+                if !(ch is '_' | '|' || (ch >= '0' && ch <= '9') ||
+                     (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) { return -1 }
+                i += 1
+            }
+            if i == start+2 || i == input.len() { return -1 }
+            i += 1
+        } else {
+            i += 1
+            continue
+        }
+        if at+2 > spans.len() { return -1 }
+        spans[at] = start.to_u32()
+        spans[at+1] = i.to_u32()
+        at += 2
+    }
+    (at/2).to_i64()
+}
+
+// Foreign runtimes can send their small symbol table in one call instead
+// of crossing the FFI boundary at every placeholder. Entries are pairs of
+// NUL-terminated UTF-8 names and substitutions. The input may contain NUL.
+priv fn interpolate_copy(mut out: [u8], pos: u64, source: [u8]) -> u64 {
+    if pos+source.len() <= out.len() {
+        for i in 0..source.len() { out[pos+i] = source[i] }
+    }
+    pos+source.len()
+}
+
+priv fn interpolate_fields(input: [u8], mut out: [u8], fields: [u8]) -> i64 {
+    if fields.len() > 0x7fffffff { return -1 }
+    let spans = [0u32; 128]
+    let count = interpolation_spans(input, mut spans)
+    if count < 0 { return -1 }
+    if count == 0 { return -2 }
+    let names = [0u64; 32]
+    let values = [0u64; 32]
+    let ends = [0u64; 32]
+    let keys: u64 = 0
+    let i: u64 = 0
+    while i < fields.len() {
+        if keys == 32 { return -1 }
+        names[keys] = i
+        while i < fields.len() && fields[i] != 0 { i += 1 }
+        if i == fields.len() { return -1 }
+        i += 1
+        values[keys] = i
+        while i < fields.len() && fields[i] != 0 { i += 1 }
+        if i == fields.len() { return -1 }
+        ends[keys] = i
+        i += 1
+        keys += 1
+    }
+    let last: u64 = 0
+    let pos: u64 = 0
+    for j in 0..count.to_u64() {
+        let a = spans[2*j].to_u64()
+        let b = spans[2*j+1].to_u64()
+        pos = interpolate_copy(mut out, pos, input[last..a])
+        last = b
+        if b == a+2 {
+            if pos < out.len() { out[pos] = '%' }
+            pos += 1
+            continue
+        }
+        let found = false
+        for k in 0..keys {
+            if values[k]-names[k]-1 != b-a-3 { continue }
+            let same = true
+            for p in 0..(b-a-3) {
+                if fields[names[k]+p] != input[a+2+p] { same = false; break }
+            }
+            if same {
+                pos = interpolate_copy(mut out, pos, fields[values[k]..ends[k]])
+                found = true
+                break
+            }
+        }
+        if !found { return -1 }
+    }
+    interpolate_copy(mut out, pos, input[last..]).to_i64()
+}
+
+test "I18n placeholder spans preserve substitutions, percents and byte counts" {
+    let buffer = [0u8; 12]
+    assert interpolate_fields("A%{x} %%", mut buffer, "x\0Ruby\0") == 7
+    assert (std.text.from_utf8_slice(buffer[..7]) ?? "") == "ARuby %"
+    assert interpolate_fields("abc", mut buffer, "") == -2
+    assert interpolate_fields("%<key>d", mut buffer, "") == -1
+    assert interpolate_fields("%{who}", mut buffer, "who\0unclosed") == -1
+    assert interpolate_fields("%{x}", mut buffer, "other\0foo\0") == -1
+    assert interpolate_fields("%{x}%{x}", mut buffer, "x\0abcdefgh\0") == 16
+}

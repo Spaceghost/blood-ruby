@@ -129,6 +129,14 @@ pub fn main() {}
 pub fn bru_query_pair(key: [u8], mut out: [u8], value: [u8]) -> i64 {
     query_pair_text(key, mut out, value)
 }
+@export("bru_interpolate")
+pub fn bru_interpolate(input: [u8], mut out: [u8], fields: [u8]) -> i64 {
+    interpolate_fields(input, mut out, fields)
+}
+@export("bru_interpolation_spans")
+pub fn bru_interpolation_spans(input: [u8], mut spans: [u32]) -> i64 {
+    interpolation_spans(input, mut spans)
+}
 @export("bru_nfc")
 pub fn bru_nfc(input: [u8], mut out: [u8]) -> i64 {
     latin_nfc(input, mut out)

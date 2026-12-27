@@ -8,7 +8,7 @@ priv fn require_inflector(mut vm: Vm) -> Value {
     // cannot shadow the component's one-argument blank? function.
     let owner = singleton_owner(mut vm, .Class(mod))
     let methods: Vec<str> = [
-        "nfc", "approximate", "same_rules?", "tidy_bytes", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
+        "nfc", "approximate", "interpolate", "same_rules?", "tidy_bytes", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
         "humanize", "titleize", "parameterize", "dasherize", "inflect_number", "truncate",
         "truncate_words", "truncate_bytes", "truncate_with", "truncate_words_with", "truncate_bytes_with",
         "deep_keys", "shallow_keys", "duplicate_hash", "query_pair", "remove", "xml_name", "xml_name_escape", "json_escape", "html_escape_once",
@@ -149,6 +149,47 @@ priv fn duplicate_hash_values(mut vm: Vm, src: u64) -> Value needs { RubyRuntime
     .Hash(dst)
 }
 
+priv fn vm_interpolate(mut vm: Vm, id: u64, values: Value) -> Value {
+    let .Hash(map) = values else { return .Nil }
+    let hash = vm.heap.cells[map]
+    if hash.klass != 0 || hash.singleton != NO_SLOT || hash.flag { return .Nil }
+    let s = vm.heap.cells[id]
+    if !inflector_utf8(s) { return .Nil }
+    let spans = [0u32; 128]
+    let count = interpolation_spans(s.text, mut spans)
+    if count < 0 { return .Nil }
+    if count == 0 { return .String(id) }
+    let start: u64 = 0
+    let out = ""
+    for i in 0..count.to_u64() {
+        let a = spans[2*i].to_u64()
+        let b = spans[2*i+1].to_u64()
+        out.push(s.text[start..a])
+        if b == a+2 { out.push("%") }
+        else {
+            let key = s.text[a+2..b-1].clone()
+            let .Some(sym) = vm.code.symbols.lookup(key) else { return .Nil }
+            let p = dict_find(vm.heap, map, .Symbol(sym))
+            if p == NO_SLOT { return .Nil }
+            match hash.items[p+1] {
+                .String(j) => {
+                    let v = vm.heap.cells[j]
+                    if !inflector_utf8(v) { return .Nil }
+                    out.push(v.text)
+                },
+                .Int(x) => out.push("$x"),
+                .Nil => (),
+                .True => out.push("true"),
+                .False => out.push("false"),
+                _ => return .Nil,
+            }
+        }
+        start = b
+    }
+    out.push(s.text[start..])
+    string_value(mut vm.heap, out)
+}
+
 priv fn vm_approximate(mut vm: Vm, id: u64, map: Value, replacement: Value) -> Value {
     let .Hash(h) = map else { return .Nil }
     if vm.heap.cells[h].klass != 0 || vm.heap.cells[h].singleton != NO_SLOT ||
@@ -221,13 +262,14 @@ priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value 
     }
     let n: u64 = match name {
         "nfc" | "html_escape_once" | "dasherize" | "json_escape" | "underscore" | "blank?" | "squish" | "strip_heredoc" | "xml_name" | "xml_name_escape" => 1,
-        "tidy_bytes" | "truncate" | "remove" | "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
+        "interpolate" | "tidy_bytes" | "truncate" | "remove" | "camelize" | "titleize" | "truncate_words" | "truncate_bytes" => 2,
         "approximate" | "parameterize" | "humanize" | "inflect_number" | "truncate_bytes_with" => 3,
         "indent" | "truncate_with" | "truncate_words_with" => 4,
         _ => { return no_method(mut vm, .Class(k), name) },
     }
     if args.len() != n { return wrong_count(mut vm, args.len(), n) }
     let .String(id) = args[0] else { return .Nil }
+    if name == "interpolate" { return vm_interpolate(mut vm, id, args[1]) }
     if name is "truncate_with" | "truncate_words_with" | "truncate_bytes_with" { return inflector_truncate_with(mut vm, name, id, args) }
     if name == "tidy_bytes" {
         let cell = vm.heap.cells[id]
