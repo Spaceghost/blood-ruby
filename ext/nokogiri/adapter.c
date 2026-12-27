@@ -142,6 +142,7 @@ static void list(Call *c, Tree *tree, xmlNode *first, int elements) {
 }
 static void free_detached(xmlNode *node) {
     if (node->type == XML_ATTRIBUTE_NODE) xmlFreeProp((xmlAttr *)node);
+    else if (node->type == XML_DTD_NODE) xmlFreeDtd((xmlDtd *)node);
     else xmlFreeNode(node);
 }
 static void dispose(Tree *tree) {
@@ -393,6 +394,25 @@ static int depth_ok(const xmlNode *p, int room) {
 static int valid_name(const char *name) {
     return name && *name && xmlValidateName(BAD_CAST name, 0) == 0;
 }
+// Create only a declaration. No resource is fetched or parsed.
+static void create_subset(Call *c, Tree *t) {
+    const char *name = field(c);
+    const char *external = field(c);
+    const char *system = field(c);
+    if (c->bad || !valid_name(name) || strpbrk(external, "\"<>") ||
+        strpbrk(system, "\"<>")) {
+        invalid(c);
+        return;
+    }
+    if (t->doc->intSubset) {
+        text(c, FAILURE, "Document already has an internal subset");
+        return;
+    }
+    xmlDtd *dtd = xmlCreateIntSubset(t->doc, BAD_CAST name,
+        *external ? BAD_CAST external : NULL, *system ? BAD_CAST system : NULL);
+    if (!dtd) { failed(c); return; }
+    one(c, t, (xmlNode *)dtd);
+}
 static void create(Call *c, Tree *t) {
     int type = integer(c);
     const xmlChar *value = BAD_CAST field(c);
@@ -562,10 +582,22 @@ static void node_call(Call *c, Tree *t, Tree *src, const char *op) {
     if (!p || c->bad) { invalid(c); return; }
     int attr = p->type == XML_ATTRIBUTE_NODE;
     int doc = p == (xmlNode *)t->doc;
-    if (p->type == XML_DTD_NODE && strcmp(op, "name") && strcmp(op, "parent") &&
-        strcmp(op, "prev") && strcmp(op, "next") && strcmp(op, "serialize")) {
-        unavailable(c);
-        return;
+    if (p->type == XML_DTD_NODE) {
+        xmlDtd *dtd = (xmlDtd *)p;
+        if (!strcmp(op, "public_id")) { text(c, TEXT, (const char *)dtd->ExternalID); return; }
+        if (!strcmp(op, "system_id")) { text(c, TEXT, (const char *)dtd->SystemID); return; }
+        if (!strcmp(op, "unlink")) {
+            // Clears the document's subset pointer. The old wrapper owns
+            // a token until disposal, even if a new doctype is installed.
+            xmlUnlinkNode(p);
+            one(c, t, p);
+            return;
+        }
+        if (strcmp(op, "name") && strcmp(op, "parent") && strcmp(op, "prev") &&
+            strcmp(op, "next") && strcmp(op, "serialize")) {
+            unavailable(c);
+            return;
+        }
     }
     if (!strcmp(op, "name")) text(c, TEXT, doc ? "document" : (const char *)p->name);
     else if (!strcmp(op, "line")) number(c, xmlGetLineNo(p));
@@ -642,6 +674,7 @@ void br_nokogiri_v1(uintptr_t *handle, uintptr_t source, const void *input, size
     else if (!strcmp(op, "version")) text(c, TEXT, (const char *)t->doc->version);
     else if (!strcmp(op, "url")) text(c, TEXT, (const char *)t->doc->URL);
     else if (!strcmp(op, "subset")) one(c, t, (xmlNode *)t->doc->intSubset);
+    else if (!strcmp(op, "create_subset")) create_subset(c, t);
     else if (!strcmp(op, "error")) text(c, TEXT, *t->error ? t->error : NULL);
     else if (!strcmp(op, "error_line")) number(c, t->line);
     else if (!strcmp(op, "error_column")) number(c, t->column);

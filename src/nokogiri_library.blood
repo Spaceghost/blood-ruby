@@ -499,6 +499,10 @@ module Nokogiri
         __node(__request(["subset"]))
       end
 
+      def create_internal_subset(name, external_id, system_id)
+        __node(__request(["create_subset", name, external_id, system_id]))
+      end
+
       def external_subset
         nil
       end
@@ -536,7 +540,15 @@ module Nokogiri
     class ElementDecl < Node; end
     class EntityReference < Node; end
     class EntityDecl < Node; end
-    class DTD < Node; end
+    class DTD < Node
+      def external_id
+        __xml("public_id")
+      end
+
+      def system_id
+        __xml("system_id")
+      end
+    end
     class ElementContent; end
 
     class Reader

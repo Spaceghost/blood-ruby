@@ -62,3 +62,29 @@ p n.remove.name
 p [doc.xpath("//item").length, n.parent, n["id"]]
 doc.root << n
 p doc.css("item").map(&:text)
+
+# A mail renderer replaces libxml2's HTML default doctype. Keep the
+# detached wrapper alive across a second declaration and a collection.
+page = Nokogiri::HTML4("<html><body>Example</body></html>")
+old = page.internal_subset
+p [old.class, old.name, old.parent == page, old.external_id, old.system_id]
+p [old.remove.equal?(old), old.parent, page.internal_subset, old.name]
+p [old.unlink.equal?(old), old.parent]
+fresh = page.create_internal_subset("html", nil, nil)
+p [fresh.class, fresh.name, page.internal_subset.equal?(fresh), fresh.parent == page]
+p [fresh.external_id, fresh.system_id]
+p page.to_html
+begin
+  page.create_internal_subset("second", nil, nil)
+rescue RuntimeError => e
+  p [e.class, e.message]
+end
+xml = Nokogiri::XML("<root><n>a</n></root>")
+subset = xml.create_internal_subset("root", "public-ref", "urn:example:local")
+p [subset.name, subset.external_id, subset.system_id]
+p xml.to_xml
+p subset.to_xml
+subset.unlink
+GC.start
+p [subset.name, subset.external_id, subset.system_id, xml.to_xml]
+p [old.name, old.parent, fresh.name, page.to_html]
