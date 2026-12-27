@@ -174,7 +174,7 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             if size > 0 { width = size }
         }
     }
-    let streamed = windows || name == "take_while" || name == "drop_while" || name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
+    let streamed = windows || (name is "flat_map" | "collect_concat") || name == "take_while" || name == "drop_while" || name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
                    name == "with_object" || name == "each_with_object" || (name is "select" | "filter" | "find_all" | "reject")
     if streamed && block == .Nil { return enumerator(mut vm, recv, name, args) }
     if name == "sum" && args.len() > 1 {
@@ -394,6 +394,10 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
         result = if selecting && args.len() > 1 { call_block(mut vm, block, [item]) } else { call_block(mut vm, block, args) }
         vm.roots.truncate(top)
         if vm.signal.kind != .Normal { return .Nil }
+        if name is "flat_map" | "collect_concat" {
+            append_flat_result(mut vm, out, result)
+            return .Nil
+        }
         if selecting {
             if truth(result) == (name == "reject") { return .Nil }
             result = item

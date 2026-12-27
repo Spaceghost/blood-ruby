@@ -1,16 +1,59 @@
 namespace blood_ruby
 
-priv fn flatten_array(vm: Vm, id: u64, depth: i64, mut path: Vec<u64>, mut out: Vec<Value>) -> bool {
-    if path.len() >= 96 || path.contains(id) { return false }
-    path.push(id)
-    for item in vm.heap.cells[id].items {
-        if item is .Array(other) && depth != 0 {
-            let next = if depth > 0 { depth - 1 } else { -1i64 }
-            if !flatten_array(vm, other, next, mut path, mut out) { return false }
-        } else { out.push(item) }
+// Iterative traversal keeps nesting independent of the native call stack.
+// A collection converted by to_ary can be temporary. Each live input and
+// the result stay rooted across any later conversion or explicit GC.
+priv fn flatten_array(mut vm: Vm, id: u64, level: Value, inplace: bool) -> Value needs { RubyRuntime } {
+    let depth: i64 = -1
+    if level != .Nil {
+        let count = implicit_int(mut vm, level)
+        if vm.signal.kind != .Normal { return .Nil }
+        let .Int(n) = count else { return problem(mut vm, "RangeError", "integer too big to convert to long") }
+        depth = n
     }
-    let _ = path.pop() ?? 0
-    true
+    let base = vm.roots.len()
+    let out = alloc(mut vm.heap, Cell {})
+    vm.roots.push(.Array(out))
+    vm.roots.push(.Array(id))
+    let path: Vec<u64> = [id]
+    let offsets: Vec<u64> = [0]
+    let changed = false
+    while !path.is_empty() {
+        let at = path.len()-1
+        let source = path[at]
+        let index = offsets[at]
+        if index >= vm.heap.cells[source].items.len() {
+            let _ = path.pop() ?? 0
+            let _ = offsets.pop() ?? 0
+            vm.roots.truncate(base+1+path.len())
+            continue
+        }
+        offsets[at] += 1
+        let item = vm.heap.cells[source].items[index]
+        if depth < 0 || at < depth.to_u64() {
+            let branch = if item is .Array(_) { item } else { try_conversion(mut vm, item, 9) }
+            if vm.signal.kind != .Normal { vm.roots.truncate(base); return .Nil }
+            if branch is .Array(child) {
+                if depth < 0 && path.contains(child) {
+                    vm.roots.truncate(base)
+                    return problem(mut vm, "ArgumentError", "tried to flatten recursive array")
+                }
+                if path.len() >= 1048576 { vm.roots.truncate(base); return too_large(mut vm) }
+                changed = true
+                path.push(child)
+                offsets.push(0)
+                vm.roots.push(branch)
+                continue
+            }
+        }
+        vm.heap.cells[out].items.push(item)
+    }
+    vm.roots.truncate(base)
+    if !inplace { return .Array(out) }
+    if !changed { return .Nil }
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+    vm.heap.cells[id].items = vm.heap.cells[out].items.clone()
+    .Array(id)
 }
 
 // Coercion can resize or freeze the receiver, so consult its current size
@@ -254,14 +297,13 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
             if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
             join_array(mut vm, id, first)
         },
-        "flatten" | "flatten!" | "compact" | "compact!" | "uniq" | "uniq!" | "reverse" | "reverse!" | "sort" | "sort!" => {
+        "flatten" | "flatten!" => {
+            if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+            flatten_array(mut vm, id, first, mutates)
+        },
+        "compact" | "compact!" | "uniq" | "uniq!" | "reverse" | "reverse!" | "sort" | "sort!" => {
             let items: Vec<Value> = []
-            if name.starts_with("flatten") {
-                let path: Vec<u64> = []
-                if !flatten_array(vm, id, int_or(first, -1), mut path, mut items) {
-                    return problem(mut vm, "ArgumentError", "tried to flatten recursive array")
-                }
-            } else if name.starts_with("uniq") {
+            if name.starts_with("uniq") {
                 let seen = alloc(mut vm.heap, Cell {})
                 vm.roots.push(.Hash(seen))
                 let i: u64 = 0

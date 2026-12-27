@@ -8,21 +8,31 @@ priv fn conversion(mut vm: Vm, obj: Value, name: str) -> Option<Value> needs { R
     }
     if vm.code.symbols.lookup("method_missing") is .Some(missing) && find_method(vm, obj, missing) is .Some(handler) {
         let id = symbol_id(mut vm, name)
+        let claimed = false
         if vm.code.symbols.lookup("respond_to?") is .Some(check) && find_method(vm, obj, check) is .Some(predicate) {
             let allowed = invoke_method(mut vm, predicate, obj, [.Symbol(id), .True], .Nil)
             if vm.signal.kind != .Normal { return .Some(.Nil) }
             if !truth(allowed) { return .None }
+            claimed = true
         } else if vm.code.symbols.lookup("respond_to_missing?") is .Some(hook) && find_method(vm, obj, hook) is .Some(predicate) {
             let allowed = invoke_method(mut vm, predicate, obj, [.Symbol(id), .True], .Nil)
             if vm.signal.kind != .Normal { return .Some(.Nil) }
             if !truth(allowed) { return .None }
+            claimed = true
         }
         let result = invoke_method(mut vm, handler, obj, [.Symbol(id)], .Nil)
-        if vm.signal.kind == .Raise && vm.signal.missing == id {
+        if !claimed && vm.signal.kind == .Raise && vm.signal.missing == id {
             vm.signal = Signal {}
             return .None
         }
         return .Some(result)
+    }
+    if vm.code.symbols.lookup("respond_to_missing?") is .Some(hook) && find_method(vm, obj, hook) is .Some(predicate) {
+        let id = symbol_id(mut vm, name)
+        // Ruby still probes the hook for side effects. Without a custom
+        // method_missing there is no dynamic conversion to dispatch.
+        let _ = invoke_method(mut vm, predicate, obj, [.Symbol(id), .True], .Nil)
+        if vm.signal.kind != .Normal { return .Some(.Nil) }
     }
     .None
 }

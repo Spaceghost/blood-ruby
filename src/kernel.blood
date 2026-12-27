@@ -139,7 +139,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
        (native_visibility(vm, vm.heap.cells[i].klass, name) == .Some(.Public) ||
         (inherits(vm, vm.heap.cells[i].klass, vm.enum_class) &&
          (native_visibility(vm, vm.enum_class, name) == .Some(.Public) || native_visibility(vm, vm.enumerable, name) == .Some(.Public)))) { return true }
-    if (name is "first" | "take" | "drop" | "member?" | "include?" | "lazy" | "cycle" | "minmax" | "minmax_by" | "find_all") && object_is_a(vm, obj, vm.enumerable) { return true }
+    if (name is "first" | "take" | "drop" | "member?" | "include?" | "lazy" | "cycle" | "minmax" | "minmax_by" | "find_all" | "sort" | "flat_map" | "collect_concat") && object_is_a(vm, obj, vm.enumerable) { return true }
     if obj is .Class(_) && native_visibility(vm, 14, name) == .Some(.Public) { return true }
     if obj == .Class(7) && name == "all_symbols" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
@@ -208,7 +208,13 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "times" | "even?" | "odd?" => obj is .Int(_),
         "[]" => obj is .Array(_) | .Hash(_) | .String(_) | .Int(_) | .Proc(_),
         _ => if obj is .String(_) | .Array(_) | .Hash(_) | .Range(_) | .Int(_) | .Big(_) | .Float(_) | .Rational(_) | .Complex(_) | .Symbol(_) | .Proc(_) {
-            native_visibility(vm, class_of(vm, obj), name) == .Some(.Public)
+            // Subclasses keep the built-in operations of the underlying
+            // collection. User definitions and undef were checked above.
+            let owner = match obj {
+                .String(_) => 8u64, .Array(_) => 9u64, .Hash(_) => 10u64, .Range(_) => 11u64,
+                _ => class_of(vm, obj),
+            }
+            native_visibility(vm, owner, name) == .Some(.Public)
         } else { false },
     }
 }

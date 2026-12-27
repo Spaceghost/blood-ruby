@@ -445,6 +445,14 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
             return user_enumerate(mut vm, recv, name, args, block)
         }
     }
+    if name == "sort" && !(recv is .Array(_)) && object_is_a(vm, recv, vm.enumerable) {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        // Enumerable#sort consumes each even if the class overrides to_a.
+        let rows = user_enumerate(mut vm, recv, "to_a", [], .Nil)
+        let .Array(id) = rows else { return .Nil }
+        let items = vm.heap.cells[id].items.clone()
+        return sorted(mut vm, items, items, block)
+    }
     if name == "find_all" && object_is_a(vm, recv, vm.enumerable) {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         return user_enumerate(mut vm, recv, name, args, block)

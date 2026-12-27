@@ -15,6 +15,9 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
     let recv = Value.Hash(id)
     let len = vm.heap.cells[id].items.len()
     let key = arg_at(args, 0)
+    if name is "transform_keys" | "transform_keys!" | "transform_values" | "transform_values!" {
+        return hash_transform(mut vm, id, name, args, block)
+    }
     if (name.ends_with("!") || name == "clear" || name == "shift" || name == "delete" || name == "store" || name == "update" || name == "default=" || name == "default_proc=" ||
         name == "compare_by_identity" || name == "rehash" || name == "replace") &&
        vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
@@ -187,20 +190,15 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             }
             .Hash(dest)
         },
-        "invert" | "transform_keys" | "transform_values" => {
+        "invert" => {
             let dest = alloc(mut vm.heap, Cell {})
             vm.roots.push(.Hash(dest))
             for i in 0..(len / 2) {
                 if 2 * i + 1 >= vm.heap.cells[id].items.len() { break }
                 let k = vm.heap.cells[id].items[2 * i]
                 let v = vm.heap.cells[id].items[2 * i + 1]
-                if name == "invert" { hash_put(mut vm, dest, v, k) }
-                else {
-                    if name == "transform_keys" { k = call_block(mut vm, block, [k]) }
-                    else { v = call_block(mut vm, block, [v]) }
-                    if vm.signal.kind != .Normal { return .Nil }
-                    hash_put(mut vm, dest, k, v)
-                }
+                hash_put(mut vm, dest, v, k)
+                if vm.signal.kind != .Normal { return .Nil }
             }
             .Hash(dest)
         },

@@ -51,7 +51,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              capitalize! swapcase! casecmp casecmp? center ljust rjust to_r to_c
             """,
         "Array" => """
-             + - & | == <=> * pack product transpose values_at bsearch bsearch_index assoc rassoc sort_by! any? all? none? one? count find_index length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
+             + - & | == <=> * pack product transpose values_at bsearch bsearch_index assoc rassoc sort_by! any? all? none? one? count find_index length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift flatten flatten! flat_map collect_concat
              delete include? first last clear sort reverse replace concat insert << slice slice! at delete_at fill cycle minmax
             """,
         "File" => """
@@ -67,7 +67,8 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Hash" => """
              == compare_by_identity compare_by_identity? any? rehash length size empty? [] []= deconstruct_keys to_a to_h to_hash
              each each_pair each_key each_value shift select select! filter filter! reject reject! keep_if delete_if
-             keys values key? has_key? include? delete fetch clear merge update replace default
+             keys values key? has_key? include? delete fetch clear merge merge! update replace default
+             transform_keys transform_keys! transform_values transform_values! invert
              default= default_proc default_proc= values_at fetch_values compact compact! except slice
             """,
         "Enumerator::ArithmeticSequence" => " begin end step exclude_end? size last ",
@@ -76,7 +77,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Enumerator::Chain" | "Enumerator::Product" => " each size rewind inspect ",
         "Enumerator::Generator" => " each ",
         "Enumerator" => " + size each each_with_object with_index with_object next next_values peek peek_values feed rewind ",
-        "Enumerable" =>  " minmax minmax_by cycle chain each_entry zip chunk chunk_while slice_after slice_before slice_when lazy to_h entries first take drop member? map collect select filter find_all reject grep grep_v inject reduce find detect find_index count each_with_index all? any? one? none? to_a include? sort_by ",
+        "Enumerable" =>  " minmax minmax_by cycle chain each_entry zip chunk chunk_while slice_after slice_before slice_when lazy to_h entries first take drop member? map collect flat_map collect_concat select filter find_all reject grep grep_v inject reduce find detect find_index count each_with_index all? any? one? none? to_a include? sort sort_by ",
         "Range" => " minmax count bsearch begin end exclude_end? each include? to_a step % ",
         "Complex" => " + - * / ** -@ <=> == eql? abs abs2 angle arg coerce conj conjugate denominator fdiv finite? hash imag imaginary infinite? inspect magnitude numerator phase polar quo rationalize real real? rect rectangular to_c to_f to_i to_r to_s ",
         "Numeric" => " step i to_c real? real imag imaginary rect rectangular polar conj conjugate arg angle phase quo fdiv numerator denominator coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",

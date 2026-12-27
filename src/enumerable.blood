@@ -75,10 +75,25 @@ priv fn iter_item(mut vm: Vm, it: Iteration, i: u64, name: str) -> Value {
     }
 }
 
+priv fn append_flat_result(mut vm: Vm, dest: u64, result: Value) needs { RubyRuntime } {
+    let top = vm.roots.len()
+    vm.roots.push(result)
+    let list = if result is .Array(_) { result } else { try_conversion(mut vm, result, 9) }
+    vm.roots.truncate(top)
+    if vm.signal.kind != .Normal { return }
+    if list is .Array(id) {
+        let len = vm.heap.cells[id].items.len()
+        for j in 0..len {
+            let value = vm.heap.cells[id].items[j]
+            vm.heap.cells[dest].items.push(value)
+        }
+    } else { vm.heap.cells[dest].items.push(result) }
+}
+
 priv fn enumerable_name(name: str) -> bool {
     match name {
         "each" | "each_slice" | "each_cons" | "reverse_each" | "each_pair" | "each_with_index" | "each_with_object" |
-        "each_key" | "each_value" | "map" | "map!" | "collect" | "collect!" | "flat_map" |
+        "each_key" | "each_value" | "map" | "map!" | "collect" | "collect!" | "flat_map" | "collect_concat" |
         "keep_if" | "delete_if" | "reject!" | "select!" | "filter!" |
         "grep" | "grep_v" | "filter_map" | "select" | "filter" | "reject" |
         "reduce" | "inject" | "sum" |
@@ -161,11 +176,21 @@ priv fn reduce_pair(mut vm: Vm, sym: u64, a: Value, b: Value) -> Value needs { R
     operator_value(mut vm, op, a, b)
 }
 
-priv fn order_sign(mut vm: Vm, cmp: Value) -> i64 {
+priv fn order_sign(mut vm: Vm, cmp: Value) -> i64 needs { RubyRuntime } {
     if vm.signal.kind != .Normal { return 0 }
     if numeric(cmp) {
         let n = floating(vm.heap, cmp)
         return if n < 0.0 { -1 } else if n > 0.0 { 1 } else { 0 }
+    }
+    if cmp is .Object(_) {
+        let top = vm.roots.len()
+        vm.roots.push(cmp)
+        let greater = send_named(mut vm, cmp, ">", [.Int(0)])
+        let less = if vm.signal.kind == .Normal && !truth(greater) {
+            send_named(mut vm, cmp, "<", [.Int(0)])
+        } else { Value.False }
+        vm.roots.truncate(top)
+        return if truth(greater) { 1 } else if truth(less) { -1 } else { 0 }
     }
     let _ = problem(mut vm, "ArgumentError", "values cannot be compared")
     0
@@ -238,7 +263,7 @@ priv fn enumerate_items(mut vm: Vm, recv: Value, name: str, args: [Value], block
     let grep = name == "grep" || name == "grep_v"
     if grep && args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
     let matcher = if grep { symbol_id(mut vm, "===") } else { NO_SLOT }
-    let output_array = grep || transform || selecting || name == "flat_map" || name == "filter_map" ||
+    let output_array = grep || transform || selecting || (name is "flat_map" | "collect_concat") || name == "filter_map" ||
         name == "take_while" || name == "drop_while" || name == "entries" || name == "to_a" ||
         name == "partition" || name == "sort_by"
     let has_block = block != .Nil
@@ -248,7 +273,7 @@ priv fn enumerate_items(mut vm: Vm, recv: Value, name: str, args: [Value], block
     if mutate && (it.source != .Array || vm.heap.cells[it.id].frozen) {
         return problem(mut vm, "FrozenError", "can't map! this value")
     }
-    if !has_block && (transform || selecting || name == "flat_map" || name == "filter_map" ||
+    if !has_block && (transform || selecting || (name is "flat_map" | "collect_concat") || name == "filter_map" ||
            name == "sort_by" || name == "partition" || by_key || name == "group_by" ||
            name == "take_while" || name == "drop_while" || name == "loop") {
         return enumerator(mut vm, recv, name, args)
@@ -390,14 +415,9 @@ priv fn enumerate_items(mut vm: Vm, recv: Value, name: str, args: [Value], block
                     if vm.signal.kind != .Normal { return .Nil }
                     vm.roots[root] = acc
                 },
-                "flat_map" => {
-                    if result is .Array(id) {
-                        let len = vm.heap.cells[id].items.len()
-                        for j in 0..len {
-                            let value = vm.heap.cells[id].items[j]
-                            vm.heap.cells[cell_id(out)].items.push(value)
-                        }
-                    } else { vm.heap.cells[cell_id(out)].items.push(result) }
+                "flat_map" | "collect_concat" => {
+                    append_flat_result(mut vm, cell_id(out), result)
+                    if vm.signal.kind != .Normal { return .Nil }
                 },
                 "filter_map" => { if yes { vm.heap.cells[cell_id(out)].items.push(result) } },
                 "partition" => {

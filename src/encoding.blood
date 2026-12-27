@@ -409,9 +409,14 @@ priv fn check_substitution(mut vm: Vm, mut dest: ReplacementEncoding, value: Val
     true
 }
 
-priv fn append_substitution(mut vm: Vm, mut dest: ReplacementEncoding, mut out: str, value: Value) -> bool {
-    if !check_substitution(mut vm, mut dest, value) { return false }
-    out.push(show_value(vm, value, false))
+priv fn append_substitution(mut vm: Vm, mut dest: ReplacementEncoding, mut out: str, value: Value) -> bool needs { RubyRuntime } {
+    if vm.signal.kind != .Normal { return false }
+    // A block or replacement hash can yield a model object. Use its Ruby
+    // to_s, including the encoding of the returned string.
+    let text = if value is .String(_) { value } else { print_string(mut vm, 's', value, dest.enc) }
+    let .String(id) = text else { return false }
+    if !check_substitution(mut vm, mut dest, text) { return false }
+    out.push(vm.heap.cells[id].text)
     true
 }
 

@@ -19,6 +19,10 @@ priv fn compare_receiver(mut vm: Vm, recv: Value, other: Value) -> Value needs {
     if vm.code.symbols.lookup("<=>") is .Some(sym) && find_method(vm, recv, sym) is .Some(method) {
         return invoke_method(mut vm, method, recv, [other], .Nil)
     }
+    if recv is .Object(id) && !inherits(vm, vm.heap.cells[id].klass, 0) &&
+       !inherits(vm, vm.heap.cells[id].klass, vm.kernel) {
+        return send_named(mut vm, recv, "<=>", [other])
+    }
     if recv is .Array(id) { return array_compare(mut vm, id, other) }
     operator_value(mut vm, .Cmp, recv, other)
 }

@@ -1,0 +1,216 @@
+namespace blood_ruby
+
+test "Hash key and value transforms preserve collisions and partial updates" {
+    check_ruby(r##"
+        class H < Hash; end
+        class KeyMap
+          def to_hash; {a: :b, b: nil}; end
+        end
+        h = H.new(77)
+        h.update(a: 1, b: 2, c: 3, d: 4)
+        p h.transform_keys(KeyMap.new) { |key| key.upcase }
+        p h.transform_keys({a: :A})
+        p [h.transform_values { |v| v + 1 }.class, h.transform_keys(&:succ).default]
+        p [:transform_keys,:transform_values,:transform_keys!,:transform_values!].map { |key| [h.respond_to?(key), h.dup.freeze.send(key).size] }
+        x = h.dup
+        p x.transform_keys! { |k| break :end if k == :c; k.succ }
+        p [x,x.default]
+        x = h.dup
+        p x.transform_values!.each { |v| break :end if v == 3; v * 10 }
+        p [x,x.default]
+        x = h.dup
+        p x.transform_keys!({a: :d, b: :a}) { |k| k == :c ? :c : :a }
+        p x.transform_values! { |v| GC.start; v + 1 }.equal?(x)
+        p [x.class,x.default,x]
+        p h.dup.transform_keys! { |k| :same }
+        p h.transform_keys.each(&:to_s)
+        x = {}.compare_by_identity
+        x["one".dup] = 1; x["one".dup] = 2
+        p [x.transform_keys { |k| k }.size,x.transform_values { |v| v }.size]
+        x.transform_keys! { |k| k }
+        p [x.size,x.compare_by_identity?]
+        p h.transform_values { |x| x.to_s }
+        [:transform_keys!, :transform_values!].each do |key|
+          begin {}.freeze.send(key) { 42 };rescue => e;p e.class;end
+          begin h.send(key,nil);rescue => e;p e.class;end
+        end
+        "##, "{b: 1, nil => 2, C: 3, D: 4}\n{A: 1, b: 2, c: 3, d: 4}\n[Hash, nil]\n[[true, 4], [true, 4], [true, 4], [true, 4]]\n:end\n[{b: 1, c: 2, d: 4}, 77]\n:end\n[{a: 10, b: 20, c: 3, d: 4}, 77]\n{d: 1, a: 4, c: 3}\ntrue\n[H, 77, {d: 2, a: 5, c: 4}]\n{same: 4}\n{\"a\" => 1, \"b\" => 2, \"c\" => 3, \"d\" => 4}\n[1, 2]\n[2, true]\n{a: \"1\", b: \"2\", c: \"3\", d: \"4\"}\nFrozenError\nTypeError\nFrozenError\nArgumentError\n")?
+}
+test "Flatten and flat_map expand relation proxies by to_ary and detect cycles" {
+    check_ruby(r##"
+        class Details
+          attr_accessor :rows
+          def initialize(list); @rows = list; end
+          def to_ary; GC.start; @rows; end
+        end
+        class Depth
+          def to_int; 1; end
+        end
+        class Entries < Array; end
+        r = Details.new([1,[2]])
+        a = Entries[r, [3,[4]], r]
+        p [a.flatten.class,a.flatten]
+        p a.flatten(Depth.new).map { |x| x.equal?(r) ? :details : x }
+        p [a.flatten(0) == a,a.flatten!(0),a.flatten!.equal?(a),a.flatten!,a]
+        p [1,2].flat_map { |x| Details.new([x, x+1]) }
+        p [1,2].collect_concat { |x| Details.new([x]) }
+        p [Details.new(nil)].flatten.first.class
+        p [[],[]].flatten!
+        v = [r]
+        r.rows = v
+        begin v.flatten;rescue => e; p [e.class,e.message];end
+        p v.flatten(10).first.equal?(r)
+        begin [1].flatten(nil);rescue => e;p e.class;end
+        begin [1].flatten(1,2);rescue => e;p e.class;end
+        begin [Details.new(3)].flatten;rescue => e;p [e.class,e.message];end
+        begin [1].flat_map { Details.new(3) };rescue => e;p [e.class,e.message];end
+        x = 1
+        512.times { x = [x] }
+        p x.flatten
+        "##, "[Array, [1, 2, 3, 4, 1, 2]]\n[1, [2], 3, [4], 1, [2]]\n[true, nil, true, nil, [1, 2, 3, 4, 1, 2]]\n[1, 2, 2, 3]\n[1, 2]\nDetails\n[]\n[ArgumentError, \"tried to flatten recursive array\"]\ntrue\nArgumentError\n[TypeError, \"can't convert Details into Array (Details#to_ary gives Integer)\"]\n[TypeError, \"can't convert Details into Array (Details#to_ary gives Integer)\"]\n[1]\n")?
+}
+test "Enumerable sort uses each and supports comparison blocks" {
+    check_ruby(r##"
+        class Records
+          include Enumerable
+          def each
+            yield 4
+            yield 2
+            yield 5
+          end
+          def to_a; raise "should call each"; end
+        end
+        p [Records.new.respond_to?(:sort),Records.new.sort]
+        p Records.new.sort { |a,b| b <=> a }
+        p Records.new.sort { |a,b| break :done }
+        p({4=>:a,1=>:b}.sort)
+        p (1..3).sort { |a,b| b <=> a }
+        begin Records.new.sort(1); rescue => e; p e.class; end
+        p Records.new.map(&:succ).sort
+        class Pairs
+          include Enumerable
+          def each
+            yield 2,:b
+            yield 1,:a
+          end
+        end
+        p Pairs.new.sort
+        "##, "[true, [2, 4, 5]]\n[5, 4, 2]\n:done\n[[1, :b], [4, :a]]\n[3, 2, 1]\nArgumentError\n[3, 5, 6]\n[[1, :a], [2, :b]]\n")?
+}
+test "Math handles decimal inputs, method visibility and domain errors" {
+    check_ruby(r##"
+        require "bigdecimal"
+        class Measured < Numeric
+          def to_f; 100.0; end
+        end
+        class Broken < Numeric
+          def to_f; 10; end
+        end
+        p [Math.log10(BigDecimal("1024")).floor,Math.log10(BigDecimal("0.01")).round,Math.sqrt(BigDecimal("1.21"))]
+        p [Math.log10(Measured.new),Math.log(10000, Measured.new),Math.hypot(Measured.new, 0)]
+        p [Math.log10(Rational(1,10)), Math.log10(Float::NAN).nan?, Math.log10(0),Math.sqrt(-0.0), Math.log(1,0)]
+        p [:log10,:log2,:sqrt,:hypot,:exp,:acos].map { |meth| Math.respond_to?(meth) }
+        [Object.new,"100",nil,true,Broken.new,Complex(9,0),Complex(9,1)].each do |val|
+          begin p Math.sqrt(val); rescue => e; p e.class; end
+        end
+        [[:log10,-1],[:sqrt,-1],[:log2,-1],[:log,-3,2],[:log,3,-2],[:acos,-2],[:asin,1.1],[:sin],[:sqrt,4,1],[:atan2,2],[:log,1,2,3]].each do |args|
+          begin p Math.send(*args);rescue => e;p [e.class,e.message];end
+        end
+        "##, "[3, -2, 1.1]\n[2.0, 2.0, 100.0]\n[-1.0, true, -Infinity, 0.0, -0.0]\n[true, true, true, true, true, true]\nTypeError\nTypeError\nTypeError\nTypeError\nTypeError\n(3.0+0.0i)\n(3.004611883266907+0.16641084420406216i)\n[Math::DomainError, \"Numerical argument is out of domain - log10\"]\n[Math::DomainError, \"Numerical argument is out of domain - sqrt\"]\n[Math::DomainError, \"Numerical argument is out of domain - log2\"]\n[Math::DomainError, \"Numerical argument is out of domain - log\"]\n[Math::DomainError, \"Numerical argument is out of domain - log\"]\n[Math::DomainError, \"Numerical argument is out of domain - acos\"]\n[Math::DomainError, \"Numerical argument is out of domain - asin\"]\n[ArgumentError, \"wrong number of arguments (given 0, expected 1)\"]\n[ArgumentError, \"wrong number of arguments (given 2, expected 1)\"]\n[ArgumentError, \"wrong number of arguments (given 1, expected 2)\"]\n[ArgumentError, \"wrong number of arguments (given 3, expected 1..2)\"]\n")?
+}
+test "Substitution uses the returned object’s to_s and string encoding" {
+    check_ruby(r##"
+        class Author
+          def initialize(s); @name = s; end
+          def to_s
+            GC.start
+            @name
+          end
+        end
+        author = Author.new("Café Admin")
+        p "by %{who}".gsub(/%\{(\w+)\}/) { author }
+        p "by %{who}".sub!("%{who}", {"%{who}"=>author})
+        p "by %{who}".gsub!("%{who}") { author }
+        p "a,b,c,d".gsub(/[a-d]/, {"a"=>author, "b"=>false, "c"=>4})
+        p "aX".sub(/X/) { nil }
+        p "a".gsub("a") { break :done }
+        p "a".gsub("a") { Author.new("\xFF".b) }.bytes
+        begin "éxyz".gsub(/xyz/) { Author.new("\xFF".b) };rescue => e; p e.class; end
+        class BrokenName
+          def to_s; raise RuntimeError, "refused"; end
+        end
+        begin "X".gsub(/X/) { BrokenName.new };rescue => e; p [e.class,e.message]; end
+        "##, "\"by Café Admin\"\n\"by Café Admin\"\n\"by Café Admin\"\n\"Café Admin,false,4,\"\n\"a\"\n:done\n[255]\nEncoding::CompatibilityError\n[RuntimeError, \"refused\"]\n")?
+}
+test "Math splits and rescales subnormal numbers without losing signed zero" {
+    check_ruby(r##"
+        class Measure
+          include Math
+          def run; [frexp(32.0), ldexp(-2.5, 4),erf(0.0),erfc(0.0)]; end
+        end
+        p Measure.new.run
+        [0.0,-0.0,1.0,-2.0,1.25,Float::MAX,Float::MIN,Float::MIN/2,0.0.next_float, Float::INFINITY,-Float::INFINITY].each do |x|
+          f,e = Math.frexp(x)
+          p [f,e,Math.ldexp(f,e) == x]
+        end
+        p [Math.ldexp(1.0,-1074)==0.0.next_float,Math.ldexp(1.5,-1074)==0.0.next_float*2,Math.ldexp(-1.0,-1075),Math.ldexp(1.0,1024)]
+        p [Math.asinh(-1.5),Math.asinh(1e200),Math.acosh(1.02),Math.atanh(-0.3),Math.tanh(1.4),Math.sinh(-1.2),Math.cosh(0.9),Math.erf(1.0),Math.erfc(-0.2)].map { |x| (x * 1e8).round }
+        p [Math.asinh(-0.0),Math.acosh(1),Math.atanh(1),Math.atanh(-1)]
+        [:ldexp,:frexp,:erf,:erfc,:asinh,:acosh,:atanh,:sinh,:cosh,:tanh].each do |m|
+          p [Math.respond_to?(m),Measure.private_method_defined?(m)]
+        end
+        begin Math.atanh(1.1); rescue => e;p e.class;end
+        begin Math.acosh(0); rescue => e;p e.class;end
+        begin Math.ldexp(2, Float::NAN); rescue => e;p e.is_a?(RangeError);end
+        begin [BasicObject.new,BasicObject.new].sort; rescue => e;p e.class;end
+        "##, "[[0.5, 6], -40.0, 0.0, 1.0]\n[0.0, 0, true]\n[-0.0, 0, true]\n[0.5, 1, true]\n[-0.5, 2, true]\n[0.625, 1, true]\n[0.9999999999999999, 1024, true]\n[0.5, -1021, true]\n[0.5, -1022, true]\n[0.5, -1073, true]\n[Infinity, 0, true]\n[-Infinity, 0, true]\n[true, true, -0.0, Infinity]\n[-119476322, 46121016578, 19966816, -30951960, 88535165, -150946136, 143308639, 84270079, 122270259]\n[-0.0, 0.0, Infinity, -Infinity]\n[true, true]\n[true, true]\n[true, true]\n[true, true]\n[true, true]\n[true, true]\n[true, true]\n[true, true]\n[true, true]\n[true, true]\nMath::DomainError\nMath::DomainError\ntrue\nNoMethodError\n")?
+}
+test "Math preserves large integer logarithms, gamma signs and custom sort keys" {
+    check_ruby(r##"
+        p [Math.gamma(1),Math.gamma(10),Math.gamma(-0.0),Math.gamma(0.0)]
+        p [Math.lgamma(-0.0),Math.lgamma(-1),Math.lgamma(1.0),Math.lgamma(2.0)]
+        [0.5,1.25,3.2,-2.15,-0.5,1e-5,-1e-5].each do |x|
+          mag, sign = Math.lgamma(x)
+          p [(1e6 * Math.gamma(x)).round, (1e9 * mag).round,sign]
+        end
+        p [Math.log2(2**10001),Math.log(2**10001,2).round,Math.log10(10**2000).round]
+        p [Math.gamma(Float::NAN).nan?, Math.lgamma(Float::INFINITY)]
+        begin Math.gamma(-1); rescue => e; p e.class; end
+        begin Math.lgamma(-Float::INFINITY); rescue => e;p e.class;end
+        class NumberRows
+          include Enumerable
+          def each; yield 3; yield 1; end
+        end
+        class SortKey
+          include Comparable
+          def initialize(value); @value=value; end
+          def <=>(other); @value <=> other; end
+        end
+        p NumberRows.new.flat_map.size
+        p NumberRows.new.sort { |a,b| SortKey.new(a-b) }
+        class Advertises
+          def respond_to_missing?(name,include_private); name == :to_ary; end
+        end
+        begin [Advertises.new].flatten;rescue => e;p e.class;end
+        "##, "[1.0, 362880.0, -Infinity, Infinity]\n[[Infinity, -1], [Infinity, 1], [0.0, 1], [0.0, 1]]\n[1772454, 572364943, 1]\n[906402, -98271836, 1]\n[2423965, 885404827, 1]\n[-2999619, 1098485317, -1]\n[-3544908, 1265512123, -1]\n[99999422794, 11512919693, 1]\n[-100000577226, 11512931237, -1]\n[10001.0, 10001, 2000]\n[true, [Infinity, 1]]\nMath::DomainError\nMath::DomainError\nnil\n[1, 3]\n")?
+}
+test "Only an advertised dynamic conversion invokes method_missing" {
+    check_ruby(r##"
+        class Proxy
+          attr_reader :seen
+          def respond_to_missing?(name,priv)
+            @seen = [name,priv]
+            name == :to_ary
+          end
+        end
+        class DynamicProxy < Proxy
+          def method_missing(name,*args); super; end
+        end
+        class HidingProxy < DynamicProxy
+          def respond_to_missing?(name,priv); false; end
+        end
+        [Proxy.new, DynamicProxy.new, HidingProxy.new].each do |obj|
+          begin p [[obj].flatten.first.equal?(obj),obj.seen];rescue => e; p [e.class,obj.seen];end
+        end
+        "##, "[true, [:to_ary, true]]\n[NoMethodError, [:to_ary, true]]\n[true, nil]\n")?
+}

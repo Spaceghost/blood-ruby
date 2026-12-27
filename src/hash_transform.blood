@@ -1,0 +1,89 @@
+namespace blood_ruby
+
+priv fn hash_transform(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let keys = name is "transform_keys" | "transform_keys!"
+    let inplace = name.ends_with("!")
+    if !keys && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+    if args.is_empty() && block == .Nil { return enumerator(mut vm, .Hash(id), name, args) }
+    if inplace && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
+    let base = vm.roots.len()
+    let depth = vm.hash_visits.len()
+    let dest = if inplace { id } else { alloc(mut vm.heap, Cell {}) }
+    vm.roots.push(.Hash(dest))
+    let result = if keys {
+        transform_hash_keys(mut vm, id, dest, args, block)
+    } else {
+        // A value transformation preserves key identity and cached hash codes,
+        // but the non-destructive form drops the default value and subclass.
+        if !inplace { copy_hash_table(mut vm.heap, dest, id) }
+        vm.hash_visits.push(HashVisit { id: dest })
+        transform_hash_values(mut vm, dest, depth, block)
+    }
+    vm.hash_visits.truncate(depth)
+    vm.roots.truncate(base)
+    result
+}
+
+priv fn transform_hash_values(mut vm: Vm, id: u64, visit: u64, block: Value) -> Value needs { RubyRuntime } {
+    while vm.hash_visits[visit].next < vm.heap.cells[id].items.len() {
+        let pos = vm.hash_visits[visit].next
+        vm.hash_visits[visit].next += 2
+        let before = vm.heap.cells[id].items[pos+1]
+        let after = call_block(mut vm, block, [before])
+        if vm.signal.kind != .Normal { return .Nil }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
+        if vm.hash_visits[visit].next == pos+2 && pos+1 < vm.heap.cells[id].items.len() {
+            vm.heap.cells[id].items[pos+1] = after
+        }
+    }
+    .Hash(id)
+}
+
+priv fn transform_hash_keys(mut vm: Vm, id: u64, dest: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let mapping = NO_SLOT
+    if !args.is_empty() {
+        let value = if args[0] is .Hash(_) { args[0] } else { implicit_conversion(mut vm, args[0], "to_hash", "Hash") }
+        let .Hash(table) = value else { return .Nil }
+        vm.roots.push(value)
+        mapping = table
+    }
+    let inplace = id == dest
+    let written = NO_SLOT
+    if inplace {
+        let identity = vm.heap.cells[id].identity
+        written = alloc(mut vm.heap, Cell { identity })
+        vm.roots.push(.Hash(written))
+    }
+    // A new key may replace a later input key. Keep the original values
+    // available, and never delete a result that has already been written.
+    let pairs = vm.heap.cells[id].items.clone()
+    for item in pairs { vm.roots.push(item) }
+    let base = vm.roots.len()
+    for i in 0..pairs.len()/2 {
+        let old = pairs[2*i]
+        let value = pairs[2*i+1]
+        let pos = if mapping == NO_SLOT { NO_SLOT } else { hash_find(mut vm, mapping, old) }
+        if vm.signal.kind != .Normal { return .Nil }
+        let key = if pos != NO_SLOT { vm.heap.cells[mapping].items[pos+1] }
+            else if block != .Nil { call_block(mut vm, block, [old]) } else { old }
+        if vm.signal.kind != .Normal { return .Nil }
+        vm.roots.push(key)
+        if inplace {
+            if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
+            let seen = hash_find(mut vm, written, old)
+            if vm.signal.kind != .Normal { return .Nil }
+            if seen == NO_SLOT {
+                let slot = hash_find(mut vm, id, old)
+                if vm.signal.kind != .Normal { return .Nil }
+                if slot != NO_SLOT { remove_hash_pair(mut vm, id, slot) }
+            }
+            hash_put(mut vm, written, key, .True)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        hash_put(mut vm, dest, key, value)
+        if vm.signal.kind != .Normal { return .Nil }
+        vm.roots.truncate(base)
+    }
+    .Hash(dest)
+}
