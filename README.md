@@ -433,6 +433,10 @@ requires the same example description, occurrence and expectation count
 in a complete file on both engines. RubySpec complements the smaller CRuby
 bootstrap checks in the runtime comparison.
 
+One version difference appears when a block freezes its own array during
+`Array#fill`. Blood Ruby follows CRuby 4.1 and raises `FrozenError` before
+the next write. CRuby 3.4.13 continues to fill that array.
+
 ## Bloodshot for Ruby
 
 [Bloodshot](https://github.com/anomalyco/bloodshot) is a film studio written in
