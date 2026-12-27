@@ -55,7 +55,7 @@ check(history["binary_sha256"] == digest(binary) and history["utc"] == spec["utc
       history["current_sha256"] == digest((root / "results/rubyspec-examples.json").read_bytes()),
       "RubySpec changes belong to this run")
 # Pinned rubyspec-examples.json from the previous GitHub release.
-check(history["previous_sha256"] == "8d983bd7c9dc48815e8e0898f56345cd25657b83c57dbc700555e561a7194b4e",
+check(history["previous_sha256"] == "49da7b7f96dade4984dc0405190ac36df55f1b120f7986a9be1360a150d09b22",
       "RubySpec example baseline digest")
 check(history["files"].keys() <= examples.keys(), "RubySpec changes inventory")
 gained = lost = more = fewer = 0

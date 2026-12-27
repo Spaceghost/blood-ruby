@@ -160,9 +160,9 @@ its own CRuby run, so these three numbers can change independently.
 To rebuild the comparison from the previous tag and the working tree, run
 
 ```sh
-git show v0.10.0:results/rubyspec-examples.json > /tmp/examples-0.10.0.json
-python3 site/spec-baseline.py --previous-examples /tmp/examples-0.10.0.json \
-  < results/rubyspec-v0.10.0.json > site/public/spec-base.json
+git show v0.11.0:results/rubyspec-examples.json > /tmp/examples-0.11.0.json
+python3 site/spec-baseline.py --previous-examples /tmp/examples-0.11.0.json \
+  < results/rubyspec-v0.11.0.json > site/public/spec-base.json
 ```
 
 The projection checks both example exports against the associated reports.

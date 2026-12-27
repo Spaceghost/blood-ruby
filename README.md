@@ -384,7 +384,7 @@ python3 tools/rubyspec/examples.py --from-run /tmp/blood-ruby-spec
 The [file explorer](https://spacegho.st/blood-ruby#rubyspec) can filter for
 [newly complete files](https://spacegho.st/blood-ruby?change=finished#rubyspec)
 or [more matching passes](https://spacegho.st/blood-ruby?change=gain#rubyspec)
-since 0.10.0. The [newly counted passes](https://spacegho.st/blood-ruby?change=new#rubyspec)
+since 0.11.0. The [newly counted passes](https://spacegho.st/blood-ruby?change=new#rubyspec)
 and [changed expectations](https://spacegho.st/blood-ruby?change=checks#rubyspec)
 views show the previous result for each affected example.
 Expand **Compare examples** to see each engine’s verdict
@@ -394,25 +394,18 @@ or download [all example rows](results/rubyspec-examples.json).
 For an example-by-example regression check, save both runs with `--out`
 and use [`tools/rubyspec/compare --strict`](tools/rubyspec/README.md#compare-local-builds).
 
-In the 0.11.0 run, **23,950 examples** passed on both engines with equal
-positive expectation counts. Blood Ruby recorded 24,079 passes, 2,020 failures,
-5,451 errors and 332 skips. It finished 3,651 of 3,798 files. The remaining
-147 stopped outside an example. No process crashed or timed out.
+In 0.12.0, **24,983 examples** passed on both engines with equal positive
+expectation counts, up from 23,950. Blood Ruby recorded **25,114 passes**,
+1,863 failures, 4,582 errors and 332 skips. It finished 3,652 of 3,798 files.
+The other 146 failed to load completely. No process crashed or timed out.
 
-Against the [0.10.0 baseline](results/rubyspec-v0.10.0.md), ten more files
-finished. The comparison gained 1,593 counted passes and lost none. Of
-those gains, 1,072 examples previously errored, 209 failed and 312 ran
-in files that now finish. The raw pass total grew by 1,532 because it
-includes 61 passes that the earlier run recorded in partial files.
-Another 15 examples still pass and make more assertions. The strict
-comparison flags those changes for review.
-
-There is one qualification to the historical comparison. Earlier builds
-skipped `initialize_copy` on some duplicates, so MSpec could reuse the
-first group's setup for subsequent shared examples. The new
-[context check](tools/rubyspec/check-context) verifies three setup and
-teardown scenarios separately on both engines. Those controls and the
-21 reporter controls stay outside the upstream totals.
+Compared with the [0.11.0 baseline](results/rubyspec-v0.11.0.md), Blood Ruby
+gained 1,035 passing examples and lost none. Of these gains, 850 previously
+errored, 176 failed and nine came from the newly completed
+[Enumerator::Product file](https://spacegho.st/blood-ruby?spec=core/enumerator/product/each_spec.rb#rubyspec).
+The `Symbol.all_symbols` example still passed and checked nine more symbols.
+The 21 reporter controls and three [shared context checks](tools/rubyspec/check-context)
+run separately on both interpreters and stay outside the upstream totals.
 
 The [printf family](https://spacegho.st/blood-ruby?find=printf#rubyspec)
 covers named and numbered arguments, padding, radix conversion and
