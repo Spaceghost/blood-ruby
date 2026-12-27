@@ -114,7 +114,10 @@ priv fn attach_module(mut vm: Vm, module_id: u64, name: str, target: Value) -> V
     // ahead of a prepended method on the receiver's class.
     if name != "prepend_features" && inherits(vm, k, module_id) { return .Class(module_id) }
     if !vm.classes[k].chain.contains(module_id) {
-        if name == "prepend_features" { vm.classes[k].prepends.push(module_id) }
+        if name == "prepend_features" {
+            invalidate_numeric(mut vm, k, NO_SLOT)
+            vm.classes[k].prepends.push(module_id)
+        }
         else { vm.classes[k].mixins.push(module_id) }
         rebuild_chains(mut vm)
     }

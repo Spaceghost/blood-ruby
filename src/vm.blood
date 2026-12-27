@@ -486,8 +486,13 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 let scope = vm.frames[fi].refinements
                 let result = if scope != 0 && ins.w != 0 && refined_lookup(vm, scope, dispatch_class(vm, a), ins.w) is .Some(m) {
                     invoke_method(mut vm, m, a, [b], .Nil)
+                } else if ins.w != 0 && ((vm.float_overrides && a is .Float(_)) ||
+                          (vm.integer_overrides && (a is .Int(_) | .Big(_)))) {
+                    numeric_send(mut vm, ins, a, b)
                 } else if a is .Int(i) && b is .Int(j) {
                     int_op(mut vm, ins.op, i, j)
+                } else if a is .Float(lhs) && b is .Float(rhs) && !(ins.op is .Match | .NotMatch) {
+                    float_op(mut vm, ins.op, lhs, rhs)
                 } else if ins.w != 0 && (a is .Object(_) | .Class(_)) && (find_method(vm, a, ins.w).is_some() ||
                           (a is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
                     send(mut vm, a, ins.w, [b], .Nil)

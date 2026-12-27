@@ -555,3 +555,175 @@ priv fn number_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Valu
         _ => no_method(mut vm, recv, name),
     }
 }
+// Integer and Float operators are ordinary Ruby methods. Keep the direct
+// instructions until one of these methods is edited or a module prepended.
+// A subsequent reopen of that module must also take effect immediately.
+priv fn init_numeric_operators(mut vm: Vm) {
+    native_methods(mut vm, 5, "+ - * / % ** == === < <= > >= <=> << >> & | ^", .Public)
+    native_methods(mut vm, 6, "+ - * / % ** == === < <= > >= <=>", .Public)
+    vm.integer_overrides = false
+    vm.float_overrides = false
+}
+
+priv fn invalidate_numeric(mut vm: Vm, owner: u64, sym: u64) {
+    if owner != 5 && owner != 6 { return }
+    if sym != NO_SLOT && !(vm.code.names[sym] is "+" | "-" | "*" | "/" | "%" | "**" | "==" | "!=" | "===" |
+       "<" | "<=" | ">" | ">=" | "<=>" | "&" | "|" | "^" | "<<" | ">>") { return }
+    if owner == 5 { vm.integer_overrides = true } else { vm.float_overrides = true }
+}
+
+priv fn numeric_send(mut vm: Vm, ins: Instruction, a: Value, b: Value) -> Value needs { RubyRuntime } {
+    let target = resolve_target(vm, a, ins.w)
+    if target is .Resolved(m) {
+        if !visible(vm, m, vm.frames[vm.frames.len()-1].receiver) { return no_method(mut vm, a, vm.code.names[ins.w]) }
+        return invoke_method(mut vm, m, a, [b], .Nil)
+    }
+    if ins.op == .Ne && target is .Builtin {
+        let eq = symbol_id(mut vm, "==")
+        let same = send(mut vm, a, eq, [b], .Nil)
+        return boolean(!truth(same))
+    }
+    if target is .Hidden || ins.op is .Add | .Sub | .Div | .Mul | .Mod | .Pow | .Cmp {
+        return no_method(mut vm, a, vm.code.names[ins.w])
+    }
+    invoke_target(mut vm, target, a, ins.w, [b], .Nil)
+}
+test "ordered float operators preserve NaNs, signed zero, Infinity and mixed integer precision" {
+    let output = eval("""
+        z = -0.0
+        nan = Float::NAN
+        inf = Float::INFINITY
+        p [(1.0 / z).infinite?,(1.0/0.0).infinite?,(0.0/0.0).nan?]
+        p [(nan == nan), (nan != nan), nan <= 1.0, nan <=> 1.0]
+        p [nan < 0.0, 0.0 >= nan, nan === nan]
+        p [inf > 0.0, -inf < inf, (inf - inf).nan?, (z * inf).nan?]
+        p [(9.0%(-4.0)),(-3.0)%1.5,2.0**3.0]
+        begin
+          2.0 % 0.0
+        rescue ZeroDivisionError
+          p :division
+        end
+        p [9007199254740993 > 9007199254740992.0,9007199254740992.0 == 9007199254740993]
+        p [2.5 * 2, 7 / 2.0, 5.0 - 3, 5 + 1.0]
+        """)?
+    assert output.err == ""
+    assert output.out == "[-1, 1, true]\n[false, true, false, nil]\n[false, false, false]\n[true, true, true, true]\n[-3.0, -0.0, 8.0]\n:division\n[true, false]\n[5.0, 3.5, 2.0, 6.0]\n"
+}
+
+test "float operator aliases and late prepends supersede the arithmetic path" {
+    let output = eval("""
+        def f(a,b); [a+b, a*b, a>b]; end
+        p f(2.0, 1.0)
+        class Float
+          alias old_mul *
+          def *(other)
+            old_mul(other) + 4.0
+          end
+        end
+        p f(2.0, 1.0)
+        class Float
+          alias * old_mul
+        end
+        p f(2.0, 1.0)
+        module Overwrite
+        end
+        Float.prepend(Overwrite)
+        p f(2.0,1.0)
+        module Overwrite
+          def +(other); :new; end
+        end
+        p f(2.0,1.0)
+        module Overwrite
+          def +(other); super * 2; end
+        end
+        p f(2.0,1.0)
+        """)?
+    assert output.err == ""
+    assert output.out == "[3.0, 2.0, true]\n[3.0, 6.0, true]\n[3.0, 2.0, true]\n[3.0, 2.0, true]\n[:new, 2.0, true]\n[6.0, 2.0, true]\n"
+}
+
+test "visibility and masking apply to numeric operators" {
+    let output = eval("""
+        def product(x, y); x * y; end
+        p product(7.0,4.0)
+        class Float
+          alias backup *
+          private :*
+        end
+        begin
+          p product(7.0,4.0)
+        rescue NoMethodError
+          p :private
+        end
+        class Float
+          undef_method :*
+        end
+        begin
+          product(1.0,2.0)
+        rescue NoMethodError
+          p :undef
+        end
+        class Float
+          alias * backup
+        end
+        p product(1.0,2.0)
+        """)?
+    assert output.err == ""
+    assert output.out == "28.0\n:private\n:undef\n2.0\n"
+}
+
+test "operator refinements remain lexical after warm calls" {
+    let output = eval("""
+        def ordinary(a,b); a+b; end
+        module Mix
+          refine Float do
+            def +(other); :scoped; end
+          end
+        end
+        p ordinary(1.0,2.0)
+        using Mix
+        def refined(a,b); a+b; end
+        p [refined(1.0,2.0),ordinary(1.0,2.0)]
+        """)?
+    assert output.err == ""
+    assert output.out == "3.0\n[:scoped, 3.0]\n"
+}
+
+test "not-equal follows equality until it is separately defined" {
+    let output = eval("""
+        def pair(a,b); [a==b,a!=b]; end
+        p pair(1.0,2.0)
+        class Float
+          def ==(other); true; end
+        end
+        p pair(1.0,2.0)
+        class Float
+          def !=(other); :ne; end
+        end
+        p pair(1.0,2.0)
+        """)?
+    assert output.err == ""
+    assert output.out == "[false, true]\n[true, false]\n[true, :ne]\n"
+}
+
+test "mixed operands still use coerce and overridden integer arithmetic" {
+    let output = eval("""
+        class Convertible
+          def coerce(other); [other, 3.5]; end
+        end
+        p [1.0 + Convertible.new, 2.0 * Convertible.new]
+        def inc(value); value + 1; end
+        p [inc(4),inc(5.0)]
+        class Integer
+          alias prior +
+          def +(value); prior(value).prior(2); end
+        end
+        p [inc(4),inc(5.0)]
+        class Integer
+          alias + prior
+        end
+        p inc(4)
+        """)?
+    assert output.err == ""
+    assert output.out == "[4.5, 7.0]\n[5, 6.0]\n[7, 6.0]\n5\n"
+}

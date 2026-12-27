@@ -551,6 +551,7 @@ priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value
             }
             if name == "remove_method" {
                 invalidate_calls(mut vm)
+                invalidate_numeric(mut vm, k, id)
                 let _ = vm.classes[k].methods.remove(id)
             } else {
                 vm.masked.insert(id, true)

@@ -95,6 +95,8 @@ priv struct Frame {
 }
 
 priv struct Vm {
+    integer_overrides: bool = false
+    float_overrides: bool = false
     method_epoch: u64 = 1
     call_sites: Vec<CallSite> = []
     executable: str = "blood-ruby"
@@ -254,6 +256,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.classes[6].parent = NUMERIC_CLASS
     vm.classes[1].parent = 14
     init_comparable(mut vm)
+    init_numeric_operators(mut vm)
     // Built-in Module methods take precedence over included mixins.
     let module_methods: Vec<str> = ["include", "prepend", "ancestors", "included_modules", "include?", "name", "singleton_class?", "autoload", "autoload?"]
     for method in module_methods {

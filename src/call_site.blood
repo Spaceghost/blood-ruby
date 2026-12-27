@@ -28,6 +28,7 @@ priv fn invalidate_calls(mut vm: Vm) {
 
 priv fn write_method(mut vm: Vm, owner: u64, sym: u64, method: Method) {
     invalidate_calls(mut vm)
+    invalidate_numeric(mut vm, owner, sym)
     vm.classes[owner].methods.insert(sym, method)
 }
 
