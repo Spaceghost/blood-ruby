@@ -204,6 +204,25 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 } else if ins.op == .Float { vm.regs[dst] = .Float(std.f64.from_bits(ins.y)) }
                 else if ins.op == .Int { vm.regs[dst] = .Int(ins.y.to_i64()) }
                 else if ins.op == .Move { vm.regs[dst] = vm.regs[base+ins.y] }
+                else if ins.fusion == .Flow {
+                    match ins.op {
+                        .Jump => pc = ins.y,
+                        .If => { if truth(vm.regs[dst]) { pc = ins.y } },
+                        .Unless => { if !truth(vm.regs[dst]) { pc = ins.y } },
+                        .IfNil => { if vm.regs[dst] == .Nil { pc = ins.y } },
+                        .SetUp => {
+                            let value = vm.regs[dst]
+                            let f = vm.frames[fi]
+                            write_outer(mut vm, f, ins.y, ins.z, value)
+                        },
+                        .CaseEq => {
+                            let .Class(k) = vm.regs[base+ins.y] else { break }
+                            if ins.w == 0 || ins.immediate || vm.classes[k].case_epoch != vm.method_epoch { break }
+                            vm.regs[dst] = boolean(object_is_a(vm, vm.regs[base+ins.z], k))
+                        },
+                        _ => { break },
+                    }
+                }
                 else if ins.fusion == .Load {
                     // Only non-allocating reads stay in the fused sequence.
                     // A guard miss resumes at this instruction's original PC.

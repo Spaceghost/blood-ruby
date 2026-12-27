@@ -4,7 +4,7 @@ namespace blood_ruby
 // remains an ordinary branch target, with its original PC and source line.
 // This permits a type miss to resume on the first unexecuted operation.
 @derive(Copy, Eq, Show)
-priv enum Fusion { None, TestBranch, ArgumentSend, ResultReturn, Calculate, LoopStep, Load }
+priv enum Fusion { None, TestBranch, ArgumentSend, ResultReturn, Calculate, LoopStep, Load, Flow }
 
 priv fn combinable(op: Op) -> bool {
     op is .Add | .Sub | .Mul | .Lt | .Le | .Gt | .Ge | .Eq | .Ne
@@ -19,6 +19,13 @@ priv fn fuse_code(mut fun: Function) {
     for i in 1..fun.code.len() {
         let a = fun.code[i-1]
         let b = fun.code[i]
+        // Forward edges are finite. A back edge must still poll the
+        // scheduler and pass through the collection/signal checks.
+        if ((a.op is .Jump | .Unless | .If | .IfNil) && a.y >= i && a.y < fun.code.len()) ||
+           (a.op is .SetUp | .CaseEq) {
+            fun.code[i-1].fusion = .Flow
+            continue
+        }
         if register_load(a.op) && (register_load(b.op) || combinable(b.op) ||
            (b.op is .Call | .CaseEq | .If | .Unless | .Finish | .Set | .SetUp | .SetIvar)) {
             fun.code[i-1].fusion = .Load

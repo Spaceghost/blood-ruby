@@ -228,3 +228,59 @@ test "hot identity checks distinguish signed zeros" {
         p [same(1.0,1.0),same(0.0,z),same(z,z)]
         "##, "[true, false, true]\n")?
 }
+test "forward branches preserve closure writes and observe later case overrides" {
+    check_ruby(r##"
+        def kinds(xs)
+          score = 0
+          xs.each do |v|
+            next if v.nil?
+            if v && (v == true || v == 42)
+              score += 10
+            else
+              case v
+              when Hash then score += 2
+              when Array then score += 3
+              else score -= 1
+              end
+            end
+          end
+          score
+        end
+        values = [true, 42, false, nil, [], {}, :other]
+        10.times { kinds(values) }
+        p kinds(values)
+        class Array
+          def self.===(v)
+            v.equal?(false)
+          end
+        end
+        p kinds(values)
+        "##, "23\n23\n")?
+}
+
+test "a case override raising after training follows the original handler" {
+    check_ruby(r##"
+        def choose(v)
+          a = 10
+          case v
+          when Integer then a *= 2
+          when String then a /= 2
+          else a -= 2
+          end
+          (v && a > 9) ? a : a-1
+        end
+        p [0, "s", false, nil, 1.2].map { |v| choose(v) }
+        p (1..8).map { |n| n % 2 == 0 ? choose(n) : choose("s") }
+        class Integer
+          def self.===(v)
+            raise "branch" if v.nil?
+            super
+          end
+        end
+        begin
+          choose(nil)
+        rescue => e
+          p e.message
+        end
+        "##, "[20, 4, 7, 7, 7]\n[4, 20, 4, 20, 4, 20, 4, 20]\n\"branch\"\n")?
+}
