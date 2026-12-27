@@ -295,6 +295,8 @@ priv fn operator_len(s: str, i: u64) -> u64 {
     let b = byte_at(s, i + 1)
     let c = byte_at(s, i + 2)
     if a == '<' && b == '=' && c == '>' { return 3 }
+    // In :key==>value the first '=' is the symbol's setter suffix.
+    if a == '=' && b == '=' && c == '>' { return 1 }
     if a == b && (a is '.' | '<' | '>' | '&' | '|' | '*' | '=') {
         if (c == '=' && a != '.') || (a == '.' && c == '.') { return 3 }
         return 2

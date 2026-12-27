@@ -1,0 +1,61 @@
+namespace blood_ruby
+
+// A duplicate literal key is a compilation warning. Only look through
+// literal **{...} operands. A variable or method may return any hash at run
+// time and must never be evaluated for diagnostics.
+priv fn literal_key(key: Node) -> str {
+    match key.k {
+        .Symbol => ":${symbol_text(key.text)}",
+        .String => quoted_text(key.text),
+        .Int => key.text.replace("_", ""),
+        .Float => if (try std.num.parse_f64(key.text.replace("_", ""))) is .Ok(v) { format_float(v) } else { "" },
+        .True => "true",
+        .False => "false",
+        .Nil => "nil",
+        _ => "",
+    }
+}
+
+priv fn check_hash_keys(nodes: Vec<Node>, id: u64, file: str, mut visited: Map<u64, bool>,
+                        mut seen: Map<str, u64>, mut warnings: Vec<str>) {
+    for child in nodes[id].list {
+        let pair = nodes[child]
+        if pair.k == .KwSplat && nodes[pair.a].k == .Hash {
+            visited.insert(pair.a, true)
+            check_hash_keys(nodes, pair.a, file, mut visited, mut seen, mut warnings)
+        } else if pair.k == .Pair {
+            let key = nodes[pair.a]
+            let label = literal_key(key)
+            if label.is_empty() { continue }
+            if seen.lookup(label) is .Some(first) {
+                warnings.push("$file:$first: warning: key $label is duplicated and overwritten on line ${key.line}")
+            }
+            seen.insert(label, key.line)
+        }
+    }
+}
+
+priv fn hash_warnings(nodes: Vec<Node>, file: str) -> Vec<str> {
+    let warnings: Vec<str> = []
+    let visited: Map<u64, bool> = Map.new()
+    // Parent nodes follow their children. Visit enclosing hashes first so
+    // an expanded literal contributes its keys exactly once.
+    let i = nodes.len()
+    while i > 0 {
+        i -= 1
+        if nodes[i].k != .Hash || visited.contains(i) { continue }
+        if nodes[i].list.len() < 2 && (nodes[i].list.is_empty() || nodes[nodes[i].list[0]].k != .KwSplat) { continue }
+        let seen: Map<str, u64> = Map.new()
+        check_hash_keys(nodes, i, file, mut visited, mut seen, mut warnings)
+    }
+    warnings
+}
+
+priv fn report_warnings(mut vm: Vm, fun: u64) needs { RubyRuntime } {
+    if vm.code.functions[fun].warnings.is_empty() { return }
+    let messages = vm.code.functions[fun].warnings.clone()
+    for message in messages {
+        ruby_warning(mut vm, message)
+        if vm.signal.kind != .Normal { return }
+    }
+}

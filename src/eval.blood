@@ -114,6 +114,8 @@ priv fn eval_in(mut vm: Vm, id: u64, source: Value, location: [Value]) -> Value 
     let fun = compile_eval(mut vm.code, vm.heap.cells[text].text, outer, path, line0) catch {
         Syntax { line, msg, .. } => { return problem(mut vm, "SyntaxError", "$path:${line.to_i64() + line0 - 1}: $msg") }
     }
+    report_warnings(mut vm, fun)
+    if vm.signal.kind != .Normal { return .Nil }
     let opened = Value.Nil
     if vm.code.functions[fun].nlocals != 0 {
         opened = .Env(alloc(mut vm.heap, Cell { extra: env, home: fun }))

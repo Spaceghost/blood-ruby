@@ -331,6 +331,8 @@ end
     let fun = compile_file(mut vm.code, file, source) catch {
         Syntax { line, col, msg } => { return problem(mut vm, "SyntaxError", "$file:$line:$col: $msg") }
     }
+    report_warnings(mut vm, fun)
+    if vm.signal.kind != .Normal { return .Nil }
     if !reload {
         let thread = loading_thread(vm)
         vm.features.loading.insert(file.clone(), thread)
@@ -467,6 +469,8 @@ priv fn eval_library(mut vm: Vm, file: str, source: str) needs { RubyRuntime } {
             return
         }
     }
+    report_warnings(mut vm, fn_id)
+    if vm.signal.kind != .Normal { return }
     let frame = Frame { fun: fn_id, receiver: vm.frames[0].receiver }
     let _ = call_frame(mut vm, frame, [])
 }

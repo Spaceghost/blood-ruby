@@ -841,3 +841,130 @@ test "scanner literal search offsets, hexadecimal prefixes and stale captures" {
         end
         "##, "[\"ruby 0\", \"ruby \", \"0\", \"x\"]\n[0, \"0\", 6]\nIndexError\n")?
 }
+
+test "blocks capture only locals already declared when parsed" {
+    check_ruby(r##"
+        def key; "method"; end
+        p [key, defined?(key)]
+        snapshot = proc { [key, defined?(key)] }
+        twice = proc { key = 9; proc { key += 1 } }
+        key = 2
+        a = twice.call
+        p [snapshot.call, a.call, a.call, key]
+        passed = nil
+        pair = proc { passed = key + 2; other = 3 }
+        other = 10
+        p [pair.call, passed, other]
+        p [key,defined?(key)]
+        "##, "[\"method\", \"method\"]\n[[\"method\", \"method\"], 10, 11, 2]\n[3, 4, 10]\n[2, \"local-variable\"]\n")?
+}
+
+test "a later local cannot replace an earlier block local" {
+    check_ruby(r##"
+        def test
+          records = []
+          run = proc {item = 1; records << item}
+          item = :later
+          run.call
+          p [item, records]
+          [2].each { |i| item = i }
+          p item
+          p defined?(late)
+          late = late
+          p [defined?(late),late]
+        end
+        test
+        "##, "[:later, [1]]\n2\nnil\n[\"local-variable\", nil]\n")?
+}
+
+test "modifier conditions follow parse order when resolving locals" {
+    check_ruby(r##"
+        def a; 5; end
+        p a if (a = 7.to_i)
+        p a
+        p [b, defined?(b)] if (b = [1][2])
+        x=-> { -> { suffix=9 } }
+        suffix=4
+        x.call.call
+        p suffix
+        "##, "5\n7\n4\n")?
+}
+
+test "parallel assignments capture earlier declarations only" {
+    check_ruby(r##"
+        def height; 21; end
+        p [height * 2, defined?(height)]
+        height, count = [3, 2]
+        p [height * 2, count]
+        changed = proc { height, count = count, height }
+        changed.call
+        p [height, count]
+        "##, "[42, \"method\"]\n[6, 2]\n[2, 3]\n")?
+}
+
+test "a setter symbol can touch its hash rocket" {
+    check_ruby(r##"
+        p({:a==>1} == {:"a=" => 1})
+        p({:a= => 2}.keys.first.to_s)
+        p({:test! => 1})
+        "##, "true\n\"a=\"\n{test!: 1}\n")?
+}
+
+test "double splat converts to a Hash exactly once" {
+    check_ruby(r##"
+        class OptionSet
+          attr_reader :calls
+          def to_hash
+            @calls = (@calls || 0) + 1
+            { mode: "w+", encoding: "utf-8" }
+          end
+        end
+        opts = OptionSet.new
+        def receive(**args)
+          p args
+        end
+        receive(**opts)
+        p({extra: 1, **opts})
+        p opts.calls
+        def opts.to_hash; :bad; end
+        begin
+          receive(**opts)
+        rescue => e
+          p e.class
+        end
+        "##, "{mode: \"w+\", encoding: \"utf-8\"}\n{extra: 1, mode: \"w+\", encoding: \"utf-8\"}\n2\nTypeError\n")?
+}
+
+test "validate literal symbol bytes and omitted labels before evaluating the hash" {
+    check_ruby(r##"
+        p({:a==>1, :+ =>2, :@left =>3, ok?: 4})
+        p({:a= => 2}.keys.first.to_s)
+        a = []
+        ['a << 1; {:"\xC3" => 1}', 'a << 2; {"\xC3": 1}', "a << 3; {key?:}", "a << 4; {key!:}"].each do |source|
+          begin
+            eval(source)
+          rescue SyntaxError => e
+            p e.class
+          end
+        end
+        p a
+        p eval('# encoding: binary' + "\n" + ':"\xC3".to_s.bytes')
+        "##, "{\"a=\": 1, \"+\": 2, \"@left\": 3, ok?: 4}\n\"a=\"\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\n[]\n[195]\n")?
+}
+
+test "duplicate literal keys warn across static splats without inspecting runtime hashes" {
+    check_ruby(r##"
+        require "stringio"
+        old = $stderr
+        begin
+          $stderr = StringIO.new
+          obj = {a: 9}
+          p eval("{a:1, **obj}")
+          p $stderr.string.empty?
+          p eval("{a:1, **{a:2,b:1}, b:2}")
+          p $stderr.string.scan(/duplicated/).size
+        ensure
+          $stderr = old
+        end
+        "##, "{a: 9}\ntrue\n{a: 2, b: 2}\n2\n")?
+}

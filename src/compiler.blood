@@ -25,7 +25,13 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     b.can_escape = b.fun.is_class && (!outer.loops.is_empty() || enclosing_block || outer.can_escape)
     if b.fun.is_block {
         b.parents = outer.parents.clone()
-        b.parents.push(outer.locals.clone())
+        // Preserve register numbers even when a later assignment is
+        // invisible to this block. Nested closures inherit this snapshot.
+        let available: Vec<str> = []
+        for name in outer.locals {
+            available.push(if visible_local(outer, name, n.order) { name.clone() } else { "" })
+        }
+        b.parents.push(available)
     }
     let file = prog.file.clone()
     b.fun.line = n.line
@@ -133,6 +139,7 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     simple(mut b, .Finish, dst, 0, n.line)
     let index = prog.functions.len()
     b.fun.locals = b.locals
+    if n.k == .Seq || n.text == "<eval>" { b.fun.warnings = hash_warnings(nodes, prog.file) }
     prog.functions.push(b.fun)
     index
 }
@@ -473,7 +480,14 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
         .String | .Symbol => {
             let name = intern(mut prog, n.text)
             if n.k == .String { literal_instruction(mut b, .Text, dst, name, ln, n.unicode) }
-            else {
+            else if n.raw || (!n.unicode && b.literals.encoding != .Utf8 && !n.text.is_ascii()) {
+                let encoding = if n.unicode { Charset.Utf8 } else { b.literals.encoding }
+                let bytes: Vec<u8> = []
+                append_bytes(mut bytes, n.text, n.raw)
+                if !encoded_bytes_valid(bytes, encoding) { fail syntax(n, "invalid symbol in encoding ${encoding_name(encoding)}") }
+                literal_instruction(mut b, if n.raw { .Octets } else { .Text }, dst, name, ln, n.unicode)
+                simple(mut b, .Intern, dst, 0, ln)
+            } else {
                 prog.symbol_values.insert(name, true)
                 simple(mut b, .Symbol, dst, name, ln)
             }

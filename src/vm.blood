@@ -203,6 +203,10 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 vm.regs[x] = value
             },
             .Symbol => vm.regs[x] = .Symbol(y),
+            .Intern => {
+                let string = cell_id(vm.regs[x])
+                vm.regs[x] = intern_string(mut vm, string)
+            },
             .Receiver => vm.regs[x] = f.receiver,
             .Move => vm.regs[x] = vm.regs[base + y],
             .Up => vm.regs[x] = read_outer(vm, f, y, z),
@@ -723,6 +727,7 @@ priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> O
     let main_obj = Value.Object(alloc(mut vm.heap, Cell { flag: true }))
     let start = Frame { fun: vm.code.entry, receiver: main_obj }
     if push_frame(mut vm, start, 0, 0) {
+        report_warnings(mut vm, start.fun)
         for feature in paths.preload {
             let _ = load_feature(mut vm, feature, LoadOptions {})
             if vm.signal.kind != .Normal { break }

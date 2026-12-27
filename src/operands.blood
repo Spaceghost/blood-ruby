@@ -2,6 +2,7 @@ namespace blood_ruby
 
 priv fn local_operand(b: Builder, n: Node) -> u64 {
     if n.k != .Name || n.text == "__FILE__" || n.text == "__LINE__" || n.text == "__ENCODING__" { return NO_SLOT }
+    if !visible_local(b, n.text, n.order) { return NO_SLOT }
     register_for(b.locals, n.text)
 }
 

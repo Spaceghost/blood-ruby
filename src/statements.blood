@@ -322,9 +322,11 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
             let value = interpolation(mut p)?
             return add_node(mut p, Node { k: .Send, text: "to_sym", line, a: value })
         }
+        let raw = p.tokens[p.pos].raw
+        let unicode = p.tokens[p.pos].unicode
         let literal = kind(p) is .Text | .Global | .Ivar
         let text = if literal { token_text(mut p) } else { declaration_name(mut p)? }
-        return add_node(mut p, Node { k: .Symbol, line, text })
+        return add_node(mut p, Node { k: .Symbol, line, text, raw, unicode })
     }
     if accept(mut p, "->") {
         let args: Vec<u64> = []

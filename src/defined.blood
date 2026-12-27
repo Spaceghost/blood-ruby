@@ -23,20 +23,20 @@ priv fn gen_defined(mut b: Builder, mut prog: Program, nodes: Vec<Node>, start: 
         .Ivar => if key.starts_with("@@") { "class variable" } else { "instance-variable" },
         .Global => "global-variable",
         .Const => {
-            if n.a != 0 && (nodes[n.a].k == .Receiver || (nodes[n.a].k == .Name && resolve(b, nodes[n.a].text).1 != NO_SLOT)) {
+            if n.a != 0 && (nodes[n.a].k == .Receiver || (nodes[n.a].k == .Name && resolve_name(b, nodes[n.a]).1 != NO_SLOT)) {
                 generate(mut b, mut prog, nodes, n.a, dst)?
                 target = NO_SLOT
             } else { key = constant_path(nodes, id) }
             "constant"
         },
-        .Name => if resolve(b, key).1 != NO_SLOT { "local-variable" } else { "method" },
+        .Name => if resolve_name(b, n).1 != NO_SLOT { "local-variable" } else { "method" },
         .Send | .SafeSend => {
             if n.a != 0 {
                 let base = nodes[n.a]
                 if base.k == .Const {
                     let path = constant_path(nodes, n.a)
                     target = intern(mut prog, path) + 1
-                } else if base.k == .Name && resolve(b, base.text).1 == NO_SLOT {
+                } else if base.k == .Name && resolve_name(b, base).1 == NO_SLOT {
                     simple(mut b, .Nil, dst, 0, n.line)
                     return
                 } else {

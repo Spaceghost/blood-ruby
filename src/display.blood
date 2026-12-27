@@ -153,7 +153,9 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
                 if dict {
                     let key = vm.heap.cells[i].items[j]
                     if key is .Symbol(sym) {
-                        out.push(symbol_text(vm.code.names[sym]))
+                        let label = vm.code.names[sym]
+                        if !letter(byte_at(label, 0)) || label.ends_with("=") { out.push(quoted_text(label)) }
+                        else { out.push(inspect_symbol(vm, sym)) }
                         out.push(": ")
                     } else {
                         out.push(format_value(vm, key, true, mut path))

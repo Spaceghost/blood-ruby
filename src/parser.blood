@@ -15,6 +15,8 @@ priv enum Form {
 priv struct Node {
     k: Form
     unicode: bool = false
+    raw: bool = false
+    order: u64 = 0
     line: u64
     text: str = ""
     a: u64 = 0
@@ -35,6 +37,7 @@ priv struct Parser {
 
 priv fn add_node(mut p: Parser, move n: Node) -> u64 {
     let id = p.nodes.len()
+    n.order = id
     p.nodes.push(n)
     id
 }
@@ -355,9 +358,11 @@ priv fn argument(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     let named = label(p)
     let key: u64 = 0
     if named {
+        let raw = p.tokens[p.pos].raw
+        let unicode = p.tokens[p.pos].unicode
         let text = token_text(mut p)
         p.pos += 1
-        key = add_node(mut p, Node { k: .Symbol, text, line })
+        key = add_node(mut p, Node { k: .Symbol, text, line, raw, unicode })
     } else {
         key = expression(mut p, 3, allow_do)?
         if p.nodes[key].k == .Interpolate && !p.tokens[p.pos].space && accept(mut p, ":") {
@@ -367,6 +372,7 @@ priv fn argument(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     newlines(mut p)
     let value = if named && (at(p, ",") || at(p, ")") || at(p, "}") || at(p, "]")) {
         let text = p.nodes[key].text.clone()
+        if text.ends_with("?") || text.ends_with("!") { fail syntax(p.nodes[key], "identifier $text is not valid to get") }
         add_node(mut p, Node { k: if is_const(text) { .Const } else { .Name }, line, text })
     } else { expression(mut p, 3, allow_do)? }
     add_node(mut p, Node { k: .Pair, line, a: key, b: value })
