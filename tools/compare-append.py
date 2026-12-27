@@ -12,7 +12,7 @@ from benchmark import cpu_name, sha256
 
 WORKLOAD = Path(__file__).with_name("benchmark-append.rb")
 SIZES = (1000, 2000, 4000)
-ROUNDS = 5
+ROUNDS = 32
 
 
 def report(binaries, cpu, samples):
@@ -29,7 +29,7 @@ def report(binaries, cpu, samples):
     if len(results) != 2:
         raise ValueError("Supply two different Blood Ruby versions")
     return {"workload": WORKLOAD.name, "sha256": sha256(WORKLOAD), "cpu": cpu,
-            "cpu_model": cpu_name(), "runs": ROUNDS, "engines": results}
+            "cpu_model": cpu_name(), "runs": ROUNDS, "order": "alternating pairs", "engines": results}
 
 
 def main():
@@ -42,8 +42,8 @@ def main():
     binaries = (args.before.resolve(), args.after.resolve())
     samples = {}
     for n in SIZES:
-        for _ in range(ROUNDS):
-            for binary in binaries:
+        for turn in range(ROUNDS):
+            for binary in (binaries[::-1] if turn % 2 else binaries):
                 raw = subprocess.check_output([binary, WORKLOAD, str(n)], text=True, timeout=30)
                 length, seconds = raw.split()
                 if int(length) != n * 5:
