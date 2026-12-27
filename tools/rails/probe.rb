@@ -111,8 +111,10 @@ end
 
 # The 0.12 release was the first to run this endpoint. Record its extra
 # preloads and compare the same requests with the current default startup.
-def controller(previous)
-  runners = { "ruby" => %w[bundle exec ruby] }
+def controller(previous, database: false)
+  runners = { "ruby" => database ? [RbConfig.ruby] : %w[bundle exec ruby] }
+  script = database ? "open_issues.rb" : "controller.rb"
+  flags = database ? [] : ["-rrails"]
   prior_flags = []
   if previous
     release = previous.fetch(:version).split.fetch(1).split(".").first(2).map(&:to_i)
@@ -124,12 +126,12 @@ def controller(previous)
   runners["blood-ruby"] = BLOOD
   keys = runners.keys
   orders = keys.size == 3 ? keys.permutation.to_a : [keys, keys.reverse, keys.reverse, keys]
-  count = 128
+  count = database ? 32 : 128
   result = { iterations: count, rounds: ROUNDS, warm_order: orders, blood_preloads: [], previous_preloads: prior_flags,
              warmup: 16, processes: {}, cpu_ns: {}, output: nil }
   orders.each do |order|
     order.each do |key|
-      argv = [*runners.fetch(key), "-rrails", File.join(__dir__, "controller.rb"), ROUNDS.to_s, count.to_s, *CPU_FLAGS]
+      argv = [*runners.fetch(key), *flags, File.join(__dir__, script), ROUNDS.to_s, count.to_s, *CPU_FLAGS]
       out, err, status = Open3.capture3(GEMS, "timeout", "120", *argv)
       raise "#{key} controller failed: #{err}" unless status.success?
       lines = out.lines
@@ -141,6 +143,25 @@ def controller(previous)
     end
   end
   result
+end
+
+def database_test(script)
+  library = {}
+  lines = nil
+  { "ruby" => RbConfig.ruby, "blood-ruby" => BIN }.each do |key, engine|
+    out, err, status = Open3.capture3(GEMS, "timeout", "120", engine, File.join(__dir__, script))
+    raise "#{key} #{script} failed: #{err}" unless status.success?
+    rows = out.lines(chomp: true)
+    if script == "sqlite.rb"
+      gem, lib = rows.shift.to_s.split
+      raise "unexpected sqlite3 versions" unless gem == "2.5.0" && lib&.match?(/\A3\.\d+\.\d+/)
+      library[key] = { gem: gem, sqlite: lib }
+    end
+    raise "missing #{script} output" if rows.empty?
+    lines ||= rows
+    raise "#{script} output mismatch\n#{lines.inspect}\n#{rows.inspect}" unless rows == lines
+  end
+  { library: library, rows: lines }
 end
 
 def inflections
@@ -234,6 +255,19 @@ result = {
   ruby: RUBY_DESCRIPTION, binary_sha256: Digest::SHA256.file(BIN).hexdigest,
   parser: {}, load: {}, direct: {}
 }
+if ARGV == ["--database"]
+  abort "missing Redmine test fixtures, run setup" unless File.file?("db/blood_ruby.sqlite3")
+  result.delete(:parser)
+  result.delete(:load)
+  result.delete(:direct)
+  result[:sqlite] = database_test("sqlite.rb")
+  result[:records] = database_test("records.rb")
+  puts "SQLite and in-memory Active Record outputs match"
+  result[:issues] = controller(nil, database: true)
+  File.write("/out/database.json", JSON.pretty_generate(result))
+  puts "Open issues match on #{result[:issues][:warm_order].size * ROUNDS} warm samples per runtime"
+  exit
+end
 if PREVIOUS
   version, err, status = Open3.capture3(PREVIOUS, "--version")
   abort "invalid previous runtime: #{err}" unless status.success? && version.start_with?("blood-ruby ")

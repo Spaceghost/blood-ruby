@@ -17,6 +17,7 @@ BLOOD_CC="$PWD/tools/portable-cc" make build
 tools/rails/redmine setup
 tools/rails/redmine test
 tools/rails/redmine probe
+tools/rails/redmine database
 tools/rails/redmine measure
 ```
 
@@ -108,6 +109,33 @@ The failures covered grapheme length and constant lookup on both engines,
 plus timestamps and indifferent hash key transforms on JRuby.
 Both modes produced the same assertions, failures, errors and backtraces.
 The default command still requires a clean run.
+
+## Database check
+
+After `setup`, run `tools/rails/redmine database`. This step runs without
+network access. It writes `database.json` and `database.cpu` to the same
+report directory as the other probes. The results stay separate from the
+published 0.12 data. This endpoint first runs on the 0.13 development branch.
+
+- [SQLite](sqlite.rb) exercises the installed sqlite3 2.5.0 gem, including
+  embedded NULs, BLOBs, named binds, statement reuse and error handling.
+  CRuby uses the library in the packaged gem. Blood Ruby loads the system
+  library. The report records both versions before comparing the output.
+- [Active Record](records.rb) creates two related tables in memory with
+  Rails 7.2.4. It inserts records, joins the tables, rolls back an update
+  and checks validations. The database disappears when the process exits.
+- [Open issues](open_issues.rb) runs a small Action Controller endpoint
+  with local models. Each request joins issues, projects and issue statuses
+  in Redmine's read-only fixture database. The response must have status 200,
+  JSON content type, and exactly the four open issues in the ecookbook project.
+  This exercises neither Redmine's own controller nor its authorization code.
+
+For the last check, each interpreter starts four times on the same CPU.
+The order alternates in pairs. Each process verifies 16 warm-up requests,
+then times nine batches of 32 requests with output checks. Divide each
+elapsed batch time by 32 for cost per request. On Linux with schedstat,
+divide the process's CPU time for the series by 288. The 0.12 binary
+cannot run the SQL endpoint and is excluded from this comparison.
 
 ## What the three experiments establish
 

@@ -15,7 +15,9 @@ Development on `main` targets 0.13. The [Rails JSON endpoint](tools/rails/contro
 now runs with `blood-ruby -rrails` in the test bundle. It uses the default
 [map adapter](tools/rails/README.md#what-the-three-experiments-establish)
 for concurrent-ruby 1.3.8. Set `BLOOD_RUBY_CONCURRENT_MAP=0` to turn it off.
-A full Redmine boot gets as far as Nokogiri's native extension.
+The Linux CLI also runs Active Record 7.2.4 with the [sqlite3 gem](#sqlite-on-linux).
+A [second Rails endpoint](tools/rails/open_issues.rb) reads four open issues
+from Redmine's test database. Redmine itself still stops at Nokogiri during boot.
 The published results below and the [browser build](https://spacegho.st/blood-ruby#play)
 use [the 0.12.0 release](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
 
@@ -157,7 +159,31 @@ interpreter. Two pinned packages, `cgi` 0.5.2 and `erb` 6.1.0, can use
 their Ruby implementations. `blood-ruby gem install bigdecimal -v 4.1.4`
 installs the Ruby portion of that release. The VM supplies the decimal methods
 it requests through `require "bigdecimal.so"`. It never loads a CRuby
-shared object. Other native extensions remain unsupported.
+shared object. Other extensions need explicit support.
+
+### SQLite on Linux
+
+On the development branch, install the distribution's SQLite 3 runtime
+library (`libsqlite3.so.0`). Then use the pinned upstream gem.
+
+```sh
+blood-ruby gem install sqlite3 -v 2.5.0
+blood-ruby -rsqlite3 -e 'SQLite3::Database.open(":memory:") { |db| p db.get_first_value("SELECT 6 * ?", 7) }'
+```
+
+The gem handles queries, transactions, result sets and pragmas. A small
+[host bridge](src/sqlite_bridge.c) supplies prepared statements, bound
+parameters, typed rows and connection management from the system SQLite
+library. `SQLite3::SQLITE_LOADED_VERSION` reports that library's version.
+The VM closes abandoned handles during garbage collection and at exit.
+Use `BLOOD_RUBY_SQLITE=0` to disable the bridge. It is unavailable in the
+browser. Extension loading, custom VFS drivers, callbacks such as user-defined
+SQL functions, and the backup API remain unsupported.
+
+The [database check](tools/rails/README.md#database-check) compares this
+gem and Active Record against CRuby in a container with networking off.
+
+### Files and standard libraries
 
 `File.read` and `File.write` operate on UTF-8 text. `require "json"` provides
 single-argument `JSON.parse` and `JSON.generate` backed by Blood's JSON

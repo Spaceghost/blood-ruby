@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-all}
 case "$mode" in
-  setup|test|probe|quick|measure|report|all) ;;
-  *) echo 'usage: tools/rails/redmine [setup|test|probe|quick|measure|report|all]' >&2; exit 2 ;;
+  setup|test|probe|quick|database|measure|report|all) ;;
+  *) echo 'usage: tools/rails/redmine [setup|test|probe|quick|database|measure|report|all]' >&2; exit 2 ;;
 esac
 cache=${BR_RAILS_HOME:-"$HOME/.cache/blood-ruby"}
 mkdir -p "$cache"
@@ -55,7 +55,7 @@ if [[ $mode == all || $mode == test || $mode == measure ]]; then
 elif [[ $mode == probe || $mode == quick ]]; then
   tools/build-components.sh
 fi
-if [[ $mode == all || $mode == probe || $mode == quick ]]; then
+if [[ $mode == all || $mode == probe || $mode == quick || $mode == database ]]; then
   if [[ ! -x bin/blood-ruby ]]; then BLOOD_CC="$PWD/tools/portable-cc" make build; fi
 fi
 container() {
@@ -79,7 +79,7 @@ if [[ $mode == setup || $mode == all ]]; then
   container setup
 fi
 if [[ $mode == all ]]; then
-  for stage in test probe measure; do container "$stage"; done
+  for stage in test probe database measure; do container "$stage"; done
 elif [[ $mode != report && $mode != setup ]]; then
   container "$mode"
 fi

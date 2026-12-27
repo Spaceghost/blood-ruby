@@ -40,6 +40,11 @@ case "$1" in
       tail -3 "/out/$mode.log"
     done
     ;;
+  database)
+    export VM_GEMS=/opt/gems/ruby/3.4.0
+    taskset -c "$BR_CPU" ruby --disable-gems /work/rails/probe.rb --database
+    echo "$BR_CPU" >/out/database.cpu
+    ;;
   probe|quick)
     flags=()
     if [[ $1 == quick ]]; then flags=(--quick); fi
