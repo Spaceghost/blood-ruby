@@ -132,12 +132,67 @@ function trace(name, values, limit, units) {
   return node
 }
 
-function chart(data, history) {
+// These are the inputs and return values whose digests are in each run.
+// Changing examples leaves the timing for the full batch in view.
+function issueExamples(rows, query, share) {
+  const panel = $('issue-calls')
+  if (!rows || !rows.inputs.length) return () => null
+  const total = rows.inputs.length
+  const selected = Number(query.get('card'))
+  const deepLink = Number.isInteger(selected) && selected > 0 && selected <= total
+  let n = deepLink ? selected - 1 : Math.min(10, total - 1)
+  const pad = number => String(number).padStart(2, '0')
+  function draw() {
+    const [title, field, model] = rows.inputs[n]
+    const code = [
+      ['URL slug', title, '.parameterize'],
+      ['Preview', title, '.truncate_words(3)'],
+      ['Field label', field, '.humanize'],
+      ['Model title', model, '.camelize.titleize']
+    ]
+    $('issue-index').textContent = 'Example ' + pad(n+1) + ' / ' + pad(total)
+    $('issue-lines').replaceChildren(...code.map(([name, input, calls], i) => {
+      const line = document.createElement('div')
+      const label = document.createElement('span')
+      label.className = 'micro'
+      label.textContent = name
+      const ruby = document.createElement('code')
+      const suffix = document.createElement('span')
+      suffix.textContent = calls
+      ruby.append(JSON.stringify(input), document.createElement('wbr'), suffix)
+      const output = document.createElement('samp')
+      output.textContent = rows.outputs[n][i]
+      line.append(label, ruby, output)
+      return line
+    }))
+  }
+  draw()
+  panel.open = deepLink
+  panel.addEventListener('toggle', share)
+  for (const [id, step] of [['issue-prev', -1], ['issue-next', 1]]) {
+    $(id).addEventListener('click', () => {
+      n = (n + step + total) % total
+      draw()
+      share()
+    })
+  }
+  return () => panel.open ? n + 1 : null
+}
+
+function chart(data, history, cards) {
   const selector = $('assay-op')
   const buttons = document.querySelectorAll('[data-host]')
   const query = new URLSearchParams(location.search)
   const link = $('assay-share')
   let host = 'ruby'
+  const example = issueExamples(cards, query, share)
+  function share() {
+    const target = new URL(location.pathname, location.origin)
+    target.search = new URLSearchParams({engine:host, workload:selector.value})
+    if (selector.value === 'issue_card' && example()) target.searchParams.set('card', example())
+    target.hash = 'activesupport'
+    link.href = target
+  }
   function show() {
     const results = data[host]
     const method = selector.value
@@ -166,10 +221,8 @@ function chart(data, history) {
       $('assay-method').textContent += ' Allocations per operation (Rails / Rails + gem) '+
         row.stock_allocations.toFixed(2)+' / '+row.adapter_allocations.toFixed(2)+'.'
     }
-    const target = new URL(location.pathname, location.origin)
-    target.search = new URLSearchParams({engine:host, workload:method})
-    target.hash = 'activesupport'
-    link.href = target
+    $('issue-calls').hidden = !cards || method !== 'issue_card'
+    share()
   }
   function select(engine, previous = selector.value) {
     host = engine
@@ -188,9 +241,11 @@ function chart(data, history) {
 }
 
 async function load() {
+  const examples = fetch('/blood-ruby/results/issue-cards.json')
+    .then(r => r.ok ? r.json() : null).catch(() => null)
   const response = await fetch('/blood-ruby/results/components.json')
   if (!response.ok) throw new Error('Missing component report')
-  chart(await response.json(), await historyData)
+  chart(await response.json(), await historyData, await examples)
 }
 
 for (const copy of document.querySelectorAll('#gems [data-copy], #assay-copy')) {

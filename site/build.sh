@@ -6,7 +6,7 @@ export LC_ALL=C
 if [[ ${1:-} != --skip-compile ]]; then make build wasm; fi
 dir=site/dist
 mkdir -p "$dir/files" "$dir/results"
-cp results/{single,batch,bootstrap,redmine,redmine-vm,pages,components,adapters-v0.12.0,rubyspec,append}.json "$dir/results/"
+cp results/{single,batch,bootstrap,redmine,redmine-vm,pages,components,issue-cards,adapters-v0.12.0,rubyspec,append}.json "$dir/results/"
 python3 - "$dir/results/programs.json" <<'PY'
 from pathlib import Path
 import json, sys

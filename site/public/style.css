@@ -545,6 +545,23 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
 #time-source button{color:var(--dim);font-size:13px;padding:2px 0 5px;border-bottom:2px solid transparent}
 #time-source button:hover{color:var(--red)}
 #time-source [aria-pressed=true]{border-color:var(--red);color:var(--paper)}
+#issue-calls .issue-nav,#issue-calls .issue-nav>div{display:flex;justify-content:space-between;align-items:center;gap:16px}
+#issue-calls .issue-nav{margin:14px 0 4px}
+#issue-calls button{min-height:44px}
+#issue-index{color:var(--red);font-variant-numeric:tabular-nums}
+#issue-lines>div{display:grid;grid-template-columns:14% minmax(0,1.52fr) minmax(0,1fr);gap:0 2%;border-top:1px dashed var(--rule);padding:12px 0;align-items:baseline}
+#issue-lines code,#issue-lines samp{font:inherit;overflow-wrap:anywhere;color:var(--paper)}
+#issue-lines code span{display:inline-block;max-width:100%;color:var(--red)}
+#issue-lines samp::before{content:"→ ";color:var(--dim)}
+#issue-calls p,#issue-calls a{font-size:12px}
+@media(max-width:900px){
+  #issue-lines>div{grid-template-columns:106px minmax(0,1fr)}
+  #issue-lines samp{grid-column:2}
+}
+@media(max-width:570px){
+  #issue-lines>div{display:flex;flex-direction:column;align-items:stretch;font-size:12px;gap:4px}
+  #issue-calls .issue-nav,#issue-calls .issue-nav>div{gap:11px}
+}
 .adapter-history{padding:16px 0;margin:14px 0;border-bottom:0;font-size:13px;line-height:1.65;color:var(--muted);font-variant-numeric:tabular-nums}
 .adapter-history summary{width:fit-content;color:var(--paper)}
 .adapter-history table{border-collapse:collapse;max-width:680px;width:100%;margin:16px 0 10px;text-align:right;color:var(--paper)}

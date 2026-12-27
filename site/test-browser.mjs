@@ -304,6 +304,7 @@ try {
     assert.equal(await page.locator('#assay-op option').evaluateAll(opts => new Set(opts.map(o => o.textContent)).size), methods.length)
     for (const name of methods) {
       await page.selectOption('#assay-op',name)
+      assert.equal(await page.locator('#issue-calls').isVisible(),name==='issue_card')
       assert.equal(await page.textContent('#assay-ratio'),run.summary[name].speedup.toFixed(2)+'×')
       assert.equal(await page.locator('#assay-traces .mark').count(),run.pairs*2)
       const old = adapterHistory.components[host].summary[name]
@@ -632,6 +633,41 @@ try {
       return kind==='webgl2' ? null : get.call(this,kind,...args)
     }
   })
+  const examples = await page.evaluate(async () => (await fetch('/blood-ruby/results/issue-cards.json')).json())
+  const examplePanel = page.locator('#issue-calls')
+  const hashes = components.ruby.summary.issue_card
+  assert.equal(examples.inputs.length, hashes.inputs)
+  for (const name of ['inputs','outputs']) {
+    assert.equal(createHash('sha256').update(JSON.stringify(examples[name])).digest('hex'), hashes[name+'_sha256'])
+  }
+  await page.selectOption('#assay-op', 'issue_card')
+  const timing = await page.textContent('#assay-ratio')
+  await examplePanel.locator('summary').click()
+  await page.setViewportSize({width:320,height:800})
+  for (let i=0; i<hashes.inputs; i++) {
+    const j = (i+10)%hashes.inputs
+    const [title,field,model] = examples.inputs[j].map(s=>JSON.stringify(s))
+    assert.deepEqual(await examplePanel.locator('code').allTextContents(),
+      [title+'.parameterize',title+'.truncate_words(3)',field+'.humanize',model+'.camelize.titleize'])
+    assert.deepEqual(await examplePanel.locator('samp').allTextContents(),examples.outputs[j])
+    assert(await examplePanel.locator('code span').evaluateAll(nodes=>nodes.every(node=>
+      node.getBoundingClientRect().height <= parseFloat(getComputedStyle(node).lineHeight)+1)))
+    assert.equal(new URL(await page.getAttribute('#assay-share','href')).searchParams.get('card'),String(j+1))
+    assert.equal(await page.textContent('#assay-ratio'),timing)
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+    await page.click('#issue-next')
+  }
+  await page.press('#issue-prev','Enter')
+  const issueLink = await page.getAttribute('#assay-share','href')
+  assert.equal(new URL(issueLink).searchParams.get('card'), '10')
+  await page.goto(issueLink)
+  await page.waitForSelector('#issue-calls[open]')
+  assert.equal(await page.getAttribute('#assay-share','href'),issueLink)
+  assert.deepEqual(await examplePanel.locator('samp').allTextContents(),examples.outputs[9])
+  await examplePanel.locator('summary').click()
+  await page.waitForFunction(()=>!new URL(document.querySelector('#assay-share').href).searchParams.has('card'))
+  console.log('The 14 issue examples match the benchmark, preserve timings and support links')
+  await page.setViewportSize({width:1440,height:820})
   await page.click('[data-host="truffleruby"]')
   await page.selectOption('#assay-op','truncate_bytes')
   await page.goto(await page.getAttribute('#assay-share','href'))

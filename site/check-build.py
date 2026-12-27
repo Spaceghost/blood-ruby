@@ -244,6 +244,14 @@ check(set(components) == {"ruby", "jruby", "truffleruby"}, "component engines")
 gems = dict(rails["gems"])
 component_report = runpy.run_path(str(root / "tools/compare-components.py"))
 reference = components["ruby"]
+cards = results("issue-cards")
+summary = reference["summary"]["issue_card"]
+check(set(cards) == {"inputs", "outputs"}, "issue card data")
+for field, width in (("inputs", 3), ("outputs", 4)):
+    rows = cards[field]
+    check(len(rows) == summary["inputs"] and all(len(row) == width for row in rows), f"issue card {field}")
+    raw = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
+    check(digest(raw) == summary[field + "_sha256"], f"issue card {field} digest")
 for name, engine in components.items():
     check(name == engine["engine"] and engine["modes"] == ["stock", "adapter"], f"{name} component modes")
     check(component_report["summarize"](engine) == engine["summary"], f"{name} component samples")
@@ -294,7 +302,7 @@ with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
     for path in (*expected_sources, "package.blood", "package.lock", "tools/build-adapter", "tools/with-adapters", "tools/package-native.py", "docs/linux.md", "tools/portable-cc", "tools/rubyspec/run", "tools/rubyspec/compare", "tools/rubyspec/check-context", "tools/rubyspec/report.py", "tools/rubyspec/test_report.py", "tools/rubyspec/examples.py", "notices/RubySpec-LICENSE.txt",
                  "tools/rubyspec/README.md", *("tools/rubyspec/" + f for f in spec["harness"]), "tools/rails/redmine", "tools/rails/decimal.rb", "tools/rails/locales.rb", "tools/rails/test-activesupport.sh", "tools/rails/Redmine.lock",
                  "tools/benchmark-append.rb", "tools/compare-append.py", "docs/components.md",
-                 "tools/compare-components.py", "motion/blood-motion.gemspec",
+                 "tools/compare-components.py", "tools/issue-cards.rb", "motion/blood-motion.gemspec",
                  "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", "film/announce.rb",
                  "film/contact.flac", "film/plates.sh", "site/public/film/announce.rb.txt", "site/public/optics.js", "site/public/webm.js", "site/public/reel.js", "tools/live.py", *rails["gems"].keys()):
         if path.endswith(".gem"):
