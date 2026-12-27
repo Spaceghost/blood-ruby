@@ -673,8 +673,8 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 if ins.shape != .Unknown && vm.frames[fi].refinements == 0 {
                     let slot = (ins.w >> SITE_SHIFT) - 1
                     if vm.call_sites[slot].epoch == vm.method_epoch && vm.call_sites[slot].receiver == call_key(vm, recv) {
+                        vm.frames[fi].pc = pc
                         if ins.shape == .Direct && vm.call_sites[slot].target is .Resolved(m) {
-                            vm.frames[fi].pc = pc
                             if enter_method(mut vm, m, recv, .Nil, x, z, y) {
                                 fi += 1
                                 function = m.id

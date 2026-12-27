@@ -1,0 +1,60 @@
+namespace blood_ruby
+
+test "specialized regexp and replacement sites keep captures and deoptimize on overrides" {
+    check_ruby(r##"
+        def cut(s,p,r)
+          [s.sub!(p,r), $1, s]
+        end
+        def all(s,p,r)
+          [s.gsub!(p,r), $1, s]
+        end
+        def test(s,p)
+          [s.match?(p), p.match?(s), $1]
+        end
+        12.times {cut(+"abc", /(b)/, "x"); all(+"aba", /(a)/,"r"); test("x",/x/)}
+        /(k)/.match("k")
+        p test("abc", /(c)/)
+        p cut(+"aba", /(b)/, '<\1>')
+        p all(+"aba", /(a)/, '<\1>')
+        p cut(+"aba", /(q)/, "x")
+        p cut(+"aba", "b", "z")
+        p cut(+"aba", /(b)/, {"b"=>"Z"})
+        begin
+          p cut("aba".freeze, /(b)/, "z")
+        rescue => e
+          p e.class
+        end
+        p all(+"abc", /(c)/, "w")
+        class String
+          def sub!(p,r); :s; end
+          def gsub!(p,r); :g; end
+        end
+        class Regexp
+          def match?(s); nil; end
+        end
+        p cut(+"a", /a/, "z")
+        p all(+"a", /a/, "z")
+        p test("a", /a/)
+        "##, "[true, true, nil]\n[\"a<b>a\", \"b\", \"a<b>a\"]\n[\"<a>b<a>\", \"a\", \"<a>b<a>\"]\n[nil, nil, \"aba\"]\n[\"aza\", nil, \"aza\"]\n[\"aZa\", \"b\", \"aZa\"]\nFrozenError\n[\"abw\", \"c\", \"abw\"]\n[:s, nil, \"a\"]\n[:g, nil, \"a\"]\n[true, nil, nil]\n")?
+}
+
+test "hot string and block probes preserve subclass and method lookup" {
+    check_ruby(r##"
+        def report(x)
+          [x.to_s, x.empty?, :ok.intern, :ok.to_sym, block_given?]
+        end
+        12.times {report("")}
+        p report("foo")
+        p(report("") { 1 })
+        class Title < String
+        end
+        p report(Title.new("name"))
+        class String
+          def empty?; :no; end
+        end
+        class Symbol
+          def intern; :override; end
+        end
+        p report("foo")
+        "##, "[\"foo\", false, :ok, :ok, false]\n[\"\", true, :ok, :ok, true]\n[\"name\", false, :ok, :ok, false]\n[\"foo\", :no, :override, :ok, false]\n")?
+}

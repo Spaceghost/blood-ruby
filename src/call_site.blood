@@ -57,6 +57,10 @@ priv fn call_shape(vm: Vm, recv: Value, target: CallTarget, ins: Instruction) ->
         let name = vm.code.names[ins.y]
         if ins.z == 0 {
             if recv is .Symbol(_) && name == "name" { return .SymbolName }
+            if recv is .Symbol(_) && (name is "to_sym" | "intern") { return .AsSelf }
+            if recv is .String(_) && name == "to_s" { return .AsSelf }
+            if recv is .String(_) && name == "empty?" { return .StringEmpty }
+            if name == "block_given?" && inherits(vm, class_of(vm, recv), 0) { return .BlockGiven }
             if recv is .String(_) && (name is "to_sym" | "intern") { return .Intern }
             if recv is .Array(_) | .Hash(_) {
                 if name is "length" | "size" { return .Length }
@@ -68,6 +72,10 @@ priv fn call_shape(vm: Vm, recv: Value, target: CallTarget, ins: Instruction) ->
             if recv is .Array(_) && (name is "push" | "append") { return .Append }
             if recv is .Hash(_) && (name is "key?" | "has_key?" | "member?" | "include?") { return .HasKey }
             if name == "equal?" { return .Identity }
+            if name == "match?" && (recv is .String(_) || is_regexp(vm, recv)) { return .MatchPredicate }
+        } else if ins.z == 2 && recv is .String(_) {
+            if name == "sub!" { return .Substitute }
+            if name == "gsub!" { return .GlobalSubstitute }
         }
     }
     .Unknown
@@ -85,7 +93,7 @@ priv fn call_key(vm: Vm, recv: Value) -> u64 {
     class_of(vm, recv)
 }
 
-priv fn quick_send(mut vm: Vm, shape: Shape, recv: Value, x: u64, slot: u64) -> bool {
+priv fn quick_send(mut vm: Vm, shape: Shape, recv: Value, x: u64, slot: u64) -> bool needs { RubyRuntime } {
     let result = match shape {
         .Read => {
             let .Resolved(m) = vm.call_sites[slot].target else { return false }
@@ -127,6 +135,35 @@ priv fn quick_send(mut vm: Vm, shape: Shape, recv: Value, x: u64, slot: u64) -> 
         .Intern => {
             let .String(id) = recv else { return false }
             intern_string(mut vm, id)
+        },
+        .AsSelf => {
+            if recv is .String(i) && vm.heap.cells[i].klass != 0 { return false }
+            if !(recv is .Symbol(_) | .String(_)) { return false }
+            recv
+        },
+        .StringEmpty => {
+            let .String(id) = recv else { return false }
+            boolean(vm.heap.cells[id].text.is_empty())
+        },
+        .BlockGiven => boolean(vm.frames[vm.frames.len()-1].block_given),
+        .MatchPredicate => {
+            let arg = vm.regs[x+1]
+            if recv is .String(_) && is_regexp(vm, arg) { regexp_find(mut vm, arg, recv, 0, true) }
+            else if arg is .String(_) && is_regexp(vm, recv) { regexp_find(mut vm, recv, arg, 0, true) }
+            else { return false }
+        },
+        .Substitute | .GlobalSubstitute => {
+            // Only a regexp and a literal replacement are non-reentrant.
+            // Blocks, hash replacements and chilled strings may run Ruby.
+            let .String(id) = recv else { return false }
+            let pattern = vm.regs[x+1]
+            let replacement = vm.regs[x+2]
+            if !is_regexp(vm, pattern) || !(replacement is .String(_)) || vm.heap.cells[id].extra is .Symbol(_) { return false }
+            let top = vm.roots.len()
+            let op = if shape == .Substitute { "sub!" } else { "gsub!" }
+            let out = regexp_string(mut vm, id, op, [pattern, replacement], .Nil)
+            vm.roots.truncate(top)
+            out
         },
         .ClassOf => Value.Class(class_of(vm, recv)),
         .IsNil => boolean(recv == .Nil),
