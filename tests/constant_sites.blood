@@ -97,3 +97,60 @@ test "const_missing never seeds constant caches and bad owners still fail" {
         end
         "##, "[Array, Hash]\nString\n:type\n")?
 }
+test "constant sites retain identity and track replacement across collections" {
+    check_ruby(r##"
+        module Tags
+          LABELS = ["bug"]
+          def self.labels
+            LABELS
+          end
+        end
+        first = Tags.labels
+        12.times { raise unless Tags.labels.equal?(first) }
+        first.push("patch")
+        GC.start
+        p Tags.labels
+        Tags.send(:remove_const, :LABELS)
+        Tags.const_set(:LABELS, "new")
+        GC.start
+        p Tags.labels
+        [:token, 17, false, nil, {a: 1}].each do |new_value|
+          Tags.send(:remove_const, :LABELS)
+          Tags.const_set(:LABELS, new_value)
+          3.times { raise unless Tags.labels.equal?(new_value) }
+        end
+        Tags.send(:remove_const, :LABELS)
+        GC.start
+        begin
+          Tags.labels
+        rescue NameError
+          p :missing
+        end
+        "##, "[\"bug\", \"patch\"]\n\"new\"\n:missing\n")?
+}
+
+test "constant caches keep emitting warnings after deprecation and warning toggles" {
+    let result = eval(r##"
+        module Labels
+          OLD = ["old"]
+          FRESH = ["new"]
+          def self.label(scope)
+            scope::OLD
+          end
+          def self.other
+            FRESH
+          end
+        end
+        6.times { Labels.label(Labels) }
+        Labels.deprecate_constant(:OLD)
+        Warning[:deprecated] = false
+        6.times { Labels.label(Labels) }
+        Warning[:deprecated] = true
+        2.times { p Labels.label(Labels) }
+        6.times { Labels.other }
+        p Labels.other
+        "##)?
+    assert result.status == 0
+    assert result.out == "[\"old\"]\n[\"old\"]\n[\"new\"]\n"
+    assert result.err == "warning: constant Labels::OLD is deprecated\nwarning: constant Labels::OLD is deprecated\n"
+}

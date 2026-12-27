@@ -12,7 +12,7 @@ pub struct ConstantTable {
 priv struct ConstantSite {
     version: u64
     owner: u64
-    klass: u64
+    value: Value
 }
 
 pub fn ConstantTable.changed(mut table: ConstantTable) {
@@ -36,13 +36,23 @@ pub fn ConstantTable.remove(mut table: ConstantTable, key: str) -> Option<Value>
 pub fn ConstantTable.contains(table: ConstantTable, key: str) -> bool { table.entries.contains(key) }
 pub fn ConstantTable.lookup(table: ConstantTable, key: str) -> Option<Value> { table.entries.lookup(key) }
 
-// Cache only real class and module bindings. Missing constants can run Ruby,
-// autoload may replace an entry, and deprecation warnings must repeat. Class
-// IDs have VM lifetime, so a site can never retain a dead heap reference.
+// A live cache entry borrows its value from the constant table, a GC root.
+// Removing or replacing a constant invalidates the entry before its object
+// can be collected. Never make the cache itself a GC root.
+priv fn stable_constant(vm: Vm, owner: u64, fun: u64, pc: u64, key: str, value: Value) -> bool {
+    // Autoload uses nil placeholders. Time installs its methods on first use.
+    if value == .Nil || (!vm.time_loaded && key == "Time") { return false }
+    if vm.deprecated.is_empty() { return true }
+    // An unrelated deprecated constant should not prevent every other site
+    // from warming. Check both the original spelling and the resolved key.
+    let sym = vm.code.functions[fun].code[pc].y
+    !vm.deprecated.contains(key) && !vm.deprecated.contains(qualified(vm, owner, vm.code.names[sym]))
+}
+
 priv fn resolved_constant(mut vm: Vm, owner: u64, fun: u64, pc: u64, key: str, value: Value) -> Value needs { RubyRuntime } {
-    if value is .Class(klass) && vm.deprecated.is_empty() && (vm.time_loaded || key != "Time") {
+    if stable_constant(vm, owner, fun, pc, key, value) {
         let slot = vm.code.functions[fun].code[pc].w
-        let entry = ConstantSite { version: vm.constants.version, owner, klass }
+        let entry = ConstantSite { version: vm.constants.version, owner, value }
         if slot == 0 {
             vm.constants.sites.push(entry)
             vm.code.functions[fun].code[pc].w = vm.constants.sites.len()

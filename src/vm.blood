@@ -247,7 +247,7 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                             if ins.w == 0 || ins.z != 0 { break }
                             let cached = vm.constants.sites[ins.w-1]
                             if cached.owner != lexical_scope(vm.frames[fi]) || cached.version != vm.constants.version { break }
-                            vm.regs[dst] = .Class(cached.klass)
+                            vm.regs[dst] = cached.value
                         },
                         .Get => {
                             let .Array(id) = vm.regs[base+ins.y] else { break }
@@ -388,7 +388,7 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 if ins.w != 0 {
                     let cached = vm.constants.sites[ins.w-1]
                     if cached.owner == owner && cached.version == vm.constants.version {
-                        vm.regs[x] = .Class(cached.klass)
+                        vm.regs[x] = cached.value
                         continue
                     }
                 }
