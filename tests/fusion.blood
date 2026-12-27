@@ -284,3 +284,34 @@ test "a case override raising after training follows the original handler" {
         end
         "##, "[20, 4, 7, 7, 7]\n[4, 20, 4, 20, 4, 20, 4, 20]\n\"branch\"\n")?
 }
+test "a hot Float chain resumes at the first type change across branches and GC" {
+    check_ruby(r##"
+        def integrate(x, y, z)
+          k = 0
+          while k < 7 && x*x + y*y < 64.0
+            s = x*x - y*y + z
+            y = (x+x)*y + 0.0625
+            x = s
+            k += 1
+          end
+          [x > 0.0, y < 0.0, k]
+        end
+        20.times { integrate(0.125, -0.375, 0.25) }
+        p integrate(0.125, -0.375, 0.25)
+        class Input
+          attr_reader :hits
+          def initialize; @hits = 0; end
+          def coerce(other); @hits += 1; [other, 0.25]; end
+        end
+        source = Input.new
+        p integrate(0.125, -0.375, source)
+        p source.hits
+        p integrate(1, -2, 4)
+        p integrate(Float::NAN, 0.0, 0.0)
+        p integrate(Float::INFINITY, -0.0, 0.0)
+        p integrate(-0.0, -0.0, 0.0)
+        GC.stress = true
+        p integrate(0.125, -0.375, 0.25)
+        GC.stress = false
+        "##, "[true, false, 7]\n[true, false, 7]\n7\n[false, true, 2]\n[false, false, 0]\n[true, false, 0]\n[false, false, 7]\n[true, false, 7]\n")?
+}

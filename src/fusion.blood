@@ -62,3 +62,35 @@ priv fn train_number(mut vm: Vm, fun: u64, at: u64, ins: Instruction, left: Valu
     vm.code.functions[fun].code[at].shape = shape
     vm.code.functions[fun].code[at].heat = heat
 }
+
+// A hot Float chain can operate on the register file alone. No
+// allocation or Ruby dispatch is allowed here. Stop at the next guard
+// miss or back edge so the VM retains the exact PC and can poll.
+priv fn float_run(code: [Instruction], mut regs: [Value], start: u64) -> u64 {
+    // A site with an immediate Integer operand can never train as Float.
+    let pc = start
+    loop {
+        let ins = code[pc]
+        if ins.fusion == .None { break }
+        let dst = ins.x
+        if ins.heat == HOT && ins.shape == .Floats {
+            if regs[ins.y] is .Float(a) && regs[ins.z] is .Float(b) {
+                let result: Value = match ins.op {
+                    .Add => .Float(a + b), .Sub => .Float(a - b), .Mul => .Float(a * b),
+                    .Lt => boolean(a < b), .Le => boolean(a <= b),
+                    .Gt => boolean(a > b), .Ge => boolean(a >= b),
+                    .Eq => boolean(a == b), .Ne => boolean(a != b),
+                    _ => { break },
+                }
+                regs[dst] = result
+            } else { break }
+        } else if ins.op == .Float { regs[dst] = .Float(std.f64.from_bits(ins.y)) }
+        else if ins.op == .Int { regs[dst] = .Int(ins.y.to_i64()) }
+        else if ins.op == .Move { regs[dst] = regs[ins.y] }
+        else if ins.fusion == .Flow && (ins.op is .If | .Unless) {
+            if truth(regs[dst]) == (ins.op == .If) { pc = ins.y; continue }
+        } else { break }
+        pc += 1
+    }
+    pc
+}

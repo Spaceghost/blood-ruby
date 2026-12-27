@@ -181,23 +181,25 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
            vm.frames[fi].refinements == 0 {
             while ins.fusion != .None {
                 let dst = base + ins.x
-                if ins.heat == HOT {
+                if ins.heat == HOT && ins.shape == .Floats {
+                    let start = pc-1
+                    let limit = vm.regs.len()
+                    let next = float_run(vm.code.functions[function].code, mut vm.regs[base..limit], start)
+                    if next == start {
+                        let left = vm.regs[base+ins.y]
+                        let right = vm.regs[base+ins.z]
+                        train_number(mut vm, function, start, ins, left, right)
+                        break
+                    }
+                    pc = next
+                } else if ins.heat == HOT {
                     let left = vm.regs[base+ins.y]
                     let right = if ins.immediate { Value.Int(ins.z.to_i64()) } else { vm.regs[base+ins.z] }
-                    if ins.shape == .Integers && left is .Int(a) && right is .Int(b) {
+                    if left is .Int(a) && right is .Int(b) {
                         let result: Value = match ins.op {
                             .Add => .Int(a.checked_add(b) catch { std.Overflow { .. } => { break } }),
                             .Sub => .Int(a.checked_sub(b) catch { std.Overflow { .. } => { break } }),
                             .Mul => .Int(a.checked_mul(b) catch { std.Overflow { .. } => { break } }),
-                            .Lt => boolean(a < b), .Le => boolean(a <= b),
-                            .Gt => boolean(a > b), .Ge => boolean(a >= b),
-                            .Eq => boolean(a == b), .Ne => boolean(a != b),
-                            _ => { break },
-                        }
-                        vm.regs[dst] = result
-                    } else if ins.shape == .Floats && left is .Float(a) && right is .Float(b) {
-                        let result: Value = match ins.op {
-                            .Add => .Float(a + b), .Sub => .Float(a - b), .Mul => .Float(a * b),
                             .Lt => boolean(a < b), .Le => boolean(a <= b),
                             .Gt => boolean(a > b), .Ge => boolean(a >= b),
                             .Eq => boolean(a == b), .Ne => boolean(a != b),
