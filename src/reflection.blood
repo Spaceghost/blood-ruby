@@ -66,7 +66,8 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "FrozenError" => " receiver ",
         "Hash" => """
              compare_by_identity compare_by_identity? any? rehash length size empty? [] []= deconstruct_keys to_a to_h to_hash
-             each each_pair keys values key? has_key? include? delete fetch clear merge update replace default
+             each each_pair each_key each_value shift select select! filter filter! reject reject! keep_if delete_if
+             keys values key? has_key? include? delete fetch clear merge update replace default
              default= default_proc default_proc= values_at fetch_values compact compact! except slice
             """,
         "Enumerator::ArithmeticSequence" => " begin end step exclude_end? size last ",
@@ -371,6 +372,12 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
             if (x_name is "module_eval" | "class_eval") && (y_name is "module_eval" | "class_eval") { return true }
             if (x_name is "module_exec" | "class_exec") && (y_name is "module_exec" | "class_exec") { return true }
         }
+        if a.kind == .Native && a.owner == 10 &&
+           (((vm.code.names[a.id] is "select" | "filter") && (vm.code.names[b.id] is "select" | "filter")) ||
+            ((vm.code.names[a.id] is "select!" | "filter!") && (vm.code.names[b.id] is "select!" | "filter!"))) { return true }
+        if a.kind == .Native && a.owner == 10 &&
+           (vm.code.names[a.id] is "each" | "each_pair") &&
+           (vm.code.names[b.id] is "each" | "each_pair") { return true }
         if a.kind == .Native && a.owner == 9 {
             return (vm.code.names[a.id] is "slice" | "[]") && (vm.code.names[b.id] is "slice" | "[]")
         }

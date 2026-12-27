@@ -15,7 +15,7 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
     let recv = Value.Hash(id)
     let len = vm.heap.cells[id].items.len()
     let key = arg_at(args, 0)
-    if (name.ends_with("!") || name == "clear" || name == "delete" || name == "store" || name == "update" || name == "default=" || name == "default_proc=" ||
+    if (name.ends_with("!") || name == "clear" || name == "shift" || name == "delete" || name == "store" || name == "update" || name == "default=" || name == "default_proc=" ||
         name == "compare_by_identity" || name == "rehash" || name == "replace") &&
        vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
     match name {
@@ -26,7 +26,7 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             let .Hash(src) = other else { return .Nil }
             if id == src { return recv }
             if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
-            if vm.hash_visits.contains(id) { return problem(mut vm, "RuntimeError", "can't replace hash during iteration") }
+            if visiting_hash(vm, id) { return problem(mut vm, "RuntimeError", "can't replace hash during iteration") }
             // Copy the table without calling #hash, #eql? or the default proc.
             // Keep this receiver's class, singleton and instance variables.
             copy_hash_table(mut vm.heap, id, src)
@@ -36,6 +36,8 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
         },
         "compare_by_identity?" => boolean(vm.heap.cells[id].identity),
         "compare_by_identity" | "rehash" => {
+            if name == "compare_by_identity" && vm.heap.cells[id].identity { return recv }
+            if visiting_hash(vm, id) { return problem(mut vm, "RuntimeError", "$name during iteration") }
             if name == "compare_by_identity" { vm.heap.cells[id].identity = true }
             rebuild_hash(mut vm, id)
         },
@@ -107,17 +109,20 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
             vm.heap.cells[id].flag = false
             key
         },
+        "shift" => {
+            if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+            if len == 0 { return .Nil }
+            let pair = vm.heap.cells[id].items.slice(0, 2)
+            remove_hash_pair(mut vm, id, 0)
+            array_value(mut vm.heap, pair)
+        },
         "fetch" | "delete" => {
             let pos = hash_find(mut vm, id, key)
             if vm.signal.kind != .Normal { return .Nil }
             if pos != NO_SLOT {
                 let value = vm.heap.cells[id].items[pos + 1]
                 if name == "delete" {
-                    let _ = vm.heap.cells[id].items.remove(pos + 1) ?? .Nil
-                    let _ = vm.heap.cells[id].items.remove(pos) ?? .Nil
-                    if !vm.heap.cells[id].hashes.is_empty() { let _ = vm.heap.cells[id].hashes.remove(pos/2) ?? 0 }
-                    let cap = vm.heap.cells[id].bins.len()
-                    dict_reindex(mut vm.heap, id, cap)
+                    remove_hash_pair(mut vm, id, pos)
                 }
                 return value
             }
@@ -311,7 +316,7 @@ priv fn filter_pairs(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value nee
     }
     if name == "compact!" {
         if vm.heap.cells[id].items.len() == vm.heap.cells[dest].items.len() { return .Nil }
-        copy_hash_table(mut vm.heap, id, dest)
+        retain_hash_entries(mut vm, id, dest)
         return .Hash(id)
     }
     .Hash(dest)

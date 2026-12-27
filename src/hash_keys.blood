@@ -59,7 +59,7 @@ priv fn hash_find(mut vm: Vm, id: u64, key: Value) -> u64 needs { RubyRuntime } 
 }
 
 priv fn hash_put(mut vm: Vm, id: u64, key: Value, value: Value) needs { RubyRuntime } {
-    if !(key is .Object(_) | .Class(_) | .Array(_) | .Hash(_)) {
+    if !(key is .Object(_) | .Class(_) | .Array(_) | .Hash(_)) && (vm.hash_visits.is_empty() || !visiting_hash(vm, id)) {
         dict_put(mut vm.heap, id, key, value)
         return
     }
@@ -67,7 +67,12 @@ priv fn hash_put(mut vm: Vm, id: u64, key: Value, value: Value) needs { RubyRunt
     vm.roots.push(value)
     let slot = hash_slot(mut vm, id, key)
     vm.roots.truncate(base)
-    if vm.signal.kind == .Normal { dict_store(mut vm.heap, id, key, value, slot) }
+    if vm.signal.kind != .Normal { return }
+    if slot.pos == NO_SLOT && visiting_hash(vm, id) {
+        let _ = problem(mut vm, "RuntimeError", "can't add a new key into hash during iteration")
+        return
+    }
+    dict_store(mut vm.heap, id, key, value, slot)
 }
 
 priv fn rebuild_hash(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {

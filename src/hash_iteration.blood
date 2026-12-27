@@ -1,0 +1,216 @@
+namespace blood_ruby
+
+// Hash entries occupy adjacent key/value slots. Deleting one shifts all
+// following slots, including the next position of any nested iteration.
+@derive(Copy)
+priv struct HashVisit {
+    id: u64
+    next: u64 = 0
+}
+
+priv fn visiting_hash(vm: Vm, id: u64) -> bool {
+    for visit in vm.hash_visits {
+        if visit.id == id { return true }
+    }
+    false
+}
+
+priv fn remove_hash_pair(mut vm: Vm, id: u64, pos: u64) {
+    for i in 0..vm.hash_visits.len() {
+        if vm.hash_visits[i].id == id && pos < vm.hash_visits[i].next {
+            vm.hash_visits[i].next -= 2
+        }
+    }
+    let _ = vm.heap.cells[id].items.remove(pos + 1) ?? .Nil
+    let _ = vm.heap.cells[id].items.remove(pos) ?? .Nil
+    if !vm.heap.cells[id].hashes.is_empty() { let _ = vm.heap.cells[id].hashes.remove(pos/2) ?? 0 }
+    let cap = vm.heap.cells[id].bins.len()
+    dict_reindex(mut vm.heap, id, cap)
+}
+
+// Rebuilding a filtered table retains the original keys in insertion order.
+// Match identities without invoking a user-defined #hash or #eql? again.
+priv fn retain_hash_entries(mut vm: Vm, id: u64, src: u64) {
+    for i in 0..vm.hash_visits.len() {
+        if vm.hash_visits[i].id != id { continue }
+        let stop = std.num.min(vm.hash_visits[i].next, vm.heap.cells[id].items.len())
+        let pos: u64 = 0
+        let kept: u64 = 0
+        while pos < stop && kept < vm.heap.cells[src].items.len() {
+            if same_object(vm.heap.cells[id].items[pos], vm.heap.cells[src].items[kept]) { kept += 2 }
+            pos += 2
+        }
+        vm.hash_visits[i].next = kept
+    }
+    copy_hash_table(mut vm.heap, id, src)
+}
+
+priv fn split_hash_pair(vm: Vm, block: Value) -> bool {
+    let .Proc(p) = block else { return false }
+    if vm.heap.cells[p].callback != .Ruby || vm.heap.cells[p].flag { return false }
+    let fun = vm.code.functions[vm.heap.cells[p].meta]
+    fun.is_block && fun.unpack && fun.required == 2 && fun.positional == 2 && fun.post == 0 &&
+      fun.rest == NO_SLOT && fun.keyword_rest == NO_SLOT && fun.keywords.is_empty() && fun.block == NO_SLOT
+}
+
+priv fn walk_hash(mut vm: Vm, id: u64, name: str, args: [Value], block: Value, visit: u64) -> Value needs { RubyRuntime } {
+    let memo = name == "each_with_object"
+    let indexed = name == "each_with_index"
+    let keys = name == "each_key"
+    let values = name == "each_value"
+    let pair = !memo && !indexed && !keys && !values
+    let split = pair && split_hash_pair(vm, block)
+    let first = arg_at(args, 0)
+    let index: i64 = 0
+    let top = vm.roots.len()
+    vm.roots.push(.Nil)
+    while vm.hash_visits[visit].next < vm.heap.cells[id].items.len() {
+        let pos = vm.hash_visits[visit].next
+        vm.hash_visits[visit].next += 2
+        let key = vm.heap.cells[id].items[pos]
+        let value = vm.heap.cells[id].items[pos+1]
+        if split {
+            let _ = call_block(mut vm, block, [key, value])
+        } else {
+            let item = if keys { key } else if values { value } else { array_value(mut vm.heap, [key, value]) }
+            vm.roots[top] = item
+            let _ = if memo { call_block(mut vm, block, [item, first]) }
+                else if indexed { call_block(mut vm, block, [item, .Int(index)]) }
+                else { call_block(mut vm, block, [item]) }
+        }
+        if vm.signal.kind != .Normal { break }
+        index += 1
+    }
+    vm.roots.truncate(top)
+    if vm.signal.kind != .Normal { return .Nil }
+    if memo { first } else { .Hash(id) }
+}
+
+// Hash predicates receive two arguments, unlike each's single entry.
+// Apply destructive removals immediately so early exits keep the changes.
+priv fn select_hash(mut vm: Vm, id: u64, name: str, block: Value, visit: u64) -> Value needs { RubyRuntime } {
+    let destructive = name is "delete_if" | "keep_if" | "select!" | "filter!" | "reject!"
+    let exclude = name is "reject" | "reject!" | "delete_if"
+    if destructive && vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
+    let n = vm.heap.cells[id].items.len()
+    let identity = vm.heap.cells[id].identity
+    let dest = if destructive { id } else { alloc(mut vm.heap, Cell { identity }) }
+    let base = vm.roots.len()
+    vm.roots.push(.Hash(dest))
+    vm.roots.push(.Nil)
+    vm.roots.push(.Nil)
+    while vm.hash_visits[visit].next < vm.heap.cells[id].items.len() {
+        let pos = vm.hash_visits[visit].next
+        vm.hash_visits[visit].next += 2
+        let key = vm.heap.cells[id].items[pos]
+        let value = vm.heap.cells[id].items[pos+1]
+        vm.roots[base+1] = key
+        vm.roots[base+2] = value
+        let code: Option<u64> = if !destructive && !vm.heap.cells[id].hashes.is_empty() {
+            .Some(stored_hash(vm.heap, id, pos))
+        } else { .None }
+        let keep = truth(call_block(mut vm, block, [key, value])) != exclude
+        if vm.signal.kind != .Normal { break }
+        if keep && !destructive {
+            dict_store(mut vm.heap, dest, key, value, HashSlot { pos: NO_SLOT, code })
+        } else if !keep && destructive {
+            // The block itself may have deleted this or a preceding key.
+            let after = vm.hash_visits[visit].next
+            if after >= 2 && after <= vm.heap.cells[id].items.len() &&
+               same_object(vm.heap.cells[id].items[after-2], key) {
+                if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
+                remove_hash_pair(mut vm, id, after - 2)
+            }
+        }
+    }
+    vm.roots.truncate(base)
+    if vm.signal.kind != .Normal { return .Nil }
+    if destructive && name.ends_with("!") && n == vm.heap.cells[id].items.len() { return .Nil }
+    .Hash(dest)
+}
+
+priv fn hash_iteration(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let simple = name is "each" | "each_pair" | "each_key" | "each_value" | "each_with_index" | "each_with_object"
+    let filter = name is "select" | "filter" | "reject" | "delete_if" | "keep_if" | "select!" | "filter!" | "reject!"
+    if (filter || (simple && name != "each_with_object" && name != "each_with_index")) && !args.is_empty() {
+        return wrong_count(mut vm, args.len(), 0)
+    }
+    if block == .Nil && (simple || filter || name == "reverse_each") { return enumerator(mut vm, .Hash(id), name, args) }
+    if name == "each_with_index" && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if name == "reverse_each" {
+        // Enumerable#reverse_each finishes reading its source before yielding.
+        let rows = user_enumerate(mut vm, .Hash(id), "to_a", [], .Nil)
+        if vm.signal.kind != .Normal { return .Nil }
+        vm.roots.push(rows)
+        let _ = walk_array(mut vm, cell_id(rows), name, block)
+        return .Hash(id)
+    }
+    let depth = vm.hash_visits.len()
+    vm.hash_visits.push(HashVisit { id })
+    let result = if simple { walk_hash(mut vm, id, name, args, block, depth) }
+                 else if filter { select_hash(mut vm, id, name, block, depth) }
+                 else { enumerate_items(mut vm, .Hash(id), name, args, block, depth) }
+    vm.hash_visits.truncate(depth)
+    result
+}
+
+test "nested hash walks preserve insertion order during deletion, shift, and clear" {
+    let result = eval("""
+        h = { x: 1, y: 2, z: 3 }
+        p h.each_pair.map { |k,v| [k, h.shift] }
+        p h
+        h = { x: 1, y: 2, z: 3 }
+        r = []
+        h.each_with_index do |(k,v),i|
+          r << [k,i]
+          h.each_key { |inner| h.delete(inner) if inner == k }
+        end
+        p r
+        p h
+        h = {a: nil, b: 2, c: 3}
+        p h.each_with_object([]) { |entry,o| o << entry; h.compact!; GC.start }
+        p h.map { |k,v| h.clear; k }
+        h = {a: 1, b: 2, c: 3}
+        p h.find_index { |k,v| h.delete(k); k == :c }
+        p [h.shift, Hash.new(4).shift, Hash.new { raise }.shift]
+        """)?
+    assert result.err == ""
+    assert result.out == "[[:x, [:x, 1]], [:y, [:y, 2]], [:z, [:z, 3]]]\n{}\n[[:x, 0], [:y, 1], [:z, 2]]\n{}\n[[:a, nil], [:b, 2], [:c, 3]]\n[:b]\n2\n[nil, nil, nil]\n"
+}
+
+test "hash updates are visible but adding keys and rebuilding are forbidden during iteration" {
+    let result = eval("""
+        h = {a: 1, b: 2}
+        p h.map { |k,v| h[:b] = 3; v }
+        [-> { h[:c] = 3 }, -> { h.merge!(c: 3) }, -> { h.rehash }, -> { h.compare_by_identity }].each do |f|
+          begin
+            h.each { f.call }
+          rescue RuntimeError => e
+            p e.message
+          end
+        end
+        h.each { break }
+        h[:c] = 4
+        p h.keys
+        p Hash.instance_method(:each) == Hash.instance_method(:each_pair)
+        """)?
+    assert result.err == ""
+    assert result.out == "[1, 3]\n\"can't add a new key into hash during iteration\"\n\"can't add a new key into hash during iteration\"\n\"rehash during iteration\"\n\"compare_by_identity during iteration\"\n[:a, :b, :c]\ntrue\n"
+}
+
+test "hash filters yield two arguments and keep removals before a break" {
+    let result = eval("""
+        h = {a: 1, b: 2, c: 3}
+        p h.delete_if { |k,v| break :stop if k == :c; true }
+        p h.keys
+        p h.select! { true }
+        h = Hash.new(42).compare_by_identity
+        h[:a] = 1
+        h[:b] = 2
+        out = h.filter(&->(k,v) { h.delete(k) if k == :a; v == 1 })
+        p [out.to_a, out.default, out.compare_by_identity?, h.to_a]
+        p h.each_pair.class
+        """)?
+    assert result.err == ""
+    assert result.out == ":stop\n[:c]\nnil\n[[[:a, 1]], nil, true, [[:b, 2]]]\nEnumerator\n"
+}
