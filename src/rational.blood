@@ -167,6 +167,10 @@ priv fn ratio_op(mut vm: Vm, op: Op, a: Value, b: Value) -> Value {
 }
 
 priv fn ratio_round(mut vm: Vm, v: Value, name: str, places: i64) -> Value {
+    ratio_round_mode(mut vm, v, name, places, .Up)
+}
+
+priv fn ratio_round_mode(mut vm: Vm, v: Value, name: str, places: i64, half: HalfMode) -> Value {
     if places > 100000 || places < -100000 { return too_large(mut vm) }
     let x = ratio_parts(vm.heap, v)
     if places > 0 { x.n = x.n.mul(ten_power(places.to_u64())) }
@@ -175,8 +179,13 @@ priv fn ratio_round(mut vm: Vm, v: Value, name: str, places: i64) -> Value {
     let n = qr.0.clone()
     if !qr.1.is_zero() {
         let neg = x.n.is_neg()
-        if (name == "floor" && neg) || (name == "ceil" && !neg) ||
-           (name == "round" && qr.1.abs().shl(1) >= x.d) {
+        let away = false
+        if name == "round" {
+            let twice = qr.1.abs().shl(1)
+            away = twice > x.d || (twice == x.d && (half == .Up ||
+                (half == .Even && n.to_i64_wrapping() % 2 != 0)))
+        }
+        if (name == "floor" && neg) || (name == "ceil" && !neg) || away {
             n = n.add(std.bigint.BigInt.from_i64(if neg { -1 } else { 1 }))
         }
     }
@@ -200,6 +209,7 @@ priv fn rational_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Op
     }
     if name == "numerator" || name == "denominator" {
         if recv is .Int(_) | .Big(_) { return .Some(if name == "numerator" { recv } else { .Int(1) }) }
+        if recv is .Float(f) && !f.is_finite() { return .Some(if name == "numerator" { recv } else { .Int(1) }) }
         let ratio = to_ratio(mut vm, recv)
         let .Rational(i) = ratio else { return .Some(.Nil) }
         return .Some(vm.heap.cells[i].items[if name == "numerator" { 0u64 } else { 1u64 }])
@@ -214,8 +224,8 @@ priv fn rational_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Op
         if vm.signal.kind != .Normal { return .Some(.Nil) }
         return .Some(ratio_round(mut vm, q, "floor", 0))
     }
-    if recv is .Rational(_) && name is "floor" | "ceil" | "round" | "truncate" | "to_i" | "to_int" {
-        return .Some(ratio_round(mut vm, recv, name, int_or(first, 0)))
+    if recv is .Rational(_) && name is "to_i" | "to_int" {
+        return .Some(ratio_round(mut vm, recv, name, 0))
     }
     .None
 }

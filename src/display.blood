@@ -38,7 +38,23 @@ priv fn format_float(f: f64) -> str {
     if f.is_infinite() { return if f < 0.0 { "-Infinity" } else { "Infinity" } }
     let s = ""
     std.text.push_f64_shortest(mut s, f)
-    if !s.contains(".") && !s.contains("e") { s.push(".0") }
+    // Ruby prints a fractional part on integral mantissas and always
+    // prints a signed exponent with at least two digits.
+    if s.contains("e") || ((f >= 1e15 || f <= -1e15) && f.floor() == f) {
+        let num = short_digits(if f < 0.0 { -f } else { f })
+        let digits = num.digits
+        let exp = num.point - 1
+        let magnitude = if exp < 0 { -exp } else { exp }
+        let result = if f < 0.0 { "-" } else { "" }
+        result.push(digits[..1])
+        result.push(".")
+        if digits.len() == 1 { result.push("0") } else { result.push(digits[1..]) }
+        result.push(if exp < 0 { "e-" } else { "e+" })
+        if magnitude < 10 { result.push("0") }
+        result.push("$magnitude")
+        return result
+    }
+    if !s.contains(".") { s.push(".0") }
     s
 }
 

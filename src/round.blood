@@ -1,0 +1,137 @@
+namespace blood_ruby
+
+@derive(std.Eq)
+priv enum HalfMode { Up, Down, Even }
+
+// Float#to_i and Kernel.Integer must agree even when the significand
+// represents an integer larger than the VM's signed register.
+priv fn float_integer(mut vm: Vm, x: f64) -> Value {
+    if !x.is_finite() { return problem(mut vm, "FloatDomainError", format_float(x)) }
+    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { return .Int(x.to_i64()) }
+    let v = to_ratio(mut vm, .Float(x))
+    ratio_round(mut vm, v, "truncate", 0)
+}
+
+priv fn number_round(mut vm: Vm, value: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let half = HalfMode.Up
+    let n = args.len()
+    if name == "round" && n > 0 && args[n-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        n -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let key = vm.heap.cells[h].items[2*i]
+            if !(key is .Symbol(k) && vm.code.names[k] == "half") {
+                let option = show_value(vm, key, true)
+                return problem(mut vm, "ArgumentError", "unknown keyword: $option")
+            }
+            let v = vm.heap.cells[h].items[2*i+1]
+            if v == .Nil { continue }
+            let label = show_value(vm, v, false)
+            half = match label.lower() {
+                "up" => .Up, "down" => .Down, "even" => .Even,
+                _ => return problem(mut vm, "ArgumentError", "invalid rounding mode: $label"),
+            }
+        }
+    }
+    if n > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $n, expected 0..1)") }
+    if value is .Rational(_) && n > 0 && !(args[0] is .Int(_) | .Big(_)) {
+        return problem(mut vm, "TypeError", "not an integer")
+    }
+    let digits = if n == 0 { Value.Int(0) } else { implicit_int(mut vm, args[0]) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let .Int(places) = digits else { return too_large(mut vm) }
+    if places < -2147483648 || places > 2147483647 { return too_large(mut vm) }
+    if value is .Float(x) {
+        if places > 0 {
+            if x == 0.0 { return value }
+            if !x.is_finite() {
+                if name == "round" || places < 15 || places >= 18 { return value }
+                return problem(mut vm, "FloatDomainError", format_float(x))
+            }
+            // Conservative binary bounds avoid scaling to infinity or
+            // allocating a power of ten for an enormous precision.
+            let exponent = ((x.to_bits() >> 52) & 2047).to_i64() - 1022
+            if exponent == -1022 {
+                exponent = ((x * 9007199254740992.0).to_bits() >> 52 & 2047).to_i64() - 1075
+            }
+            let digits_left = if exponent > 0 { exponent / 4 } else { exponent / 3 - 1 }
+            if places + digits_left >= 17 { return value }
+            if exponent < 0 && places < (-exponent) / 4 &&
+               (name is "round" | "truncate" || (name == "ceil" && x < 0.0) || (name == "floor" && x > 0.0)) {
+                return .Float(0.0)
+            }
+            if places < 15 { return .Float(round_float(x, places, name, half)) }
+            let fraction = to_ratio(mut vm, value)
+            let rounded = ratio_round_mode(mut vm, fraction, name, places, half)
+            if vm.signal.kind != .Normal { return .Nil }
+            return .Float(floating(vm.heap, rounded))
+        }
+        if !x.is_finite() { return problem(mut vm, "FloatDomainError", format_float(x)) }
+        if places == 0 {
+            if name == "truncate" { return float_integer(mut vm, x) }
+            return float_integer(mut vm, round_float(x, 0, name, half))
+        }
+        if places < -308 && (name is "round" | "truncate" || x == 0.0 ||
+                (name == "ceil" && x < 0.0) || (name == "floor" && x > 0.0)) { return .Int(0) }
+        let integer = if name == "ceil" { x.ceil() } else if name == "floor" { x.floor() } else { x }
+        let base = float_integer(mut vm, integer)
+        return ratio_round_mode(mut vm, base, name, places, half)
+    }
+    if (value is .Int(_) | .Big(_)) && places >= 0 { return value }
+    if value is .Rational(_) && places > 100000 { return value }
+    ratio_round_mode(mut vm, value, name, places, half)
+}
+
+priv fn round_float(x: f64, places: i64, name: str, half: HalfMode) -> f64 {
+    if !x.is_finite() || x == 0.0 || places > 308 { return x }
+    let ten: f64 = 10.0
+    let scale = if places == 0 { 1.0 } else { ten.pow(places.to_f64()) }
+    let y = x * scale
+    if !y.is_finite() || y >= 4503599627370496.0 || y <= -4503599627370496.0 { return x }
+    if name == "floor" || (name == "truncate" && x > 0.0) {
+        let units = y.floor()
+        let next = (units + 1.0) / scale
+        return if next <= x { next } else { units / scale }
+    }
+    if name == "ceil" || name == "truncate" { return y.ceil() / scale }
+
+    // Multiplication by a power of ten can move a value by one ULP
+    // across the midpoint. Compare the input to the unscaled midpoint.
+    let magnitude = if x < 0.0 { -x } else { x }
+    let whole = (if y < 0.0 { -y } else { y }).floor()
+    let boundary = (whole + 0.5) / scale
+    let up = magnitude > boundary
+    if half == .Up { up = up || magnitude == boundary || magnitude * scale - whole >= 0.5 }
+    let result = (if up { whole + 1.0 } else { whole }) / scale
+    if half == .Even {
+        // Keep the fractional multiplication separate. Near an integer
+        // it can be just below the next unit even when y looks integral.
+        let scaled_fraction = (magnitude - magnitude.floor()) * scale
+        let tail = scaled_fraction - scaled_fraction.floor()
+        let base = magnitude.floor() * scale + scaled_fraction.floor()
+        let tie = tail == 0.5 || magnitude >= (base + 0.5) / scale
+        let increment = tail > 0.5 || (tie && base.to_i64() % 2 != 0)
+        result = (if increment { base + 1.0 } else { base }) / scale
+    }
+    if half == .Down && result == 0.0 && magnitude * scale >= 0.5 { return 0.0 }
+    if x < 0.0 { -result } else { result }
+}
+
+
+test "numeric rounding preserves wide integers, decimal ties and float limits" {
+    let result = eval("""
+        p [1e15,1e-5,1.0.to_s.encoding.name, (2.0**63).to_i, 1.0e20.ceil(-20)]
+        p [0.345.floor(4), 767573.187585.round(5, half: :even), 12.345678.round(3.999)]
+        p [5.5.round(half: :down), (-2.5).round(half: :even), 25.round(-1, half: :even)]
+        p [Rational(35,100).round(1, half: :even), 1.0.divmod(0.1).first, (-21.0 % 4.0)]
+        i = (1<<100) + 1
+        p [i > 2.0**100, i == 2.0**100, Float::INFINITY > 2**1100, 1.fdiv(10**323)]
+        p [(8 * 10**342).fdiv(9 * 10**342), (10**100+1).truncate(-3) == 10**100]
+        begin
+          Float::NAN.to_i
+        rescue FloatDomainError => e
+          puts e.message
+        end
+        """)?
+    assert result.err == ""
+    assert result.out == "[1.0e+15, 1.0e-05, \"US-ASCII\", 9223372036854775808, 100000000000000000000]\n[0.345, 767573.18758, 12.346]\n[5, -2, 20]\n[(2/5), 9, 3.0]\n[true, false, true, 1.0e-323]\n[0.8888888888888888, true]\nNaN\n"
+}

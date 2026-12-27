@@ -276,15 +276,16 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
             }
             if name == "to_s" && recv is .Big(id) && first is .Int(base) {
                 if base < 2 || base > 36 { return problem(mut vm, "ArgumentError", "invalid radix") }
-                let s = vm.heap.cells[id].large.to_str_radix(base.to_u32())
-                return string_value(mut vm.heap, s)
+                let text = vm.heap.cells[id].large.to_str_radix(base.to_u32())
+                return .String(alloc(mut vm.heap, Cell { text, encoding: .Ascii }))
             }
             if name == "to_s" && recv is .Int(n) && first is .Int(base) {
                 if base < 2 || base > 36 { return problem(mut vm, "ArgumentError", "invalid radix") }
-                return string_value(mut vm.heap, integer_text(n, base.to_u64()))
+                return .String(alloc(mut vm.heap, Cell { text: integer_text(n, base.to_u64()), encoding: .Ascii }))
             }
             if custom_complex(vm.heap, recv) { return complex_display(mut vm, recv, name) }
             let text = show_value(vm, recv, name == "inspect")
+            if numeric(recv) { return .String(alloc(mut vm.heap, Cell { text, encoding: .Ascii })) }
             return string_value(mut vm.heap, text)
         },
         "nil?" => { return boolean(recv == .Nil) },
@@ -367,6 +368,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         let items = vm.heap.cells[i].items.clone()
         return array_value(mut vm.heap, items)
     }
+    if recv is .Range(i) && name == "bsearch" { return search_range(mut vm, i, args, block) }
     if recv is .Range(i) && (name == "step" || name == "%") { return range_step(mut vm, i, name, args, block) }
     if name == "step" && numeric(recv) { return numeric_step(mut vm, recv, args, block) }
     if recv is .Object(i) && vm.heap.cells[i].klass == vm.sequence_class {

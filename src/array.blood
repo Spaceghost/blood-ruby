@@ -31,6 +31,7 @@ priv fn flatten_array(vm: Vm, id: u64, depth: i64, mut path: Vec<u64>, mut out: 
 
 priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.Array(id)
+    if name is "bsearch" | "bsearch_index" { return search_array(mut vm, id, name, args, block) }
     if name == "values_at" { return array_values_at(mut vm, id, args) }
     if name == "transpose" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }

@@ -1,0 +1,154 @@
+namespace blood_ruby
+
+// Boolean search remembers a true result while looking for an earlier
+// one. Numeric search stops only on zero and never remembers a miss.
+@derive(std.Eq)
+priv enum SearchAction { Lower, Higher, Remember, Found }
+
+priv fn search_action(mut vm: Vm, block: Value, item: Value) -> SearchAction needs { RubyRuntime } {
+    let answer = call_block(mut vm, block, [item])
+    if vm.signal.kind != .Normal { return .Found }
+    if answer == .True { return .Remember }
+    if answer is .False | .Nil { return .Higher }
+    let direction: i64 = 2
+    if numeric(answer) {
+        direction = compare_values(vm.heap, answer, .Int(0), 0)
+    } else if inherits(vm, class_of(vm, answer), NUMERIC_CLASS) {
+        let sign = send_named(mut vm, answer, "<=>", [.Int(0)])
+        if vm.signal.kind != .Normal { return .Found }
+        if numeric(sign) { direction = compare_values(vm.heap, sign, .Int(0), 0) }
+    } else {
+        let _ = problem(mut vm, "TypeError", "wrong argument type ${class_name(vm, answer)} (must be numeric, true, false or nil)")
+        return .Found
+    }
+    if direction == 2 {
+        let _ = problem(mut vm, "ArgumentError", "comparison of ${class_name(vm, answer)} with 0 failed: comparator returned nil")
+    }
+    if direction == 1 { .Higher } else if direction == -1 { .Lower } else { .Found }
+}
+
+priv fn search_array(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if block == .Nil { return enumerator(mut vm, .Array(id), name, []) }
+    let size = vm.heap.cells[id].items.len()
+    let lo: u64 = 0
+    let hi = size
+    let best = size
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        // A block can replace, grow or shrink the original array.
+        let item = arg_at(vm.heap.cells[id].items, mid)
+        let action = search_action(mut vm, block, item)
+        if vm.signal.kind != .Normal { return .Nil }
+        match action {
+            .Higher => lo = mid + 1,
+            .Lower => hi = mid,
+            .Remember => { best = mid; hi = mid },
+            .Found => { best = mid; break },
+        }
+    }
+    if best == size { return .Nil }
+    if name == "bsearch_index" { return .Int(best.to_i64()) }
+    arg_at(vm.heap.cells[id].items, best)
+}
+
+// Negative floats map to the negated magnitude bits, so adjacent doubles
+// are adjacent integers and the two representations of zero share a key.
+priv fn search_float_key(x: f64) -> std.bigint.BigInt {
+    let bits = if x < 0.0 { -(-x).to_bits().to_i64() } else if x == 0.0 { 0 } else { x.to_bits().to_i64() }
+    std.bigint.BigInt.from_i64(bits)
+}
+
+priv fn search_point(mut vm: Vm, key: std.bigint.BigInt, floats: bool) -> Value {
+    if !floats { return large_value(mut vm.heap, key.clone()) }
+    let bits = key.to_i64_checked() ?? 0
+    if bits < 0 { .Float(-std.f64.from_bits((-bits).to_u64())) } else { .Float(std.f64.from_bits(bits.to_u64())) }
+}
+
+priv fn search_interval(mut vm: Vm, move lo: std.bigint.BigInt, move hi: std.bigint.BigInt, floats: bool, block: Value) -> Value needs { RubyRuntime } {
+    let top = vm.roots.len()
+    vm.roots.push(.Nil)
+    vm.roots.push(.Nil)
+    let unit = std.bigint.BigInt.one()
+    while lo <= hi {
+        // Across zero Ruby rounds the signed sum towards zero. For
+        // same-sign endpoints halve the non-negative distance instead.
+        let mid = if lo.is_neg() && !hi.is_neg() && lo.abs() > hi {
+            lo.abs().sub(hi).shr(1).neg()
+        } else { lo.add(hi.sub(lo).shr(1)) }
+        let item = search_point(mut vm, mid, floats)
+        vm.roots[top+1] = item
+        let action = search_action(mut vm, block, item)
+        if vm.signal.kind != .Normal { break }
+        match action {
+            .Found => { vm.roots[top] = item; break },
+            .Remember => { vm.roots[top] = item; hi = mid.sub(unit) },
+            .Lower => hi = mid.sub(unit),
+            .Higher => lo = mid.add(unit),
+        }
+    }
+    let answer = vm.roots[top]
+    vm.roots.truncate(top)
+    answer
+}
+
+priv fn search_unbounded(mut vm: Vm, start: Value, ascending: bool, block: Value) -> Value needs { RubyRuntime } {
+    // Probe exponentially farther from the last point until a finite
+    // interval brackets the answer. Never materialize the range.
+    let edge = wide(vm.heap, start)
+    let step = std.bigint.BigInt.one()
+    while step.bit_len() < std.bigint.MAX_LIMBS * 64 {
+        let next = if ascending { edge.add(step) } else { edge.sub(step) }
+        let item = large_value(mut vm.heap, next.clone())
+        let top = vm.roots.len()
+        vm.roots.push(item)
+        let action = search_action(mut vm, block, item)
+        vm.roots.truncate(top)
+        if vm.signal.kind != .Normal { return .Nil }
+        if action == .Found { return item }
+        if ascending && action != .Higher { return search_interval(mut vm, edge, next, false, block) }
+        if !ascending && action == .Higher { return search_interval(mut vm, next, edge, false, block) }
+        edge = next
+        step = step.shl(1)
+    }
+    too_large(mut vm)
+}
+
+priv fn search_range(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    let first = vm.heap.cells[id].items[0]
+    let last = vm.heap.cells[id].items[1]
+    let exclusive = vm.heap.cells[id].flag
+    let floats = first is .Float(_) || last is .Float(_)
+    let ints = (first is .Int(_) | .Big(_) | .Nil) && (last is .Int(_) | .Big(_) | .Nil)
+    if (first == .Nil && last == .Nil) || (!ints && !floats) {
+        return problem(mut vm, "TypeError", "can't do binary search for ${class_name(vm, first)}")
+    }
+    if block == .Nil { return enumerator(mut vm, .Range(id), "bsearch", []) }
+    if !floats && last == .Nil { return search_unbounded(mut vm, first, true, block) }
+    if !floats && first == .Nil { return search_unbounded(mut vm, last, false, block) }
+    let lo = if floats {
+        search_float_key(if first == .Nil { -std.f64.INFINITY } else { floating(vm.heap, first) })
+    } else { wide(vm.heap, first) }
+    let hi = if floats {
+        search_float_key(if last == .Nil { std.f64.INFINITY } else { floating(vm.heap, last) })
+    } else { wide(vm.heap, last) }
+    if exclusive { hi = hi.sub(std.bigint.BigInt.one()) }
+    search_interval(mut vm, lo, hi, floats, block)
+}
+
+
+test "binary search yields candidates across arrays, open ranges and floats" {
+    let result = eval("""
+        r = [-4, 0, 1, 2, 2, 8]
+        p [r.bsearch { |n| n >= 2 }, r.bsearch_index { |n| n >= 2 }]
+        p [r.bsearch { |n| 8 <=> n }, r.bsearch { |n| -7 <=> n }, r.bsearch { break :done }]
+        p [r.bsearch.size, r.bsearch_index.each { |n| n == 8 }]
+        p [(..7).bsearch { |n| n >= -9 }, (8..).bsearch { |n| n >= 10 }]
+        p (-(1<<110)..(1<<110)).bsearch { |n| n >= (1<<100)+1 }
+        p [(0.0..1.0).bsearch { |n| n > 0.5 } == 0.5.next_float, (-1.0...0.0).bsearch { |n| n == 0.0 }]
+        p [(0.0.next_float.prev_float).to_s, (-0.0).prev_float, Float::INFINITY.prev_float == Float::MAX]
+        """)?
+    assert result.err == ""
+    assert result.out == "[2, 3]\n[8, nil, :done]\n[nil, 5]\n[-9, 10]\n1267650600228229401496703205377\n[true, nil]\n[\"0.0\", -5.0e-324, true]\n"
+}

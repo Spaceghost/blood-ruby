@@ -51,7 +51,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              capitalize! swapcase! casecmp casecmp? center ljust rjust to_r to_c
             """,
         "Array" => """
-             pack product transpose values_at assoc rassoc sort_by! length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
+             pack product transpose values_at bsearch bsearch_index assoc rassoc sort_by! length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
              delete include? first last clear sort reverse replace concat <<
             """,
         "File" => """
@@ -72,11 +72,11 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Enumerator::ArithmeticSequence" => " begin end step exclude_end? size last ",
         "Enumerator" => " size each with_index with_object ",
         "Enumerable" =>  " to_h entries first take drop member? map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
-        "Range" => " begin end exclude_end? each include? to_a step % ",
+        "Range" => " bsearch begin end exclude_end? each include? to_a step % ",
         "Complex" => " + - * / ** -@ <=> == eql? abs abs2 angle arg coerce conj conjugate denominator fdiv finite? hash imag imaginary infinite? inspect magnitude numerator phase polar quo rationalize real real? rect rectangular to_c to_f to_i to_r to_s ",
         "Numeric" => " step i to_c real? real imag imaginary rect rectangular polar conj conjugate arg angle phase quo fdiv numerator denominator coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",
         "Integer" => " size chr bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ next pred upto downto ",
-        "Float" => " to_i to_f nan? finite? infinite? ceil floor round ",
+        "Float" => " to_i to_f next_float prev_float nan? finite? infinite? ceil floor round ",
         "Symbol" => " empty? size length name id2name to_s to_sym intern to_proc [] slice upcase downcase capitalize swapcase succ next start_with? end_with? match match? =~ casecmp casecmp? encoding == === <=> ",
         "Proc" => " call refined yield [] arity parameters source_location lambda? to_proc curry ruby2_keywords ",
         "Fiber" => " resume alive? blocking? storage storage= raise kill ",

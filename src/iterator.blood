@@ -42,7 +42,7 @@ priv fn enumerator_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
     if name == "step" && numeric(source) && args.len() == 2 {
         return step_count(mut vm, StepSpec { first: source, limit: args[0], by: args[1] })
     }
-    if name is "find" | "take_while" | "drop_while" { return .Nil }
+    if name is "find" | "take_while" | "drop_while" | "bsearch" | "bsearch_index" { return .Nil }
     let n: i64 = 0
     if iteration(vm, source, name, args) is .Some(it) {
         if it.source == .Strings || it.count > std.i64.MAX.to_u64() { return .Nil }

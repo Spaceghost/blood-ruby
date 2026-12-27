@@ -181,10 +181,8 @@ priv fn equal_pair(h: Heap, a: Value, b: Value, depth: u64, mut path: Vec<(u64,u
         return compare_values(h, a, b, depth + 1) == 0
     }
     if a is .Big(i) && b is .Big(j) { return h.cells[i].large == h.cells[j].large }
-    if a is .Big(i) && b is .Float(f) { return h.cells[i].large.to_f64() == f }
-    if b is .Big(i) && a is .Float(f) { return h.cells[i].large.to_f64() == f }
-    if a is .Int(i) && b is .Float(f) { return i.to_f64() == f }
-    if b is .Int(i) && a is .Float(f) { return i.to_f64() == f }
+    if (a is .Int(_) | .Big(_)) && b is .Float(f) { return integer_float_order(h, a, f) == 0 }
+    if (b is .Int(_) | .Big(_)) && a is .Float(f) { return integer_float_order(h, b, f) == 0 }
     if a is .String(i) && b is .String(j) { return h.cells[i].octets == h.cells[j].octets && h.cells[i].text == h.cells[j].text &&
         (h.cells[i].encoding == h.cells[j].encoding || h.cells[i].text.is_ascii()) }
     if a is .Object(i) && b is .Object(j) {

@@ -1,0 +1,111 @@
+namespace blood_ruby
+
+// Convert an integer ratio to the nearest binary64 without first rounding
+// either operand to a float. Carry the remainder through the single final
+// rounding, including when the result is subnormal.
+priv fn ratio_float(numerator: std.bigint.BigInt, denominator: std.bigint.BigInt) -> f64 {
+    if numerator.is_zero() || denominator.is_zero() {
+        return numerator.to_f64() / denominator.to_f64()
+    }
+    let negative = numerator.is_neg() != denominator.is_neg()
+    let n = numerator.abs()
+    let d = denominator.abs()
+    let exponent = n.bit_len().to_i64() - d.bit_len().to_i64()
+    if exponent > 1024 { return if negative { -std.f64.INFINITY } else { std.f64.INFINITY } }
+    if exponent < -1075 { return if negative { -0.0 } else { 0.0 } }
+    if exponent >= 0 {
+        if n < d.shl(exponent.to_u64()) { exponent -= 1 }
+    } else if n.shl((-exponent).to_u64()) < d { exponent -= 1 }
+    if exponent > 1023 { return if negative { -std.f64.INFINITY } else { std.f64.INFINITY } }
+    if exponent < -1022 { exponent = -1022 }
+    let shift = 52 - exponent
+    if shift > 0 { n = n.shl(shift.to_u64()) } else { d = d.shl((-shift).to_u64()) }
+    let qr = n.div_rem(d) catch { std.DivByZero { .. } => { return std.f64.NAN } }
+    let mantissa = qr.0.to_u64_checked() ?? 0
+    let twice = qr.1.shl(1)
+    if twice > d || (twice == d && (mantissa & 1) != 0) { mantissa += 1 }
+    // Leave the implicit bit in the mantissa. Addition carries it into
+    // the exponent and handles rounding across a power of two.
+    let result = std.f64.from_bits(((exponent + 1022).to_u64() << 52) + mantissa)
+    if negative { -result } else { result }
+}
+
+// CRuby reduces the integer pair first. When the divisor fits in its
+// immediate representation it can use hardware division. The scaled
+// big-divisor path retains two 32-bit limbs of the denominator.
+priv fn integer_fdiv(a: std.bigint.BigInt, b: std.bigint.BigInt, reduced: bool) -> f64 {
+    if b.is_zero() || a.is_zero() { return a.to_f64() / b.to_f64() }
+    let n = a.clone()
+    let d = b.clone()
+    if !reduced {
+        let gcd = integer_gcd(n, d)
+        if gcd != std.bigint.BigInt.one() {
+            n = n.div(gcd) ?? std.bigint.BigInt.zero()
+            d = d.div(gcd) ?? std.bigint.BigInt.one()
+        }
+    }
+    if d.bit_len() <= 53 || (n.bit_len() > 62 && d.bit_len() <= 62) {
+        let x = ratio_float(n, std.bigint.BigInt.one())
+        if x.is_finite() { return x / ratio_float(d, std.bigint.BigInt.one()) }
+    }
+    if d.bit_len() > 64 {
+        let shift = d.bit_len()-64
+        let high = d.abs().shr(shift).shl(shift)
+        d = if d.is_neg() { high.neg() } else { high }
+    }
+    ratio_float(n, d)
+}
+
+priv fn integer_float_order(h: Heap, n: Value, x: f64) -> i64 {
+    if x.is_nan() { return 2 }
+    if x.is_infinite() { return if x < 0.0 { 1 } else { -1 } }
+    if n is .Int(i) && i >= -9007199254740992 && i <= 9007199254740992 {
+        let y = i.to_f64()
+        return if y < x { -1 } else if y > x { 1 } else { 0 }
+    }
+    // A large integer's low bits can disappear if we convert it to a
+    // float. All floats of this magnitude have an integral significand.
+    let a = wide(h, n)
+    if x > -9007199254740992.0 && x < 9007199254740992.0 { return if a.is_neg() { -1 } else { 1 } }
+    let bits = x.to_bits()
+    let magnitude = std.bigint.BigInt.from_u64((bits & 0xfffffffffffff) | (1 << 52))
+    let b = magnitude.shl(((bits >> 52) & 2047) - 1075)
+    if x < 0.0 { b = b.neg() }
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+// Subtract aligned powers of two. A rounded quotient multiplied by the
+// divisor can lose the entire remainder for a large dividend.
+priv fn float_divmod(x: f64, y: f64) -> (f64, f64) {
+    if y == 0.0 || x.is_nan() || y.is_nan() || x.is_infinite() { return (x / y, std.f64.NAN) }
+    if x == 0.0 { return (x / y, x) }
+    let r = if x < 0.0 { -x } else { x }
+    let d = if y < 0.0 { -y } else { y }
+    if r >= d {
+        let unit = d
+        while unit <= r - unit { unit *= 2.0 }
+        loop {
+            if r >= unit { r -= unit }
+            if unit == d { break }
+            unit *= 0.5
+        }
+    }
+    if x < 0.0 { r = -r }
+    let q = ((x-r) / y).round()
+    if r*y < 0.0 { q -= 1.0; r += y }
+    (q, r)
+}
+
+priv fn coerce_division(mut vm: Vm, recv: Value, name: str, other: Value) -> Value needs { RubyRuntime } {
+    if vm.code.symbols.lookup("coerce") is .Some(sym) && find_method(vm, other, sym) is .Some(m) {
+        let pair = invoke_method(mut vm, m, other, [recv], .Nil)
+        if vm.signal.kind != .Normal { return .Nil }
+        if pair is .Array(id) && vm.heap.cells[id].items.len() == 2 {
+            let left = vm.heap.cells[id].items[0]
+            let right = vm.heap.cells[id].items[1]
+            if left != recv || right != other { return send_named(mut vm, left, name, [right]) }
+        }
+        return problem(mut vm, "TypeError", "coerce must return [x, y]")
+    }
+    problem(mut vm, "TypeError", "${class_name(vm, other)} can't be coerced into ${class_name(vm, recv)}")
+}

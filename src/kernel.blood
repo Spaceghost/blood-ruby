@@ -237,12 +237,7 @@ priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRunti
     if name == "Integer" {
         if first is .Int(_) | .Big(_) { return first }
         if first is .Rational(_) { return ratio_round(mut vm, first, "truncate", 0) }
-        if first is .Float(f) {
-            if !f.is_finite() { return problem(mut vm, "FloatDomainError", format_float(f)) }
-            if f >= -9223372036854775808.0 && f < 9223372036854775808.0 { return .Int(f.to_i64()) }
-            let v = to_ratio(mut vm, first)
-            return ratio_round(mut vm, v, "truncate", 0)
-        }
+        if first is .Float(f) { return float_integer(mut vm, f) }
         if first is .String(i) {
             let s = vm.heap.cells[i].text.clone()
             return string_integer(mut vm, s, int_or(arg_at(args, 1), 0), true)
