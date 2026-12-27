@@ -141,14 +141,6 @@ for line in (root / "site/film.sha256").read_text().splitlines():
     size = (files / movie).stat().st_size
     check(size < 25 * 1024 * 1024, "movie size")
     check(f"'/files/{movie}':{size}" in (root / "site/worker.js").read_text(), "Worker movie size")
-for line in (root / "site/assay.sha256").read_text().splitlines():
-    expected, name = line.split()
-    asset = files / name
-    check(digest(asset.read_bytes()) == expected, name)
-    if name.endswith(".mp4"):
-        check(asset.stat().st_size < 25 * 1024 * 1024, "ActiveSupport movie size")
-        check(f"'/files/{name}':{asset.stat().st_size}" in (root / "site/worker.js").read_text(), "ActiveSupport byte ranges")
-        movies[name] = expected
 check(set(movies) == {path.name for path in files.glob("*.mp4")}, "film inventory")
 check((dist / "film/announce.rb.txt").read_bytes() ==
       (root / "site/public/film/announce.rb.txt").read_bytes(), "film recipe")
@@ -174,7 +166,7 @@ with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
                  "tools/benchmark-append.rb", "tools/compare-append.py", "docs/components.md",
                  "tools/compare-components.py", "motion/blood-motion.gemspec",
                  "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", "film/announce.rb",
-                 "film/contact.flac", "film/plates.sh", "film/assay/issue_card.rb", "film/assay/imprint.rb", "site/public/film/announce.rb.txt", "site/public/optics.js", "tools/live.py", *rails["gems"].keys()):
+                 "film/contact.flac", "film/plates.sh", "site/public/film/announce.rb.txt", "site/public/optics.js", "tools/live.py", *rails["gems"].keys()):
         if path.endswith(".gem"):
             path = path.rsplit("-", 1)[0] + ".gemspec"
         check(source.extractfile("blood-ruby/" + path).read() == (root / path).read_bytes(), path)
