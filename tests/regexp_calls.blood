@@ -52,3 +52,21 @@ test "warmed substitutions support callback hash and frozen receivers" {
         p ["abc".gsub!(/c$/,""),"abc".gsub!("d","e")]
         "##, "\"xxyxx\"\n\"xyz\"\n\"aBc\"\n:frozen\n[\"ab\", nil]\n")?
 }
+test "collection keeps live matcher indices and remaps survivors after rules die" {
+    check_ruby(r##"
+        rules = (1..74).map { |n| Regexp.new("^id-#{n}-(.*)$") }
+        3.times { GC.start }
+        p [rules[56].match?("id-57-ok"), rules[8].match("id-9-ABC")[1]]
+        saved = [rules[12], rules[52], rules[73], rules[12].dup]
+        rules = nil
+        GC.start
+        p saved.map { |rule| rule.match?("id-13-tag") }
+        p saved[1].match("id-53-tail")[1]
+        3.times do |i|
+          70.times { |n| Regexp.new("^extra-#{n+i}$") }
+          GC.start
+          p saved[2].match("id-74-ab")[1]
+        end
+        p Regexp.new("^id-53-(.*)$").match?("id-53-joined")
+        "##, "[true, \"ABC\"]\n[true, false, false, true]\n\"tail\"\n\"ab\"\n\"ab\"\n\"ab\"\ntrue\n")?
+}

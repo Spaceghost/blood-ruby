@@ -119,7 +119,13 @@ priv fn sweep_patterns(mut vm: Vm) {
     for cell in vm.heap.cells {
         if cell.regexp { remap[cell.meta] = 0 }
     }
+    // Loaded libraries often retain every matcher for their lifetime.
+    // In that case all indices and cache keys are already correct.
+    if !remap.contains(NO_SLOT) { return }
     let live: Vec<Pattern> = []
+    let count: u64 = 0
+    for slot in remap { if slot != NO_SLOT { count += 1 } }
+    live.reserve(count)
     while !vm.matchers.is_empty() {
         let matcher = vm.matchers.pop() catch { std.NotFound { .. } => { break } }
         let old = vm.matchers.len()
