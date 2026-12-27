@@ -1,0 +1,360 @@
+namespace blood_ruby
+
+// External traversal needs to remember the next yield, the pending feed
+// and the return value independently. A cursor belongs to one traversal,
+// never to a shared input or to the Enumerable#each traversal of a lazy chain.
+priv const PEEKED: u64 = 0
+priv const PENDING_FEED: u64 = 1
+priv const FINAL_VALUE: u64 = 2
+priv const UPSTREAM: u64 = 3
+priv const STAGE: u64 = 4
+priv const NESTED: u64 = 5
+priv const PARAMS: u64 = 6
+
+priv fn new_cursor(mut vm: Vm, source: Value) -> Value {
+    let target = source
+    let args = Value.Nil
+    let method = "each"
+    if source is .Object(id) && vm.heap.cells[id].klass == vm.enum_class &&
+       vm.heap.cells[id].text != "producer" && vm.heap.cells[id].items.len() >= 2 {
+        target = vm.heap.cells[id].items[1]
+        args = vm.heap.cells[id].extra
+        method = vm.code.names[vm.heap.cells[id].meta].clone()
+    }
+    .Object(alloc(mut vm.heap, Cell { text: method, extra: target,
+        items: [.Nil, .Nil, target, .Nil, .Nil, .Nil, args] }))
+}
+
+priv fn enumerator_pull_name(name: str) -> bool {
+    name is "next" | "next_values" | "peek" | "peek_values" | "feed" | "rewind"
+}
+
+priv fn external_next(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let want: u64 = if name == "feed" { 1 } else { 0 }
+    if args.len() != want { return wrong_count(mut vm, args.len(), want) }
+    if vm.heap.cells[id].items.len() < 3 { return problem(mut vm, "ArgumentError", "uninitialized enumerator") }
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Enumerator") }
+    if name == "rewind" {
+        let source = if vm.heap.cells[id].klass == vm.lazy_class { vm.heap.cells[id].extra }
+            else if vm.heap.cells[id].text == "producer" { Value.Nil } else { vm.heap.cells[id].items[1] }
+        if responds(vm, source, "rewind") {
+            let sym = symbol_id(mut vm, "rewind")
+            let _ = send(mut vm, source, sym, [], .Nil)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+        vm.heap.cells[id].items[2] = .Nil
+        return .Object(id)
+    }
+    if vm.heap.cells[id].items[2] == .Nil {
+        let cursor = new_cursor(mut vm, .Object(id))
+        vm.heap.cells[id].items[2] = cursor
+    }
+    let cursor = cell_id(vm.heap.cells[id].items[2])
+    if name == "feed" {
+        if vm.heap.cells[cursor].items[PENDING_FEED] != .Nil { return problem(mut vm, "TypeError", "feed value already set") }
+        let pending = array_value(mut vm.heap, [args[0]])
+        vm.heap.cells[cursor].items[PENDING_FEED] = pending
+        return .Nil
+    }
+    let row = vm.heap.cells[cursor].items[PEEKED]
+    if row == .Nil {
+        row = pull_next(mut vm, cursor)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let .Array(values) = row else {
+        let value = vm.heap.cells[cursor].items[FINAL_VALUE]
+        let error = Value.Object(alloc(mut vm.heap, Cell { klass: vm.stop_class, text: "iteration reached an end" }))
+        let sym = symbol_id(mut vm, "@result")
+        let _ = set_field(mut vm, error, sym, value)
+        return raise_value(mut vm, error)
+    }
+    let peek = name == "peek" || name == "peek_values"
+    vm.heap.cells[cursor].items[PEEKED] = if peek { row } else { .Nil }
+    if (name == "next" || name == "peek") && vm.heap.cells[values].items.len() <= 1 {
+        return arg_at(vm.heap.cells[values].items, 0)
+    }
+    if !peek { return row }
+    let copy = vm.heap.cells[values].items.clone()
+    array_value(mut vm.heap, copy)
+}
+
+priv fn pull_next(mut vm: Vm, cursor: u64) -> Value needs { RubyRuntime } {
+    if vm.heap.cells[cursor].flag { return .Nil }
+    let top = vm.roots.len()
+    vm.roots.push(.Object(cursor))
+    let row = pull_step(mut vm, cursor)
+    if row == .Nil && vm.signal.kind == .Normal { vm.heap.cells[cursor].flag = true }
+    vm.roots.truncate(top)
+    row
+}
+
+priv fn pull_step(mut vm: Vm, cursor: u64) -> Value needs { RubyRuntime } {
+    let source = vm.heap.cells[cursor].extra
+    let name = vm.heap.cells[cursor].text.clone()
+    let index = vm.heap.cells[cursor].meta
+    let args: Vec<Value> = if vm.heap.cells[cursor].items[PARAMS] is .Array(a) { vm.heap.cells[a].items.clone() } else { [] }
+    let sym = symbol_id(mut vm, name)
+    if find_method(vm, source, sym) is .Some(m) && (m.kind is .Ruby | .Closure) {
+        return pull_generator(mut vm, cursor, source, .Nil, args)
+    }
+    if name == "each" && source is .Object(id) {
+        let k = vm.heap.cells[id].klass
+        if k == vm.lazy_class { return pull_lazy(mut vm, cursor, id) }
+        if k == vm.sequence_class { return pull_sequence(mut vm, cursor, step_spec(vm, id)) }
+        if (k == vm.enum_class || k == vm.generator_class) && vm.heap.cells[id].text == "producer" {
+            return pull_generator(mut vm, cursor, source, vm.heap.cells[id].items[0], args)
+        }
+        if k == vm.enum_class && vm.heap.cells[id].items.len() >= 2 {
+            let child = upstream_cursor(mut vm, cursor, source)
+            let value = pull_next(mut vm, child)
+            vm.heap.cells[cursor].items[FINAL_VALUE] = vm.heap.cells[child].items[FINAL_VALUE]
+            return value
+        }
+    }
+    if name == "with_index" || name == "each_with_index" || name == "each_with_object" || name == "with_object" {
+        let child = upstream_cursor(mut vm, cursor, source)
+        let row = pull_next(mut vm, child)
+        let .Array(values) = row else { return .Nil }
+        let item = if vm.heap.cells[values].items.len() > 1 { row } else { arg_at(vm.heap.cells[values].items, 0) }
+        let delta = if name == "with_index" { int_or(arg_at(args, 0), 0) } else { 0i64 }
+        let other = if name == "with_object" || name == "each_with_object" { arg_at(args, 0) }
+                    else { Value.Int(index.to_i64().wrapping_add(delta)) }
+        vm.heap.cells[cursor].meta += 1
+        return array_value(mut vm.heap, [item, other])
+    }
+    if iteration(vm, source, name, args) is .Some(it) {
+        if it.source == .Strings {
+            let value = if index == 0 { vm.heap.cells[cell_id(vm.heap.cells[it.id].items[0])].text.clone() }
+                else { string_successor(vm.heap.cells[cell_id(vm.heap.cells[cursor].items[STAGE])].text) }
+            if source is .Range(i) {
+                let end = vm.heap.cells[cell_id(vm.heap.cells[i].items[1])].text.clone()
+                if value.len() > end.len() || (value.len() == end.len() && (value > end || (value == end && vm.heap.cells[i].flag))) { return .Nil }
+            }
+            let word = string_value(mut vm.heap, value.clone())
+            let saved = string_value(mut vm.heap, value)
+            vm.heap.cells[cursor].items[STAGE] = saved
+            vm.heap.cells[cursor].meta += 1
+            return array_value(mut vm.heap, [word])
+        }
+        if index >= it.count { return .Nil }
+        vm.heap.cells[cursor].meta += 1
+        if it.source == .Forever { return array_value(mut vm.heap, []) }
+        let item = iter_item(mut vm, it, if name == "reverse_each" { it.count-index-1 } else { index }, name)
+        return array_value(mut vm.heap, [item])
+    }
+    no_method(mut vm, source, name)
+}
+
+priv fn upstream_cursor(mut vm: Vm, cursor: u64, source: Value) -> u64 {
+    if vm.heap.cells[cursor].items[UPSTREAM] == .Nil {
+        let child = new_cursor(mut vm, source)
+        vm.heap.cells[cursor].items[UPSTREAM] = child
+    }
+    cell_id(vm.heap.cells[cursor].items[UPSTREAM])
+}
+priv fn pull_sequence(mut vm: Vm, cursor: u64, spec: StepSpec) -> Value needs { RubyRuntime } {
+    let total = step_count(mut vm, spec)
+    if vm.signal.kind != .Normal { return .Nil }
+    let index = Value.Int(vm.heap.cells[cursor].meta.to_i64())
+    if !(total is .Float(_)) && compare_values(vm.heap, index, total, 0) >= 0 { return .Nil }
+    let value = step_at(mut vm, spec, index)
+    if vm.signal.kind != .Normal { return .Nil }
+    vm.heap.cells[cursor].meta += 1
+    array_value(mut vm.heap, [value])
+}
+
+// Suspend a real Ruby producer frame, preserving its locals, exception
+// handlers and the result of yield. Replaying from the start would repeat
+// side effects and could read a different value from a mutable source.
+priv fn pull_generator(mut vm: Vm, cursor: u64, source: Value, body: Value, args: [Value]) -> Value needs { RubyRuntime } {
+    let fiber = vm.heap.cells[cursor].items[UPSTREAM]
+    let params: Vec<Value> = []
+    if fiber == .Nil {
+        if !prepare_producer(mut vm) { return .Nil }
+        let sink = Value.Proc(alloc(mut vm.heap, Cell { callback: .External }))
+        if body == .Nil {
+            let name = vm.heap.cells[cursor].text.clone()
+            let sym = symbol_id(mut vm, name)
+            let .Some(entry) = find_method(vm, source, sym) else { return no_method(mut vm, source, name) }
+            fiber = .Object(alloc(mut vm.heap, Cell { klass: vm.fiber_class, text: "enumerate", extra: source, items: [.Nil, sink] }))
+            vm.heap.saved_methods.insert(cell_id(fiber), entry)
+        } else {
+            fiber = new_fiber(mut vm, [], body)
+            if vm.signal.kind != .Normal { return .Nil }
+            vm.heap.cells[cell_id(fiber)].text = "producer"
+            let yielder = Value.Object(alloc(mut vm.heap, Cell { klass: vm.yielder_class, extra: sink }))
+            params.push(yielder)
+        }
+        for arg in args { params.push(arg) }
+        vm.heap.cells[cursor].items[UPSTREAM] = fiber
+    } else if vm.heap.cells[cursor].items[PENDING_FEED] is .Array(i) {
+        params.push(vm.heap.cells[i].items[0])
+        vm.heap.cells[cursor].items[PENDING_FEED] = .Nil
+    }
+    let id = cell_id(fiber)
+    let row = run_fiber(mut vm, id, "resume", params)
+    if vm.signal.kind != .Normal {
+        vm.heap.cells[cursor].items[UPSTREAM] = .Nil
+        return .Nil
+    }
+    if vm.heap.cells[id].meta == TERMINATED {
+        vm.heap.cells[cursor].items[FINAL_VALUE] = row
+        return .Nil
+    }
+    row
+}
+
+priv fn start_external(mut vm: Vm, id: u64, args: [Value]) -> bool {
+    let .Some(m) = vm.heap.saved_methods.lookup(id) else { return false }
+    let frame = Frame {
+        fun: m.id, receiver: vm.heap.cells[id].extra, owner: m.owner, lexical: m.lexical, refinements: m.refinements,
+        given: vm.heap.cells[id].items[1], called: m.called,
+    }
+    if m.kind == .Closure {
+        frame.outer = vm.heap.cells[cell_id(m.closure)].items[0]
+        frame.lambda = true
+    }
+    let base = vm.regs.len()
+    for value in args { vm.regs.push(value) }
+    push_frame(mut vm, frame, base, args.len())
+}
+
+priv fn pull_lazy(mut vm: Vm, cursor: u64, id: u64) -> Value needs { RubyRuntime } {
+    let source = vm.heap.cells[id].extra
+    let name = vm.heap.cells[id].text.clone()
+    let child = upstream_cursor(mut vm, cursor, source)
+    if name == "each" {
+        let value = pull_next(mut vm, child)
+        vm.heap.cells[cursor].items[FINAL_VALUE] = vm.heap.cells[child].items[FINAL_VALUE]
+        return value
+    }
+    if vm.heap.cells[cursor].items[STAGE] == .Nil {
+        let sink = Value.Proc(alloc(mut vm.heap, Cell { callback: .Collect, extra: .Object(cursor) }))
+        let stage = lazy_stage(mut vm, id, name, sink)
+        vm.heap.cells[cursor].items[STAGE] = stage
+        vm.heap.cells[cursor].items[FINAL_VALUE] = .Nil
+    }
+    let stage = cell_id(vm.heap.cells[cursor].items[STAGE])
+    let pending = cell_id(vm.heap.cells[stage].items[0])
+    while vm.signal.kind == .Normal {
+        if !vm.heap.cells[pending].items.is_empty() { return vm.heap.cells[pending].items.remove(0) ?? .Nil }
+        if vm.heap.cells[cursor].items[NESTED] is .Object(nested) {
+            let next = pull_next(mut vm, nested)
+            if next != .Nil || vm.signal.kind != .Normal { return next }
+            vm.heap.cells[cursor].items[NESTED] = .Nil
+        }
+        if vm.heap.cells[cursor].items[NESTED] == .False || (name == "take" && vm.heap.cells[stage].meta == 0) { return .Nil }
+        let raw = pull_next(mut vm, child)
+        if vm.signal.kind != .Normal { return .Nil }
+        if raw is .Array(values) {
+            let args = vm.heap.cells[values].items.clone()
+            let _ = lazy_callback(mut vm, stage, args)
+        } else {
+            vm.heap.cells[cursor].items[NESTED] = .False
+            if grouping_method(name) { let _ = emit_group(mut vm, stage, name == "chunk") }
+        }
+        if vm.signal.kind == .IterationEnd && vm.signal.value == .Proc(stage) {
+            vm.signal = Signal {}
+            vm.heap.cells[cursor].items[NESTED] = .False
+        }
+    }
+    .Nil
+}
+// A generator may yield from inside another loop. Keep those loops on
+// the VM frame stack when driving a Ruby producer, so suspension preserves
+// their exact position. Compile these private frames once, without
+// executing definitions or adding any methods to user classes.
+priv fn prepare_producer(mut vm: Vm) -> bool needs { RubyRuntime } {
+    if !vm.producer_loops.is_empty() { return true }
+    let source = """
+        def array_each
+          i = 0
+          while i < length
+            yield self[i]
+            i += 1
+          end
+          self
+        end
+        def integer_times
+          i = 0
+          while i < self
+            yield i
+            i += 1
+          end
+          self
+        end
+        def range_each
+          i = self.begin
+          stop = self.end
+          exclusive = exclude_end?
+          while stop.nil? || (exclusive ? i < stop : i <= stop)
+            yield i
+            i += 1
+          end
+          self
+        end
+        """
+    let start = vm.code.functions.len()
+    let _ = compile_file(mut vm.code, "<internal:enumerator>", source, true) catch {
+        Syntax { line, col, msg } => {
+            let _ = problem(mut vm, "SyntaxError", "<internal:enumerator>:$line:$col: $msg")
+            return false
+        }
+    }
+    vm.producer_loops = [NO_SLOT, NO_SLOT, NO_SLOT]
+    for i in start..vm.code.functions.len() {
+        let name = vm.code.names[vm.code.functions[i].name]
+        if name == "array_each" { vm.producer_loops[0] = i }
+        if name == "integer_times" { vm.producer_loops[1] = i }
+        if name == "range_each" { vm.producer_loops[2] = i }
+    }
+    true
+}
+
+priv fn producer_loop(vm: Vm, recv: Value, sym: u64) -> Option<u64> {
+    let kind = vm.heap.cells[cell_id(vm.fiber)].text
+    if kind != "enumerate" && kind != "producer" { return .None }
+    let name = vm.code.names[sym]
+    let idx: u64 = if recv is .Array(_) && name == "each" { 0 }
+        else if recv is .Int(_) && name == "times" { 1 }
+        else if recv is .Range(i) && name == "each" && vm.heap.cells[i].items[0] is .Int(_) &&
+           (vm.heap.cells[i].items[1] is .Nil | .Int(_) | .Float(_)) { 2 }
+        else { return .None }
+    if vm.producer_loops[idx] == NO_SLOT || find_method(vm, recv, sym).is_some() || native_hidden(vm, recv, sym) { return .None }
+    .Some(vm.producer_loops[idx])
+}
+test "peeking, sending values and finishing an external generator" {
+    let output = eval("""
+        e = Enumerator.new { |y| y << 1 << 2; r = y.yield(:a, :b); y << r; :finished }
+        p e.peek
+        p e.next_values
+        p e.next
+        p e.next_values
+        p e.feed(:ok)
+        GC.start
+        p e.next
+        begin
+          e.next
+        rescue StopIteration => x
+          p x.result
+        end
+        p e.rewind.next
+        """)?
+    assert output.err == ""
+    assert output.out == "1\n[1]\n2\n[:a, :b]\nnil\n:ok\n:finished\n1\n"
+}
+
+test "lazy zip respects the shorter peer, infinite ranges and suspended loops" {
+    let output = eval("""
+        e = Enumerator.new { |y| (1..4).each { |i| [3,4].each { |j| y << [i,j] } } }
+        p e.peek
+        p e.next
+        p e.next
+        p e.next
+        p (1..).lazy.zip((4..), [2,3]).take(3).force
+        p [1,2,3].lazy.zip([5,6].lazy.map(&:succ)).force
+        p [3,2,1].zip(1..)
+        """)?
+    assert output.err == ""
+    assert output.out == "[1, 3]\n[1, 3]\n[1, 4]\n[2, 3]\n[[1, 4, 2], [2, 5, 3], [3, 6, nil]]\n[[1, 6], [2, 7], [3, nil]]\n[[3, 1], [2, 2], [1, 3]]\n"
+}

@@ -498,6 +498,13 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 } else {
                     operator_value(mut vm, ins.op, a, b)
                 }
+                if vm.signal.kind == .Suspend && ins.op == .Shl && a is .Object(obj) && vm.heap.cells[obj].klass == vm.yielder_class {
+                    // Yielder#<< always returns the receiver, ignoring #feed.
+                    vm.frames[fi].pc = pc
+                    vm.regs[x] = a
+                    vm.signal.dest = NO_SLOT
+                    return .Paused
+                }
                 if vm.signal.kind == .Normal { vm.regs[x] = result }
             },
             .Define => {
@@ -574,6 +581,11 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                    sent_frame(vm, recv, ins, x) is .Some(callee) {
                     vm.frames[fi].pc = pc
                     if push_frame(mut vm, callee, x + 2, z - 1) { return .Enter }
+                } else if vm.fiber_level > 0 && z == 0 && (ins.w & (PASS_BLOCK | SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == PASS_BLOCK &&
+                   vm.regs[x+1] is .Proc(_) && producer_loop(vm, recv, y) is .Some(fun) {
+                    let callee = Frame { fun, owner: class_of(vm, recv), receiver: recv, given: vm.regs[x+1], dest: x, callee: y }
+                    vm.frames[fi].pc = pc
+                    if push_frame(mut vm, callee, x+1, 0) { return .Enter }
                 } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && find_method(vm, recv, y) is .Some(m) &&
                    m.kind == .Ruby && (!explicit || visible(vm, m, f.receiver)) {
                     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }

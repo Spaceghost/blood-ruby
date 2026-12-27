@@ -106,6 +106,7 @@ priv fn restore_fiber(mut vm: Vm, id: u64, args: [Value]) -> bool {
 }
 
 priv fn start_fiber(mut vm: Vm, id: u64, args: [Value]) -> bool {
+    if vm.heap.cells[id].text == "enumerate" { return start_external(mut vm, id, args) }
     let .Proc(proc) = vm.heap.cells[id].extra else {
         let _ = problem(mut vm, "FiberError", "uninitialized fiber")
         return false

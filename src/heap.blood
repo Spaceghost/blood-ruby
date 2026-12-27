@@ -18,7 +18,7 @@ priv fn cell_id(v: Value) -> u64 {
 }
 
 @derive(Copy, Eq)
-priv enum Callback { Ruby, Bound, Curry, Iterate }
+priv enum Callback { Ruby, Bound, Curry, Iterate, Lazy, Collect, External }
 
 // A cell's items are always traced. They hold array elements, alternating
 // hash keys and values, or the links in a closure environment.

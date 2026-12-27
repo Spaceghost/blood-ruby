@@ -70,8 +70,11 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              default= default_proc default_proc= values_at fetch_values compact compact! except slice
             """,
         "Enumerator::ArithmeticSequence" => " begin end step exclude_end? size last ",
-        "Enumerator" => " size each with_index with_object ",
-        "Enumerable" =>  " to_h entries first take drop member? map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
+        "Enumerator::Lazy" => " chunk chunk_while slice_after slice_before slice_when force lazy eager to_enum enum_for with_index map collect select find_all filter reject filter_map compact grep grep_v take drop take_while drop_while flat_map collect_concat uniq zip ",
+        "Enumerator::Yielder" => " << yield to_proc ",
+        "Enumerator::Generator" => " each ",
+        "Enumerator" => " size each each_with_object with_index with_object next next_values peek peek_values feed rewind ",
+        "Enumerable" =>  " zip chunk chunk_while slice_after slice_before slice_when lazy to_h entries first take drop member? map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
         "Range" => " bsearch begin end exclude_end? each include? to_a step % ",
         "Complex" => " + - * / ** -@ <=> == eql? abs abs2 angle arg coerce conj conjugate denominator fdiv finite? hash imag imaginary infinite? inspect magnitude numerator phase polar quo rationalize real real? rect rectangular to_c to_f to_i to_r to_s ",
         "Numeric" => " step i to_c real? real imag imaginary rect rectangular polar conj conjugate arg angle phase quo fdiv numerator denominator coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",
@@ -318,6 +321,15 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
         if a.owner != b.owner || a.kind != b.kind || a.closure != b.closure { return false }
         if a.id == b.id { return true }
         if a.kind == .Native && native_identity(vm, recv, vm.code.names[a.id]) == native_identity(vm, recv, vm.code.names[b.id]) { return true }
+        if a.kind == .Native && a.owner == vm.enum_class &&
+           (vm.code.names[a.id] is "each_with_object" | "with_object") &&
+           (vm.code.names[b.id] is "each_with_object" | "with_object") { return true }
+        if a.kind == .Native && a.owner == vm.lazy_class {
+            for names in ["map collect", "select filter find_all", "collect_concat flat_map", "to_enum enum_for"] {
+                let group = names.split_whitespace()
+                if group.contains(vm.code.names[a.id]) && group.contains(vm.code.names[b.id]) { return true }
+            }
+        }
         if a.kind == .Native && (a.owner == vm.complex_class || a.owner == NUMERIC_CLASS) {
             for aliases in ["angle arg phase", "conj conjugate", "imag imaginary", "rect rectangular", "abs magnitude", "/ quo"] {
                 let group = aliases.split_whitespace()

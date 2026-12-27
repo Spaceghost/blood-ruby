@@ -124,7 +124,11 @@ priv struct Vm {
     codepages: Vec<LegacyTable> = []
     rational_class: u64 = 0
     complex_class: u64 = 0
+    stop_class: u64 = 0
     enum_class: u64 = 0
+    lazy_class: u64 = 0
+    yielder_class: u64 = 0
+    generator_class: u64 = 0
     sequence_class: u64 = 0
     enumerable: u64 = 0
     method_class: u64 = 0
@@ -146,6 +150,7 @@ priv struct Vm {
     regexp_literals: Map<u64, Value> = Map.new()
     fiber_class: u64 = 0
     fiber: Value = .Nil
+    producer_loops: Vec<u64> = []
     fiber_level: u64 = 0
     fiber_start: u64 = 0
     fiber_catches: u64 = 0
@@ -266,7 +271,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
         let parent = if vm.constants.lookup(base) is .Some(.Class(i)) { i } else { std_error }
         let _ = create_class(mut vm, name, parent, false)
     }
-    if vm.constants.lookup("IndexError") is .Some(.Class(index)) { let _ = create_class(mut vm, "StopIteration", index, false) }
+    if vm.constants.lookup("IndexError") is .Some(.Class(index)) { vm.stop_class = create_class(mut vm, "StopIteration", index, false) }
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
     let _ = create_class(mut vm, "SystemStackError", exc, false)
     let _ = create_class(mut vm, "Math", 0, true)
@@ -295,6 +300,14 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.rational_class = create_class(mut vm, "Rational", NUMERIC_CLASS, false)
     vm.enum_class = create_class(mut vm, "Enumerator", 0, false)
     vm.classes[vm.enum_class].mixins.push(enumerable)
+    vm.lazy_class = create_class(mut vm, "Enumerator::Lazy", vm.enum_class, false)
+    vm.yielder_class = create_class(mut vm, "Enumerator::Yielder", 0, false)
+    vm.generator_class = create_class(mut vm, "Enumerator::Generator", 0, false)
+    vm.classes[vm.generator_class].mixins.push(enumerable)
+    native_methods(mut vm, vm.lazy_class, "initialize", .Private)
+    native_methods(mut vm, vm.enum_class, "initialize", .Private)
+    native_methods(mut vm, vm.generator_class, "initialize", .Private)
+    native_methods(mut vm, vm.yielder_class, "initialize", .Private)
     vm.sequence_class = create_class(mut vm, "Enumerator::ArithmeticSequence", vm.enum_class, false)
     vm.method_class = create_class(mut vm, "Method", 0, false)
     vm.unbound_class = create_class(mut vm, "UnboundMethod", 0, false)

@@ -71,6 +71,13 @@ priv fn builtin_signature(mut vm: Vm, count: i64, arity: bool) -> Value {
 }
 
 priv fn native_arity(owner: str, name: str) -> i64 {
+    if owner == "Enumerator" && (name is "each_with_object" | "with_object" | "feed") { return 1 }
+    if owner == "Enumerator" && (name is "next" | "peek" | "next_values" | "peek_values" | "rewind") { return 0 }
+    if owner == "Enumerator::Lazy" {
+        if name is "take" | "drop" | "grep" | "grep_v" { return 1 }
+        if name is "initialize" | "with_index" | "force" | "to_enum" | "enum_for" | "zip" { return -1 }
+        return 0
+    }
     if owner == "Hash" && name == "[]" { return 1 }
     if owner == "Hash" && name == "[]=" { return 2 }
     if owner == "Array" && (name == "join" || name == "first" || name == "last") { return -1 }

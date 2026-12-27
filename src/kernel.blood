@@ -126,7 +126,13 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if name == "try_convert" && obj is .Class(k) && !conversion_method(vm.classes[k].name).is_empty() { return true }
     if obj is .Object(i) && vm.heap.cells[i].klass == vm.io_class &&
        (name is "pid" | "write" | "close" | "closed?" | "fileno" | "to_io" | "tty?" | "isatty" | "reopen" | "flush") { return true }
-    if (name is "first" | "take" | "drop" | "member?" | "include?") && object_is_a(vm, obj, vm.enumerable) { return true }
+    if name == "size" && (obj is .Range(_) || (obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.enum_class))) { return true }
+    if obj is .Object(i) && (inherits(vm, vm.heap.cells[i].klass, vm.enum_class) ||
+       vm.heap.cells[i].klass == vm.yielder_class || vm.heap.cells[i].klass == vm.generator_class) &&
+       (native_visibility(vm, vm.heap.cells[i].klass, name) == .Some(.Public) ||
+        (inherits(vm, vm.heap.cells[i].klass, vm.enum_class) &&
+         (native_visibility(vm, vm.enum_class, name) == .Some(.Public) || native_visibility(vm, vm.enumerable, name) == .Some(.Public)))) { return true }
+    if (name is "first" | "take" | "drop" | "member?" | "include?" | "lazy") && object_is_a(vm, obj, vm.enumerable) { return true }
     if obj == .Class(7) && name == "all_symbols" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
     if obj is .Class(k) && (name is "compile" | "escape" | "quote" | "last_match" | "union") &&

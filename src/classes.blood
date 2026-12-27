@@ -116,6 +116,11 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
         }
         return make_range(mut vm, k, args[0], args[1], truth(arg_at(args, 2)))
     }
+    if k == vm.enum_class || k == vm.lazy_class || k == vm.generator_class || k == vm.yielder_class {
+        let obj = raw_instance(mut vm, k)
+        vm.roots.push(obj)
+        return initialize_enumerator(mut vm, cell_id(obj), args, block)
+    }
     if k == vm.stat_class { return file_query(mut vm, "stat", args) }
     if k == vm.struct_class { return new_struct(mut vm, args, block) }
     if vm.classes[k].parent == vm.struct_class { return struct_instance(mut vm, k, args) }
@@ -142,7 +147,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
             if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
             return block
         },
-        "Binding" | "Method" | "UnboundMethod" | "Enumerator" | "Enumerator::ArithmeticSequence" | "MatchData" | "Integer" | "Float" | "Rational" | "Complex" | "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
+        "Binding" | "Method" | "UnboundMethod" | "Enumerator::ArithmeticSequence" | "MatchData" | "Integer" | "Float" | "Rational" | "Complex" | "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
             return no_method(mut vm, .Class(k), "new")
         },
         _ => (),

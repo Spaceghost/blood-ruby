@@ -1,0 +1,337 @@
+namespace blood_ruby
+
+// A Lazy object stores only the pipeline description. Each traversal gets
+// its own callback, counter, yielder and seen set, including nested runs.
+priv fn new_lazy(mut vm: Vm, source: Value, name: str, args: [Value], block: Value) -> Value {
+    let items: Vec<Value> = [block, arg_at(args, 0), .Nil]
+    .Object(alloc(mut vm.heap, Cell { klass: vm.lazy_class, extra: source, text: name.clone(), items }))
+}
+
+priv fn initialize_enumerator(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let k = vm.heap.cells[id].klass
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen ${vm.classes[k].name}") }
+    if k == vm.yielder_class {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if block == .Nil { return problem(mut vm, "LocalJumpError", "no block given") }
+        vm.heap.cells[id].extra = block
+        return .Object(id)
+    }
+    let lazy = k == vm.lazy_class
+    let gen = k == vm.generator_class
+    if lazy && (args.is_empty() || args.len() > 2) {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)")
+    }
+    if !lazy && args.len() > 1 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)")
+    }
+    let body = if gen && !args.is_empty() { args[0] } else { block }
+    if gen && !args.is_empty() && !(body is .Proc(_)) {
+        return problem(mut vm, "TypeError", "wrong argument type ${class_name(vm,body)} (expected Proc)")
+    }
+    if body == .Nil {
+        if lazy { return problem(mut vm, "ArgumentError", "tried to call lazy new without a block") }
+        return problem(mut vm, "ArgumentError", "tried to create Proc object without a block")
+    }
+    let size = if gen { Value.Nil } else { arg_at(args, if lazy { 1 } else { 0 }) }
+    if !(size is .Nil | .Proc(_) | .Int(_) | .Big(_) | .Float(_)) && !responds(vm, size, "call") {
+        size = implicit_int(mut vm, size)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    vm.heap.cells[id].extra = if lazy { args[0] } else { .Nil }
+    vm.heap.cells[id].text = if lazy { "generate" } else { "producer" }
+    vm.heap.cells[id].items = [body, size, .Nil]
+    .Object(id)
+}
+
+priv fn producer_size(mut vm: Vm, size: Value) -> Value needs { RubyRuntime } {
+    if size is .Proc(_) { return call_block(mut vm, size, []) }
+    if size is .Object(_) && responds(vm, size, "call") {
+        let sym = symbol_id(mut vm, "call")
+        return send(mut vm, size, sym, [], .Nil)
+    }
+    size
+}
+
+priv fn yielder_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let sink = vm.heap.cells[id].extra
+    if sink == .Nil { return problem(mut vm, "ArgumentError", "uninitialized yielder") }
+    if name == "to_proc" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        return sink
+    }
+    if name == "<<" && args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let value = call_block(mut vm, sink, args)
+    if name == "<<" { .Object(id) } else { value }
+}
+
+priv fn each_producer(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if vm.heap.cells[id].items.is_empty() { return problem(mut vm, "ArgumentError", "uninitialized generator") }
+    let yielder = Value.Object(alloc(mut vm.heap, Cell { klass: vm.yielder_class, extra: block }))
+    let params: Vec<Value> = [yielder]
+    for arg in args { params.push(arg) }
+    let body = vm.heap.cells[id].items[0]
+    let top = vm.roots.len()
+    vm.roots.push(yielder)
+    let result = call_block(mut vm, body, params)
+    vm.roots.truncate(top)
+    result
+}
+
+priv fn lazy_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
+    let name = vm.heap.cells[id].text.clone()
+    if name == "generate" { return producer_size(mut vm, vm.heap.cells[id].items[1]) }
+    if !(name is "each" | "map" | "collect" | "take" | "drop" | "with_index" | "zip" | "tap_each") { return .Nil }
+    let source = vm.heap.cells[id].extra
+    let limit = int_or(arg_at(vm.heap.cells[id].items, 1), 0)
+    if source is .Range(i) {
+        let last = vm.heap.cells[i].items[1]
+        if last == .Nil || (last is .Float(f) && f.is_infinite() && f > 0.0) {
+            if name == "take" { return .Int(limit) }
+            return .Float(std.f64.INFINITY)
+        }
+    }
+    if !responds(vm, source, "size") { return .Nil }
+    let sym = symbol_id(mut vm, "size")
+    let size = send(mut vm, source, sym, [], .Nil)
+    if size is .Int(n) {
+        if name == "take" && n > limit { return .Int(limit) }
+        if name == "drop" { return .Int(if limit >= n { 0 } else { n-limit }) }
+    } else if name == "take" && size is .Float(f) && f.is_infinite() { return .Int(limit) }
+    size
+}
+
+priv fn lazy_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Option<Value> needs { RubyRuntime } {
+    let recv = Value.Object(id)
+    if name == "force" { return .Some(user_enumerate(mut vm, recv, "to_a", args, block)) }
+    if name == "size" || name == "eager" {
+        if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+        if name == "eager" { return .Some(enumerator(mut vm, recv, "each", [])) }
+        return .Some(lazy_size(mut vm, id))
+    }
+    let delegated = name is "each_with_index" | "each_with_object" | "each_slice" | "each_cons" | "each_entry" | "cycle" | "with_object"
+    if name == "to_enum" || name == "enum_for" || (delegated && block == .Nil) {
+        let key = if delegated { name.clone() } else if args.is_empty() { "each" } else { method_text(vm, args[0]) }
+        let values: Vec<Value> = if delegated || args.is_empty() { args.to_vec() } else { args[1..].to_vec() }
+        let target = enumerator(mut vm, recv, key, values)
+        let index = cell_id(target)
+        if !delegated {
+            vm.heap.cells[index].flag = true
+            vm.heap.cells[index].items[0] = block
+        }
+        return .Some(new_lazy(mut vm, target, "each", [], .Nil))
+    }
+    if name == "take" || name == "drop" || name == "with_index" {
+        let offset = name == "with_index"
+        if !offset && args.len() != 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }
+        if offset && args.len() > 1 {
+            return .Some(problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)"))
+        }
+        let value = arg_at(args, 0)
+        if offset && value == .Nil { value = .Int(0) }
+        let number = implicit_int(mut vm, value)
+        if vm.signal.kind != .Normal { return .Some(.Nil) }
+        let .Int(n) = number else { return .Some(too_large(mut vm)) }
+        if !offset && n < 0 { return .Some(problem(mut vm, "ArgumentError", "attempt to $name negative size")) }
+        return .Some(new_lazy(mut vm, recv, name, [number], block))
+    }
+    if name == "grep" || name == "grep_v" {
+        if args.len() != 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }
+        return .Some(new_lazy(mut vm, recv, name, args, block))
+    }
+    if !(name is "map" | "collect" | "select" | "filter" | "find_all" | "reject" | "flat_map" | "collect_concat" |
+         "take_while" | "drop_while" | "filter_map" | "compact" | "uniq" | "tap_each") { return .None }
+    if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+    if block == .Nil && !(name is "compact" | "uniq") {
+        return .Some(problem(mut vm, "ArgumentError", "tried to call lazy $name without a block"))
+    }
+    .Some(new_lazy(mut vm, recv, name, [], block))
+}
+priv fn lazy_stage(mut vm: Vm, id: u64, name: str, block: Value) -> Value {
+    let count = int_or(arg_at(vm.heap.cells[id].items, 1), 0)
+    let memo = if grouping_method(name) { array_value(mut vm.heap, []) }
+        else if name == "zip" { zip_cursors(mut vm, id) }
+        else if name == "uniq" { Value.Hash(alloc(mut vm.heap, Cell {})) }
+        else if name == "generate" { Value.Object(alloc(mut vm.heap, Cell { klass: vm.yielder_class, extra: block })) }
+        else { Value.Nil }
+    Value.Proc(alloc(mut vm.heap, Cell {
+        callback: .Lazy, extra: .Object(id), items: [block, memo, .Nil], meta: count.to_u64()
+    }))
+}
+
+priv fn each_lazy(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let name = vm.heap.cells[id].text.clone()
+    if name == "" { return problem(mut vm, "ArgumentError", "uninitialized enumerator") }
+    let source = vm.heap.cells[id].extra
+    let each = symbol_id(mut vm, "each")
+    if name == "each" { return send(mut vm, source, each, args, block) }
+    let count = int_or(arg_at(vm.heap.cells[id].items, 1), 0)
+    if name == "take" && count == 0 { return .Nil }
+    let sink = lazy_stage(mut vm, id, name, block)
+    let top = vm.roots.len()
+    vm.roots.push(sink)
+    let result = send(mut vm, source, each, args, sink)
+    if vm.signal.kind == .Normal && grouping_method(name) {
+        let _ = emit_group(mut vm, cell_id(sink), name == "chunk")
+    }
+    vm.roots.truncate(top)
+    // Never swallow a stop issued by an outer consumer, break or exception.
+    if vm.signal.kind == .IterationEnd && vm.signal.value == sink { vm.signal = Signal {} }
+    if name == "generate" { result } else { .Nil }
+}
+
+priv fn lazy_callback(mut vm: Vm, cursor: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let top = vm.roots.len()
+    for arg in args { vm.roots.push(arg) }
+    let item = if args.len() > 1 { array_value(mut vm.heap, args.to_vec()) } else { arg_at(args, 0) }
+    vm.roots.push(item)
+    let result = lazy_accept(mut vm, cursor, args, item)
+    vm.roots.truncate(top)
+    result
+}
+
+priv fn lazy_flatten(mut vm: Vm, sink: Value, value: Value) -> Value needs { RubyRuntime } {
+    vm.roots.push(value)
+    if sink is .Proc(s) && vm.heap.cells[s].callback == .Collect &&
+       (value is .Array(_) || (value is .Object(i) && vm.heap.cells[i].klass == vm.lazy_class)) {
+        let cursor = cell_id(vm.heap.cells[cell_id(sink)].extra)
+        let nested = new_cursor(mut vm, value)
+        vm.heap.cells[cursor].items[NESTED] = nested
+        return .Nil
+    }
+    if value is .Object(i) && vm.heap.cells[i].klass == vm.lazy_class {
+        return each_lazy(mut vm, i, [], sink)
+    }
+    let ary = value
+    if !(value is .Array(_)) && responds(vm, value, "to_ary") {
+        let sym = symbol_id(mut vm, "to_ary")
+        ary = send(mut vm, value, sym, [], .Nil)
+        if vm.signal.kind != .Normal { return .Nil }
+        if ary != .Nil && !(ary is .Array(_)) {
+            return problem(mut vm, "TypeError", "can't convert ${class_name(vm,value)} to Array")
+        }
+    }
+    if ary is .Array(i) {
+        vm.roots.push(ary)
+        let p: u64 = 0
+        while p < vm.heap.cells[i].items.len() {
+            let current = vm.heap.cells[i].items[p]
+            let _ = call_block(mut vm, sink, [current])
+            if vm.signal.kind != .Normal { return .Nil }
+            p += 1
+        }
+        return .Nil
+    }
+    call_block(mut vm, sink, [value])
+}
+
+priv fn lazy_accept(mut vm: Vm, cursor: u64, args: [Value], item: Value) -> Value needs { RubyRuntime } {
+    let id = cell_id(vm.heap.cells[cursor].extra)
+    let name = vm.heap.cells[id].text.clone()
+    let body = vm.heap.cells[id].items[0]
+    let sink = vm.heap.cells[cursor].items[0]
+    let memo = vm.heap.cells[cursor].items[1]
+    if name == "zip" { return zip_item(mut vm, sink, memo, item) }
+    if grouping_method(name) { return group_item(mut vm, cursor, item) }
+    if name == "generate" {
+        let params: Vec<Value> = [memo]
+        for arg in args { params.push(arg) }
+        return call_block(mut vm, body, params)
+    }
+    if name == "drop" && vm.heap.cells[cursor].meta > 0 {
+        vm.heap.cells[cursor].meta -= 1
+        return .Nil
+    }
+    if name == "compact" && item == .Nil { return .Nil }
+    if name == "with_index" {
+        let index = vm.heap.cells[cursor].meta
+        vm.heap.cells[cursor].meta = index.wrapping_add(1)
+        let pair: Vec<Value> = [item, .Int(index.to_i64())]
+        if body == .Nil {
+            let tuple = array_value(mut vm.heap, pair)
+            vm.roots.push(tuple)
+            return call_block(mut vm, sink, [tuple])
+        }
+        let _ = call_block(mut vm, body, pair)
+    } else if name == "uniq" {
+        let key = if body == .Nil { item } else { call_block(mut vm, body, [item]) }
+        if vm.signal.kind != .Normal { return .Nil }
+        vm.roots.push(key)
+        if hash_find(mut vm, cell_id(memo), key) != NO_SLOT || vm.signal.kind != .Normal { return .Nil }
+        hash_put(mut vm, cell_id(memo), key, .True)
+    } else if name == "grep" || name == "grep_v" {
+        let pattern = vm.heap.cells[id].items[1]
+        let matcher = symbol_id(mut vm, "===")
+        let hit = send(mut vm, pattern, matcher, [item], .Nil)
+        if vm.signal.kind != .Normal || truth(hit) == (name == "grep_v") { return .Nil }
+        if body != .Nil {
+            let value = call_block(mut vm, body, [item])
+            if vm.signal.kind != .Normal { return .Nil }
+            vm.roots.push(value)
+            return call_block(mut vm, sink, [value])
+        }
+    } else if name is "select" | "filter" | "find_all" | "reject" {
+        let pass = call_block(mut vm, body, [item])
+        if truth(pass) == (name == "reject") { return .Nil }
+    } else if (name is "map" | "collect" | "filter_map" | "flat_map" | "collect_concat" | "take_while" | "tap_each") ||
+              (name == "drop_while" && !vm.heap.cells[cursor].flag) {
+        let value = if args.is_empty() { call_block(mut vm, body, [.Nil]) } else { call_block(mut vm, body, args) }
+        if vm.signal.kind != .Normal { return .Nil }
+        if name is "flat_map" | "collect_concat" { return lazy_flatten(mut vm, sink, value) }
+        if name is "map" | "collect" | "filter_map" {
+            if name == "filter_map" && !truth(value) { return .Nil }
+            vm.roots.push(value)
+            return call_block(mut vm, sink, [value])
+        }
+        if name == "drop_while" {
+            if truth(value) { return .Nil }
+            vm.heap.cells[cursor].flag = true
+        }
+        if name == "take_while" && !truth(value) {
+            vm.signal = Signal { kind: .IterationEnd, value: .Proc(cursor) }
+            return .Nil
+        }
+    }
+    if vm.signal.kind != .Normal { return .Nil }
+    let result = call_block(mut vm, sink, [item])
+    if name == "take" && vm.signal.kind == .Normal {
+        vm.heap.cells[cursor].meta -= 1
+        if vm.heap.cells[cursor].meta == 0 {
+            vm.signal = Signal { kind: .IterationEnd, value: .Proc(cursor) }
+        }
+    }
+    result
+}
+test "lazy enumerators stop before the next yield and can be replayed" {
+    let output = eval("""
+        trace = []
+        stream = (1..).lazy.map { |i| trace << i; i*2 }.drop(1).take(3)
+        p stream.first(2)
+        p trace
+        p stream.force
+        p stream.size
+        p (0..Float::INFINITY).lazy.select(&:odd?).first(4)
+        p (1..).lazy.take(0).force
+        p (1..3).lazy.flat_map { |v| (v..).lazy }.first(4)
+        p [1, 1, 2, 3, 4].lazy.uniq.take_while { |n| n < 4 }.with_index(2).to_a
+        """)?
+    assert output.err == ""
+    assert output.out == "[4, 6]\n[1, 2, 3]\n[4, 6, 8]\n3\n[1, 3, 5, 7]\n[]\n[1, 2, 3, 4]\n[[1, 2], [2, 3], [3, 4]]\n"
+}
+
+test "enumerator generators keep yields and block returns intact" {
+    let output = eval("""
+        e = Enumerator.new(-> { 3 }) { |y| y << 1 << nil; y.yield 2, 3 }
+        p e.size
+        p e.lazy.force
+        p e.lazy.compact.to_a
+        p Enumerator::Lazy.new([2, 4], 2) { |y, n| y << n*n }.force
+        p [1, 2].lazy.map { |n| [n, n*10] }.to_h
+        out = []
+        y = Enumerator::Yielder.new { |x| out << x; x*5 }
+        p y.yield(6)
+        p (y << 7).equal?(y)
+        p out
+        """)?
+    assert output.err == ""
+    assert output.out == "3\n[1, nil, [2, 3]]\n[1, [2, 3]]\n[4, 16]\n{1 => 10, 2 => 20}\n30\ntrue\n[6, 7]\n"
+}

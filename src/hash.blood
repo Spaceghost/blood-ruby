@@ -195,13 +195,15 @@ priv fn range_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value nee
     match name {
         "first" if lo == .Nil => problem(mut vm, "RangeError", "cannot get the first element of beginless range"),
         "last" if hi == .Nil => problem(mut vm, "RangeError", "cannot get the last element of endless range"),
+        "first" if !args.is_empty() => user_enumerate(mut vm, .Range(id), "first", args, .Nil),
+        "take" | "drop" => user_enumerate(mut vm, .Range(id), name, args, .Nil),
         "begin" | "first" => lo,
         "end" | "last" => hi,
         "exclude_end?" => boolean(exclusive),
         "include?" | "cover?" | "member?" => boolean(in_range(mut vm, id, arg_at(args, 0))),
         "size" => {
             if lo == .Nil || (lo is .Int(_) && hi == .Nil) { return .Float(std.f64.INFINITY) }
-            if lo is .Int(a) && hi is .Int(b) { return .Int(integer_iter(a, b, 1, exclusive).count.to_i64()) }
+            if numeric(lo) && numeric(hi) { return step_count(mut vm, StepSpec { first: lo, limit: hi, exclusive }) }
             .Nil
         },
         _ => no_method(mut vm, .Range(id), name),

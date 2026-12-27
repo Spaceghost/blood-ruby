@@ -31,6 +31,10 @@ priv fn iteration(vm: Vm, recv: Value, name: str, args: [Value]) -> Option<Itera
     if name == "loop" { return .Some(Iteration { source: .Forever, count: std.u64.MAX }) }
     if recv is .Int(n) {
         if name == "times" { return .Some(integer_iter(0, n, 1, true)) }
+        if arg_at(args, 0) is .Float(f) && f.is_infinite() {
+            if name == "upto" && f > 0.0 { return .Some(integer_iter(n, std.i64.MAX, 1, false)) }
+            if name == "downto" && f < 0.0 { return .Some(integer_iter(n, std.i64.MIN, -1, false)) }
+        }
         if arg_at(args, 0) is .Int(last) {
             let step: i64 = if name == "downto" { -1 } else { int_or(arg_at(args, 1), 1) }
             return .Some(integer_iter(n, last, step, false))
@@ -42,6 +46,12 @@ priv fn iteration(vm: Vm, recv: Value, name: str, args: [Value]) -> Option<Itera
         let ascending = vm.heap.cells[a].text <= vm.heap.cells[b].text
         let step: i64 = if name == "step" { int_or(arg_at(args, 0), 1) } else { 1 }
         return .Some(Iteration { source: .Strings, id: i, count: if ascending { std.u64.MAX } else { 0 }, step })
+    }
+    if recv is .Range(i) && vm.heap.cells[i].items[0] is .Int(a) && name == "each" {
+        let last = vm.heap.cells[i].items[1]
+        if last == .Nil || (last is .Float(f) && f.is_infinite() && f > 0.0) {
+            return .Some(integer_iter(a, std.i64.MAX, 1, false))
+        }
     }
     if recv is .Range(i) && vm.heap.cells[i].items[0] is .Int(a) && vm.heap.cells[i].items[1] is .Int(b) {
         let step: i64 = if name == "step" { int_or(arg_at(args, 0), 1) } else { 1 }

@@ -1,0 +1,107 @@
+namespace blood_ruby
+
+priv fn grouping_method(name: str) -> bool {
+    name is "chunk" | "chunk_while" | "slice_before" | "slice_after" | "slice_when"
+}
+
+// Slice and chunk are lazy even for an ordinary Enumerable. The outer
+// wrapper controls whether the next method call is lazy as well.
+priv fn grouped_enumerator(mut vm: Vm, source: Value, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let lazy = source is .Object(i) && vm.heap.cells[i].klass == vm.lazy_class
+    if name == "slice_before" || name == "slice_after" {
+        if block != .Nil && args.len() > 0 { return problem(mut vm, "ArgumentError", "both pattern and block are given") }
+        if block == .Nil && args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    } else {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if block == .Nil {
+            if name != "chunk" { return problem(mut vm, "ArgumentError", "tried to create Proc object without a block") }
+            let target = enumerator(mut vm, source, "chunk", [])
+            if lazy { return new_lazy(mut vm, target, "each", [], .Nil) }
+            return target
+        }
+    }
+    let result = new_lazy(mut vm, source, name, args, block)
+    if lazy { result } else { enumerator(mut vm, result, "each", []) }
+}
+
+// Detach a group before calling Ruby. A retained group must never gain
+// elements during a subsequent yield.
+priv fn emit_group(mut vm: Vm, cursor: u64, chunk: bool) -> Value needs { RubyRuntime } {
+    let batch = vm.heap.cells[cursor].items[1]
+    if vm.heap.cells[cell_id(batch)].items.is_empty() { return .Nil }
+    let sink = vm.heap.cells[cursor].items[0]
+    let key = vm.heap.cells[cursor].items[2]
+    let out = if chunk { array_value(mut vm.heap, [key, batch]) } else { batch }
+    let top = vm.roots.len()
+    vm.roots.push(out)
+    let fresh = array_value(mut vm.heap, [])
+    vm.heap.cells[cursor].items[1] = fresh
+    let result = call_block(mut vm, sink, [out])
+    vm.roots.truncate(top)
+    result
+}
+
+priv fn group_item(mut vm: Vm, cursor: u64, item: Value) -> Value needs { RubyRuntime } {
+    let id = cell_id(vm.heap.cells[cursor].extra)
+    let name = vm.heap.cells[id].text.clone()
+    let block = vm.heap.cells[id].items[0]
+    let batch = cell_id(vm.heap.cells[cursor].items[1])
+    let count = vm.heap.cells[batch].items.len()
+    let before = false
+    let after = false
+    let skip = false
+    let chunk = name == "chunk"
+    let key = Value.Nil
+    if chunk {
+        key = call_block(mut vm, block, [item])
+        if vm.signal.kind != .Normal { return .Nil }
+        vm.roots.push(key)
+        skip = key == .Nil
+        if key is .Symbol(sym) {
+            let tag = vm.code.names[sym].clone()
+            if tag == "_alone" { after = true }
+            else if tag == "_separator" { skip = true }
+            else if tag.starts_with("_") { return problem(mut vm, "RuntimeError", "symbols beginning with an underscore are reserved") }
+        }
+        let previous = vm.heap.cells[cursor].items[2]
+        before = skip || after || (count != 0 && !ruby_equal(mut vm, previous, key, false))
+    } else if name == "chunk_while" || name == "slice_when" {
+        if count > 0 {
+            let previous = vm.heap.cells[batch].items[count-1]
+            let keep = truth(call_block(mut vm, block, [previous, item]))
+            before = keep == (name == "slice_when")
+        }
+    } else {
+        let hit = if block == .Nil {
+            let pattern = vm.heap.cells[id].items[1]
+            let matcher = symbol_id(mut vm, "===")
+            send(mut vm, pattern, matcher, [item], .Nil)
+        } else { call_block(mut vm, block, [item]) }
+        before = name == "slice_before" && truth(hit)
+        after = name == "slice_after" && truth(hit)
+    }
+    if vm.signal.kind != .Normal { return .Nil }
+    if before {
+        let _ = emit_group(mut vm, cursor, chunk)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    if skip { return .Nil }
+    let index = cell_id(vm.heap.cells[cursor].items[1])
+    if vm.heap.cells[index].items.is_empty() { vm.heap.cells[cursor].items[2] = key }
+    vm.heap.cells[index].items.push(item)
+    if after { return emit_group(mut vm, cursor, chunk) }
+    .Nil
+}
+
+test "chunk and slice emit only the groups demanded by a consumer" {
+    let output = eval("""
+        p (1..).lazy.chunk { |i| i / 2 }.first(3)
+        p [1, 2, 5, 6, 7, 9].chunk_while { |x, y| x+1 == y }.to_a
+        p [1, 0, 3, 0].slice_before(0).to_a
+        p [1, 0, 3, 0].lazy.slice_after(0).force
+        p [1, 2, 0, 3].slice_when { |x, y| x > y }.to_a
+        p [2, 0, 2, 1].chunk { |n| n == 0 ? nil : n.even? }.to_a
+        """)?
+    assert output.err == ""
+    assert output.out == "[[0, [1]], [1, [2, 3]], [2, [4, 5]]]\n[[1, 2], [5, 6, 7], [9]]\n[[1], [0, 3], [0]]\n[[1, 0], [3, 0]]\n[[1, 2], [0, 3]]\n[[true, [2]], [true, [2]], [false, [1]]]\n"
+}

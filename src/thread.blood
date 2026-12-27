@@ -478,7 +478,7 @@ Mutex = Thread::Mutex
 module Kernel
   # Keep the yielding loop on the Ruby stack, so Thread.pass can suspend it.
   def loop
-    return enum_for(:loop) unless block_given?
+    return enum_for(:loop) { Float::INFINITY } unless block_given?
     while true
       yield
     end

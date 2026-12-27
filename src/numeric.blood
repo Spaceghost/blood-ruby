@@ -144,6 +144,9 @@ priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { 
         if vm.signal.kind != .Normal { return .Nil }
         return binary(mut vm, op, a, word)
     }
+    if op == .Shl && a is .Object(id) && vm.heap.cells[id].klass == vm.yielder_class {
+        return yielder_method(mut vm, id, "<<", [b])
+    }
     if op == .Shl && a is .Object(id) && (vm.heap.cells[id].channel || stream_class(vm, vm.heap.cells[id].klass)) {
         return stream_write(mut vm, id, "<<", [b])
     }

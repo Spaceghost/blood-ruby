@@ -101,6 +101,15 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
             return duplicate_standard(mut vm, id, fd)
         }
     }
+    if recv is .Object(id) && (name == "initialize" || vm.heap.cells[id].klass == vm.yielder_class) {
+        let k = vm.heap.cells[id].klass
+        if name == "initialize" && (k == vm.enum_class || k == vm.lazy_class || k == vm.yielder_class || k == vm.generator_class) {
+            return initialize_enumerator(mut vm, id, args, block)
+        }
+        if k == vm.yielder_class && (name is "yield" | "<<" | "to_proc") {
+            return yielder_method(mut vm, id, name, args)
+        }
+    }
     if name == "initialize" && recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.io_class) {
         return initialize_descriptor(mut vm, vm.heap.cells[id].klass, args, recv)
     }
@@ -374,6 +383,26 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Object(i) && vm.heap.cells[i].klass == vm.sequence_class {
         if !vm.heap.cells[i].sequence { return problem(mut vm, "ArgumentError", "uninitialized arithmetic sequence") }
         if step_method(mut vm, i, name, args) is .Some(value) { return value }
+    }
+    if recv is .Object(i) && enumerator_pull_name(name) &&
+       (vm.heap.cells[i].klass == vm.enum_class || vm.heap.cells[i].klass == vm.lazy_class) {
+        return external_next(mut vm, i, name, args)
+    }
+    if name == "result" && recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.stop_class) {
+        let key = symbol_id(mut vm, "@result")
+        return get_field(vm, recv, key)
+    }
+    if name == "zip" && object_is_a(vm, recv, vm.enumerable) { return zip_values(mut vm, recv, args, block) }
+    if grouping_method(name) && object_is_a(vm, recv, vm.enumerable) {
+        return grouped_enumerator(mut vm, recv, name, args, block)
+    }
+    if name == "lazy" && object_is_a(vm, recv, vm.enumerable) {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if recv is .Object(i) && vm.heap.cells[i].klass == vm.lazy_class { return recv }
+        return new_lazy(mut vm, recv, "each", [], .Nil)
+    }
+    if recv is .Object(id) && vm.heap.cells[id].klass == vm.lazy_class {
+        if lazy_method(mut vm, id, name, args, block) is .Some(value) { return value }
     }
     if name == "loop" || (recv is .Int(_) && (name == "times" || name == "upto" || name == "downto")) ||
        (recv is .Array(_) | .Hash(_) | .Range(_) && enumerable_name(name)) {

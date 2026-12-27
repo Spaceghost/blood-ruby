@@ -1,0 +1,73 @@
+namespace blood_ruby
+
+// Keep zip's peers as independently rewindable inputs. Convert only
+// objects with to_ary. Pull other Enumerables once per requested row.
+priv fn zip_values(mut vm: Vm, source: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if block == .Nil && source is .Array(id) {
+        let arrays = true
+        for arg in args {
+            if !(arg is .Array(_)) { arrays = false; break }
+        }
+        if arrays { return array_method(mut vm, id, "zip", args, block) }
+    }
+    let peers = array_value(mut vm.heap, [])
+    vm.roots.push(peers)
+    for arg in args {
+        let peer = arg
+        if !(arg is .Array(_)) && responds(vm, arg, "to_ary") {
+            let sym = symbol_id(mut vm, "to_ary")
+            let value = send(mut vm, arg, sym, [], .Nil)
+            if vm.signal.kind != .Normal { return .Nil }
+            if value != .Nil {
+                if !(value is .Array(_)) { return problem(mut vm, "TypeError", "can't convert ${class_name(vm,arg)} to Array") }
+                peer = value
+            }
+        }
+        if !(peer is .Array(_)) && !(source is .Array(_)) {
+            let sym = symbol_id(mut vm, "to_enum")
+            if find_method(vm, peer, sym).is_some() {
+                let each = Value.Symbol(symbol_id(mut vm, "each"))
+                peer = send(mut vm, peer, sym, [each], .Nil)
+                if vm.signal.kind != .Normal { return .Nil }
+            }
+        }
+        if !(peer is .Array(_) | .Range(_) | .Hash(_)) && !responds(vm, peer, "each") {
+            return problem(mut vm, "TypeError", "wrong argument type ${class_name(vm,peer)} (must respond to :each)")
+        }
+        vm.heap.cells[cell_id(peers)].items.push(peer)
+    }
+    let zip = new_lazy(mut vm, source, "zip", [peers], .Nil)
+    vm.roots.push(zip)
+    if block != .Nil {
+        let _ = each_lazy(mut vm, cell_id(zip), [], block)
+        return .Nil
+    }
+    if source is .Object(id) && vm.heap.cells[id].klass == vm.lazy_class { return zip }
+    user_enumerate(mut vm, zip, "to_a", [], .Nil)
+}
+
+priv fn zip_cursors(mut vm: Vm, id: u64) -> Value {
+    let peers = cell_id(vm.heap.cells[id].items[1])
+    let all: Vec<Value> = []
+    for i in 0..vm.heap.cells[peers].items.len() {
+        let value = vm.heap.cells[peers].items[i]
+        all.push(new_cursor(mut vm, value))
+    }
+    array_value(mut vm.heap, all)
+}
+
+priv fn zip_item(mut vm: Vm, sink: Value, peers: Value, item: Value) -> Value needs { RubyRuntime } {
+    let row = array_value(mut vm.heap, [item])
+    vm.roots.push(row)
+    let id = cell_id(peers)
+    for i in 0..vm.heap.cells[id].items.len() {
+        let peer = cell_id(vm.heap.cells[id].items[i])
+        let values = pull_next(mut vm, peer)
+        if vm.signal.kind != .Normal { return .Nil }
+        let value = if values is .Array(j) && vm.heap.cells[j].items.len() < 2 {
+            arg_at(vm.heap.cells[j].items, 0)
+        } else { values }
+        vm.heap.cells[cell_id(row)].items.push(value)
+    }
+    call_block(mut vm, sink, [row])
+}
