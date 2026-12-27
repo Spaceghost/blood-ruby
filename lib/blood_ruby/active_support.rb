@@ -26,11 +26,35 @@ module BloodRuby
                  tidy_bytes xml_name_escape json_escape html_escape_once deep_stringify_keys deep_symbolize_keys]
     HASH_METHODS = defined?(Inflector::HashMethods) ? %i[stringify_keys symbolize_keys deep_dup].freeze : [].freeze
     METHODS << :transliterate if Inflector.respond_to?(:nfc) && Inflector.respond_to?(:approximate)
-    # Short names cost more to marshal over FFI than to convert in Ruby.
-    FFI_TRANSLITERATION = %w[jruby truffleruby].include?(RUBY_ENGINE)
+    # Short names and messages can cost more to marshal than to process in Ruby.
+    FFI_BACKEND = %w[jruby truffleruby].include?(RUBY_ENGINE)
+    FFI_TRANSLITERATION = FFI_BACKEND
     METHODS << :interpolate_hash if Inflector.respond_to?(:interpolate)
     METHODS << :tag_options if Inflector.respond_to?(:tag_attributes)
     METHODS.concat(HASH_METHODS)
+    if FFI_BACKEND && Inflector.respond_to?(:query_pair)
+      # Rails still walks containers, sorts keys and dispatches nil and
+      # user-defined to_query methods. Only join ordinary leaf pairs here.
+      module Inflector::QueryMethods
+        def to_query(key)
+          name = key.to_param
+          escape = ::CGI.method(:escape)
+          unless escape == BloodRuby::ActiveSupport.query_escape &&
+              String === name && name.instance_of?(String) && name.singleton_methods.empty? &&
+              name.encoding.ascii_compatible?
+            return "#{::CGI.escape(name)}=#{::CGI.escape(to_param.to_s)}"
+          end
+          # The value callback may mutate the key or replace CGI.escape.
+          name = String.new(name) unless name.frozen?
+          value = to_param.to_s
+          if ::CGI.method(:escape) == escape
+            pair = BloodRuby::Inflector.query_pair(name, value)
+            return pair if pair
+          end
+          "#{escape.call(name)}=#{::CGI.escape(value)}"
+        end
+      end
+    end
     METHODS << :to_query if defined?(Inflector::QueryMethods)
     # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
     METHODS << :unwrapped_html_escape if RUBY_ENGINE == "ruby" && !RUBY_VERSION.start_with?("3.1.")
@@ -55,7 +79,7 @@ module BloodRuby
                  # On short model names the FFI call costs more than Rails' camelize.
                  %i[pluralize singularize underscore humanize titleize transliterate interpolate_hash
                     squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
-                    tidy_bytes xml_name_escape].freeze
+                    tidy_bytes xml_name_escape to_query].freeze
                else
                  %i[pluralize singularize underscore camelize humanize titleize parameterize transliterate interpolate_hash
                     blank? squish squish! indent indent! strip_heredoc truncate_words truncate_bytes
@@ -172,6 +196,14 @@ module BloodRuby
     # array is mutable, so compare the current entries for every call.
     module Interpolation
       def interpolate_hash(string, values)
+        if FFI_BACKEND
+          # Packing the arguments pays off on repeated substitutions. A long
+          # paragraph with one placeholder still runs faster through I18n.
+          # Inspect a plain copy so overrides and encodings stay with I18n.
+          return super unless String === string
+          probe = String.new(string)
+          return super if probe.bytesize < 96 || probe.force_encoding(Encoding::BINARY).count("%") < 10
+        end
         patterns = ::I18n.config.interpolation_patterns
         if patterns.instance_of?(Array) && patterns == ::I18n::DEFAULT_INTERPOLATION_PATTERNS
           result = BloodRuby::Inflector.interpolate(string, values)
@@ -288,6 +320,8 @@ module BloodRuby
     end
 
     class << self
+      attr_reader :query_escape if FFI_BACKEND
+
       def install!(*methods)
         methods = DEFAULTS if methods.empty?
         methods.each do |name|
@@ -476,8 +510,16 @@ module BloodRuby
 
       def standard_query?
         escape = ::CGI.method(:escape)
-        return false unless escape.source_location.nil? &&
-          %w[CGI::Escape CGI::EscapeExt CGI::Util].include?(escape.owner.name)
+        if RUBY_ENGINE == "truffleruby"
+          # Only the CGI implementation shipped with this interpreter.
+          require "rbconfig"
+          path = File.join(RbConfig::CONFIG.fetch("rubylibdir"), "cgi", "escape.rb")
+          return false unless escape.owner.name == "CGI::Escape" && escape.source_location&.first == path
+        else
+          return false unless escape.source_location.nil? &&
+            %w[CGI::Escape CGI::EscapeExt CGI::Util].include?(escape.owner.name)
+        end
+        @query_escape = escape if FFI_BACKEND
         [[Object, FastQuery], [Hash, FastHash], [Array, FastArray]].all? do |klass, mod|
           method = klass.instance_method(:to_query)
           method = method.super_method if method.owner == mod

@@ -95,8 +95,33 @@ adapter.disable!
 abort "conversion order changed" unless adapted == callbacks
 abort "originals not restored" unless original == [Object, Array, Hash].map { |klass| klass.instance_method(:to_query) }
 
+# Check dispatch independently of equal output. Changing the escaping
+# policy from inside to_param must only affect the second escape.
+if %w[jruby truffleruby].include?(RUBY_ENGINE)
+  calls = []
+  observer = Module.new
+  observer.define_method(:query_pair) do |name, value|
+    calls << [name, value]
+    super(name, value)
+  end
+  BloodRuby::Inflector.singleton_class.prepend(observer)
+  adapter.install!(:to_query)
+  abort "wrong escaped pair" unless "a b".to_query("issue[id]") == "issue%5Bid%5D=a+b"
+  abort "missed FFI call" unless calls == [["issue[id]", "a b"]]
+  custom = Object.new
+  custom.define_singleton_method(:to_param) do
+    CGI.singleton_class.prepend(Module.new { def escape(str) = "custom(#{str})" })
+    "v"
+  end
+  abort "escaping order changed" unless custom.to_query("a b") == "a+b=custom(v)"
+  abort "late escape ignored" unless "v".to_query("k") == "custom(k)=custom(v)"
+  abort "custom escape sent to FFI" unless calls.size == 1
+  adapter.disable!
+else
+  CGI.singleton_class.prepend(Module.new { def escape(str) = "custom(#{str})" })
+end
+
 # An application's own escaping policy takes priority.
-CGI.singleton_class.prepend(Module.new { def escape(str) = "custom(#{str})" })
 adapter.install!(:to_query)
 abort "custom CGI escape ignored" if adapter.enabled?(:to_query) || "v".to_query("k") != "custom(k)=custom(v)"
 puts "#{samples.size} query comparisons passed, plus dispatch, GC, selection and custom escaping"

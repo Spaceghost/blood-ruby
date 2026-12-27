@@ -99,11 +99,36 @@ def check_samples(reference)
   end
 end
 
+# Check which calls cross the FFI boundary, independently of output parity.
+def check_ffi_routing
+  calls = []
+  observer = Module.new
+  observer.define_method(:interpolate) do |template, values|
+    calls << template
+    super(template, values)
+  end
+  BloodRuby::Inflector.singleton_class.prepend(observer)
+  dense = ("%{who}" * 10).ljust(96).freeze
+  short = dense[0, 95]
+  sparse = ("%{who}" * 9).ljust(512)
+  escaped = ("%%" * 5).ljust(96)
+  [short, sparse, dense, escaped].each do |template|
+    original = template.dup
+    result = I18n.interpolate(template, { who: "José" })
+    raise "template mutated" unless template == original && template.encoding == original.encoding
+    raise "interpolation mismatch" unless result == original.gsub("%{who}", "José").gsub("%%", "%")
+  end
+  raise "unexpected FFI calls" unless calls == [dense, escaped]
+ensure
+  observer.send(:remove_method, :interpolate)
+end
+
 owner = I18n.method(:interpolate_hash).owner
 baseline = samples
 A.install!(:interpolate_hash)
 raise "missing scanner" unless A.enabled?(:interpolate_hash) && I18n.method(:interpolate_hash).owner == A::FastInterpolation
 check_samples(baseline)
+check_ffi_routing if %w[jruby truffleruby].include?(RUBY_ENGINE)
 A.install!(:transliterate)
 raise "scanner still installed" if A.enabled?(:interpolate_hash)
 check_samples(baseline)
