@@ -71,6 +71,28 @@ cmp "$tmp/reference" "$tmp/exec"
 offline gem install --local "$tmp/with-dep-1.0.gem"
 [[ $(offline -rwith-dep -e '') == 1.2.11 ]]
 [[ $(ruby -rwith-dep -e '') == 1.2.11 ]]
+# Plugin discovery sees an installed gem's custom require path before
+# activation, in addition to any extra directories on the load path.
+mkdir -p "$tmp/extra-plugins/api/directory.rb"
+echo 'raise "plugin loaded during discovery"' > "$tmp/extra-plugins/api/external.rb"
+cat > "$tmp/plugins.rb" <<'RUBY'
+require 'rubygems'
+extra = File.join(__dir__, "extra-plugins")
+$LOAD_PATH.unshift(extra, extra)
+key = "support-library"
+raise if Gem.loaded_specs.key?(key)
+gem_file = File.join(ENV.fetch("GEM_HOME"), "gems", "#{key}-1.2.11", "src/api/alias.rb")
+local = File.join(extra, "api/external.rb")
+raise unless Gem.find_files("api/*") == [local, gem_file]
+raise unless Gem.find_files("api/alias", false) == [gem_file]
+raise unless Gem.find_files("api/alias") == [gem_file]
+raise if Gem.loaded_specs.key?(key)
+require "api/alias"
+raise unless Gem.find_files("api/*") == [local, gem_file]
+raise unless Gem.loaded_specs.key?(key)
+RUBY
+offline "$tmp/plugins.rb"
+ruby "$tmp/plugins.rb"
 reject "$tmp/compiled-1.0.gem" 'native extension'
 reject "$tmp/missing-dep-1.0.gem" 'no matching local gem'
 [[ ! -d "$GEM_HOME/gems/missing-dep-1.0" && ! -d "$GEM_HOME/gems/compiled-1.0" ]]

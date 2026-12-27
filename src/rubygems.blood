@@ -9,6 +9,16 @@ priv fn gem_runtime(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyR
         for home in vm.features.gems { dirs.push(string_value(mut vm.heap, home.clone())) }
         return array_value(mut vm.heap, dirs)
     }
+    if name == "__require_paths" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        prepare_catalog(mut vm)
+        let paths: Vec<Value> = []
+        for root in vm.features.catalog.roots {
+            if vm.features.catalog.bundled && vm.features.catalog.active.lookup(root.name) != .Some(root.variant.clone()) { continue }
+            for path in root.paths { paths.push(string_value(mut vm.heap, path.clone())) }
+        }
+        return array_value(mut vm.heap, paths)
+    }
     if name == "__active_specs" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         let rows: Vec<Value> = []
@@ -159,6 +169,27 @@ module Gem
     end
     specs
   end
+  def self.suffixes
+    ["", ".rb", ".so"]
+  end
+
+  def self.suffix_pattern
+    "{#{suffixes.join(',')}}"
+  end
+
+  # Discover plugin files without loading them or activating new gems.
+  # The base directory is separate from the glob so brackets in a gem
+  # home or load path are treated as literal characters.
+  def self.find_files(glob, check_load_path = true)
+    dirs = __require_paths
+    dirs = ($LOAD_PATH + dirs).uniq if check_load_path
+    pattern = "#{glob}#{suffix_pattern}"
+    files = dirs.flat_map do |dir|
+      Dir.glob(pattern, base: dir).map { |name| File.join(dir, name) }
+    end.select { |file| File.file?(file) }
+    check_load_path ? files.uniq : files
+  end
+
   def self.ruby_version; Version.new(RUBY_VERSION); end
   def self.ruby; RbConfig.ruby; end
   def self.win_platform?; RUBY_PLATFORM.match?(/mswin|mingw|cygwin/); end
@@ -234,7 +265,7 @@ end
 "##)
     if result == .True && vm.constants.lookup("Gem") is .Some(.Class(k)) {
         let owner = singleton_owner(mut vm, .Class(k))
-        native_methods(mut vm, owner, "__compare_versions __version_segments __active_specs path", .Public)
+        native_methods(mut vm, owner, "__compare_versions __version_segments __active_specs __require_paths path", .Public)
         if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
             for part in ["version", "requirement"] {
                 let entry = string_value(mut vm.heap, "rubygems/$part.rb")
