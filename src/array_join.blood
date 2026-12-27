@@ -38,7 +38,7 @@ priv fn join_convert(mut vm: Vm, item: Value, string: bool) -> Value needs { Rub
     if (string && value is .String(_)) || (!string && value is .Array(_)) { return value }
     let source = class_name(vm, item)
     let dest = if string { "String" } else { "Array" }
-    problem(mut vm, "TypeError", "can't convert $source into $dest ($source#$name gives ${class_name(vm,value)})")
+    problem(mut vm, "TypeError", "can't convert $source into $dest ($source#$name gives ${type_label(vm,value)})")
 }
 
 priv fn join_items(mut vm: Vm, id: u64, sep: Value, mut out: JoinBuffer) needs { RubyRuntime } {

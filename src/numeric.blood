@@ -90,6 +90,11 @@ priv fn in_range(mut vm: Vm, range: u64, v: Value) -> bool needs { RubyRuntime }
 
 priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { RubyRuntime } {
     if op == .CaseEq && is_regexp(vm, a) { return regexp_op(mut vm, op, a, b) }
+    if op == .Add && a is .Array(_) && !(b is .Array(_)) {
+        let rhs = implicit_conversion(mut vm, b, "to_ary", "Array")
+        if vm.signal.kind != .Normal { return .Nil }
+        return binary(mut vm, op, a, rhs)
+    }
     if op == .Mul && a is .Array(id) && !(b is .Int(_)) {
         let sep = if b is .String(_) { b } else { conversion(mut vm, b, "to_str") ?? Value.Nil }
         if vm.signal.kind != .Normal { return .Nil }

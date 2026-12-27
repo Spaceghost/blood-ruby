@@ -191,7 +191,8 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "ruby2_keywords_hash" | "ruby2_keywords_hash?" => obj is .Class(k) && inherits(vm, k, 10),
         "parameters" | "arity" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class || class_of(vm, obj) == vm.unbound_class,
         "call" => obj is .Proc(_) || class_of(vm, obj) == vm.method_class,
-        "lambda?" | "ruby2_keywords" | "refined" => obj is .Proc(_),
+        "to_proc" => obj is .Proc(_) | .Symbol(_) || class_of(vm, obj) == vm.method_class,
+        "lambda?" | "ruby2_keywords" | "refined" | "curry" => obj is .Proc(_),
         "length" | "size" | "empty?" => obj is .String(_) | .Array(_) | .Hash(_),
         "to_r" | "to_c" => numeric(obj) || (obj is .String(_) | .Nil | .Complex(_)),
         "to_int" => numeric(obj),
@@ -206,7 +207,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "push" | "pop" | "join" | "to_ary" => obj is .Array(_),
         "times" | "even?" | "odd?" => obj is .Int(_),
         "[]" => obj is .Array(_) | .Hash(_) | .String(_) | .Int(_) | .Proc(_),
-        _ => if obj is .String(_) | .Array(_) | .Hash(_) | .Range(_) | .Int(_) | .Big(_) | .Float(_) | .Rational(_) | .Complex(_) | .Symbol(_) {
+        _ => if obj is .String(_) | .Array(_) | .Hash(_) | .Range(_) | .Int(_) | .Big(_) | .Float(_) | .Rational(_) | .Complex(_) | .Symbol(_) | .Proc(_) {
             native_visibility(vm, class_of(vm, obj), name) == .Some(.Public)
         } else { false },
     }
@@ -271,8 +272,20 @@ priv fn convert(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRunti
         return string_value(mut vm.heap, text)
     }
     if name == "Array" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
         if first is .Array(_) { return first }
         if first == .Nil { return array_value(mut vm.heap, []) }
+        for method in ["to_ary", "to_a"] {
+            let value = if conversion(mut vm, first, method) is .Some(out) { out }
+                else if vm.signal.kind == .Normal && method == "to_a" && responds(vm, first, method) { send_named(mut vm, first, method, []) }
+                else { Value.Nil }
+            if vm.signal.kind != .Normal { return .Nil }
+            if value == .Nil { continue }
+            if value is .Array(_) { return value }
+            let source = class_name(vm, first)
+            let target = type_label(vm, value)
+            return problem(mut vm, "TypeError", "can't convert $source into Array ($source#$method gives $target)")
+        }
         return array_value(mut vm.heap, [first])
     }
     if name == "Hash" {

@@ -148,8 +148,10 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
         },
         "String" => {
             if args.is_empty() { return encoded_value(mut vm.heap, [], .Binary) }
-            if args[0] is .String(i) { return string_copy(mut vm.heap, i) }
-            return problem(mut vm, "TypeError", "expected a String")
+            if args.len() == 1 && args[0] is .String(i) { return string_copy(mut vm.heap, i) }
+            let obj = raw_instance(mut vm, k)
+            vm.roots.push(obj)
+            return string_initialize(mut vm, obj, args)
         },
         "Proc" => {
             if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
@@ -201,19 +203,66 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
     obj
 }
 
+priv fn string_initialize(mut vm: Vm, obj: Value, args: [Value]) -> Value needs { RubyRuntime } {
+    let count = args.len()
+    let encoding: Option<Value> = .None
+    let capacity: Option<Value> = .None
+    if count != 0 && args[count-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        count -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let opt = vm.heap.cells[h].items[2*i]
+            let value = vm.heap.cells[h].items[2*i+1]
+            if opt is .Symbol(k) && vm.code.names[k] == "encoding" { encoding = .Some(value) }
+            else if opt is .Symbol(k) && vm.code.names[k] == "capacity" { capacity = .Some(value) }
+            else {
+                let label = show_value(vm, opt, true)
+                return problem(mut vm, "ArgumentError", "unknown keyword: $label")
+            }
+        }
+    }
+    if count > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $count, expected 0..1)") }
+    let enc: Option<Charset> = .None
+    if encoding is .Some(value) {
+        let name = if value is .Object(id) && vm.heap.cells[id].klass == vm.encoding_class { value }
+                   else { implicit_string(mut vm, value) }
+        if vm.signal.kind != .Normal { return .Nil }
+        enc = charset(vm, name)
+        if enc.is_none() { return problem(mut vm, "ArgumentError", "unknown encoding name") }
+    }
+    // Capacity is a hint. Coerce it even when Blood can reuse the buffer.
+    if capacity is .Some(value) {
+        let hint = implicit_int(mut vm, value)
+        if vm.signal.kind != .Normal { return .Nil }
+        if hint is .Big(_) { return problem(mut vm, "RangeError", "string capacity too large") }
+    }
+    let id = cell_id(obj)
+    if count == 0 {
+        replace_bytes(mut vm.heap.cells[id], [], enc ?? .Binary)
+    } else {
+        let .String(src) = implicit_string(mut vm, args[0]) else { return .Nil }
+        // With an explicit capacity MRI copies the converted buffer,
+        // including its encoding, when the source was coerced via to_str.
+        if capacity.is_some() && !(args[0] is .String(_)) { enc = .None }
+        if enc is .Some(to) && to != vm.heap.cells[src].encoding {
+            let bytes = string_bytes(vm.heap.cells[src])
+            replace_bytes(mut vm.heap.cells[id], bytes, to)
+        } else {
+            vm.heap.cells[id].meta += 1
+            vm.heap.cells[id].text = vm.heap.cells[src].text.clone()
+            vm.heap.cells[id].encoding = vm.heap.cells[src].encoding
+            vm.heap.cells[id].octets = vm.heap.cells[src].octets
+        }
+    }
+    obj
+}
+
 // Keep the receiver and its instance variables intact when initialize
 // in a subclass calls the built-in implementation via super.
 priv fn collection_init(mut vm: Vm, obj: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let id = cell_id(obj)
     if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
     if obj is .String(_) {
-        if args.len() > 1 { return wrong_count(mut vm, args.len(), 1) }
-        if args.is_empty() { vm.heap.cells[id].encoding = .Binary; return obj }
-        let .String(i) = args[0] else { return problem(mut vm, "TypeError", "expected a String") }
-        vm.heap.cells[id].meta += 1
-        vm.heap.cells[id].text = vm.heap.cells[i].text.clone()
-        vm.heap.cells[id].encoding = vm.heap.cells[i].encoding
-        vm.heap.cells[id].octets = vm.heap.cells[i].octets
+        return string_initialize(mut vm, obj, args)
     } else if obj is .Array(_) {
         let .Array(i) = array_new(mut vm, args, block) else { return .Nil }
         vm.heap.cells[id].items = vm.heap.cells[i].items.clone()

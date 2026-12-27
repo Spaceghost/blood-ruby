@@ -165,7 +165,8 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
                 vm.roots.push(.Hash(dest))
             }
             for arg in args {
-                let .Hash(other) = arg else { return problem(mut vm, "TypeError", "expected a Hash") }
+                let source = if arg is .Hash(_) { arg } else { implicit_conversion(mut vm, arg, "to_hash", "Hash") }
+                let .Hash(other) = source else { return .Nil }
                 let entries = vm.heap.cells[other].items.clone()
                 for entry in entries { vm.roots.push(entry) }
                 for i in 0..(entries.len() / 2) {

@@ -530,13 +530,15 @@ priv fn init_rbconfig(mut vm: Vm) {
     let dash = platform.find("-") ?? platform.len()
     let parent = std.path.parent(vm.executable) ?? "."
     let dir = if parent.is_empty() { "." } else { parent }
+    let prefix = if (std.path.file_name(dir) ?? "") == "bin" { std.path.parent(dir) ?? "." } else { dir.clone() }
+    let libdir = std.path.join(prefix, "lib")
     let file = std.path.file_name(vm.executable) ?? "blood-ruby"
     let exe = if std.os.target() is .Windows { ".exe" } else { "" }
     let ruby = if exe.is_empty() { file.clone() } else { file.strip_suffix(exe) ?? file.clone() }
     let options: Vec<(str, str)> = [
         ("ruby_version", RUBY_TARGET.clone()), ("arch", platform.clone()), ("host", platform.clone()),
         ("host_cpu", platform[..dash].clone()), ("host_os", platform[dash+1..].clone()),
-        ("bindir", dir), ("ruby_install_name", ruby.clone()), ("RUBY_INSTALL_NAME", ruby), ("EXEEXT", exe),
+        ("prefix", prefix), ("libdir", libdir), ("bindir", dir), ("ruby_install_name", ruby.clone()), ("RUBY_INSTALL_NAME", ruby), ("EXEEXT", exe),
     ]
     let config = alloc(mut vm.heap, Cell {})
     for pair in options {

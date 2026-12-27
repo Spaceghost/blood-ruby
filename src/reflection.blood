@@ -98,7 +98,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "#<Class:Array>" | "#<Class:Hash>" => " [] try_convert ",
         "#<Class:IO>" | "#<Class:Regexp>" | "#<Class:String>" => " try_convert ",
         "#<Class:Integer>" => " try_convert sqrt ",
-        "Method" => " name arity parameters owner receiver call [] === unbind source_location ",
+        "Method" => " name arity parameters owner receiver call [] === unbind source_location to_proc ",
         "UnboundMethod" => " name arity parameters owner bind bind_call source_location ",
         "SystemExit" => " status success? ",
         _ => "",

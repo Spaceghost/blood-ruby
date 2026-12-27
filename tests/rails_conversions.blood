@@ -1,0 +1,171 @@
+namespace blood_ruby
+
+test "String.new handles encoding and capacity without changing the source" {
+    check_ruby(r##"
+        class MutableLabel < String; end
+        class Source
+          def to_str; "café"; end
+        end
+        [[], ["abc"], ["☃".b], [Source.new]].each do |args|
+          [{}, {encoding: "UTF-8"}, {encoding: Encoding::ASCII_8BIT,capacity: 12}].each do |kwargs|
+            s = String.new(*args,**kwargs)
+            p [s.class,s.encoding.name,s.bytes,s.valid_encoding?,s.frozen?]
+          end
+        end
+        [{:encoding=>nil}, {encoding: "X-No-Code"}, {capacity:nil}, {capacity: -1}, {capacity: 3.5}, {capacity: "3"}, {frozen:true}, {unknown:42}, {encoding: :UTF_8}].each do |opts|
+          begin
+            s = String.new("a",**opts)
+            p [s.encoding.name,s.size]
+          rescue => e
+            p e.class
+          end
+        end
+        begin String.new("x","y"); rescue => e; p e.class; end
+        begin String.new({encoding:"UTF-8"}); rescue => e; p e.class;end
+        s = MutableLabel.new("Ça",encoding: "ASCII-8BIT")
+        p [s.class,s.encoding.name,s.bytes]
+        from = "東京".freeze
+        a = String.new(from,encoding: "ASCII-8BIT")
+        p [a.encoding.name,from.encoding.name,a.frozen?,a.bytes == from.bytes]
+        "##, "[String, \"ASCII-8BIT\", [], true, false]\n[String, \"UTF-8\", [], true, false]\n[String, \"ASCII-8BIT\", [], true, false]\n[String, \"UTF-8\", [97, 98, 99], true, false]\n[String, \"UTF-8\", [97, 98, 99], true, false]\n[String, \"ASCII-8BIT\", [97, 98, 99], true, false]\n[String, \"ASCII-8BIT\", [226, 152, 131], true, false]\n[String, \"UTF-8\", [226, 152, 131], true, false]\n[String, \"ASCII-8BIT\", [226, 152, 131], true, false]\n[String, \"UTF-8\", [99, 97, 102, 195, 169], true, false]\n[String, \"UTF-8\", [99, 97, 102, 195, 169], true, false]\n[String, \"UTF-8\", [99, 97, 102, 195, 169], true, false]\nTypeError\nArgumentError\nTypeError\n[\"UTF-8\", 1]\n[\"UTF-8\", 1]\nTypeError\nArgumentError\nArgumentError\nTypeError\nArgumentError\nTypeError\n[MutableLabel, \"ASCII-8BIT\", [195, 135, 97]]\n[\"ASCII-8BIT\", \"UTF-8\", false, true]\n")?
+}
+test "String.new applies capacity and encoding when using to_str" {
+    check_ruby(r##"
+        class Source
+          def to_str; "café"; end
+        end
+        [{}, {encoding: "ASCII-8BIT"}, {encoding: "ASCII-8BIT",capacity: 1}, {encoding: "nope"}].each do |opts|
+          begin p String.new(Source.new,**opts).encoding.name;rescue => e; p e.class;end
+        end
+        "##, "\"UTF-8\"\n\"ASCII-8BIT\"\n\"UTF-8\"\nArgumentError\n")?
+}
+test "Array prefers to_ary and falls back to to_a for node sets and enumerators" {
+    check_ruby(r##"
+        class RowList
+          def to_a; [:a, :b]; end
+        end
+        class Preferred < RowList
+          def to_ary; [:first]; end
+        end
+        class Fallback < RowList
+          def to_ary; nil; end
+        end
+        class EmptyConversion
+          def to_ary; nil; end
+          def to_a; nil; end
+        end
+        class Wrong
+          def to_ary; 42; end
+        end
+        class Broken
+          def to_a; "bad"; end
+        end
+        p [Array(nil), Array({a:1,b:2}), Array(1..3), Array("ruby"), Array(:a)]
+        p [Array(RowList.new), Array(Preferred.new), Array(Fallback.new)]
+        list = [1,2,3]
+        p [Array(list).equal?(list),Array(list.each)]
+        [EmptyConversion, Wrong, Broken].each do |k|
+          x = k.new
+          begin p [k, Array(x) == [x]];rescue => e;p [k,e.class];end
+        end
+        begin Array();rescue => e;p e.class;end
+        "##, "[[], [[:a, 1], [:b, 2]], [1, 2, 3], [\"ruby\"], [:a]]\n[[:a, :b], [:first], [:a, :b]]\n[true, [1, 2, 3]]\n[EmptyConversion, true]\n[Wrong, TypeError]\n[Broken, TypeError]\nArgumentError\n")?
+}
+test "Array addition converts a collection through to_ary once" {
+    check_ruby(r##"
+        class Related
+          attr_reader :calls
+          def initialize(values)
+            @values, @calls = values, []
+          end
+          def to_a; raise "don't call to_a"; end
+          private
+          def to_ary
+            @calls << :converted
+            GC.start
+            @values
+          end
+        end
+        class DerivedList < Array
+          def to_ary; raise "already an Array"; end
+        end
+        list = [1].freeze
+        relation = Related.new([2,3])
+        p [list + relation, list, relation.calls]
+        p DerivedList[1,2].+(relation).class
+        p [1] + DerivedList[3]
+        [Related.new(false),Related.new(nil),nil,1].each do |arg|
+          begin p list + arg; rescue => error; p [error.class, error.message]; end
+        end
+        class Broken
+          def to_ary; raise ArgumentError, "bad relation"; end
+        end
+        begin p list + Broken.new; rescue => e; p [e.class, e.message]; end
+        "##, "[[1, 2, 3], [1], [:converted]]\nArray\n[1, 3]\n[TypeError, \"can't convert Related into Array (Related#to_ary gives false)\"]\n[TypeError, \"can't convert Related into Array (Related#to_ary gives nil)\"]\n[TypeError, \"no implicit conversion of nil into Array\"]\n[TypeError, \"no implicit conversion of Integer into Array\"]\n[ArgumentError, \"bad relation\"]\n")?
+}
+test "Hash merge handles session options and conversion failures" {
+    check_ruby(r##"
+        class Options
+          def initialize(value)
+            @value = value
+          end
+          private
+          def to_hash
+            GC.start
+            @value
+          end
+        end
+        src = { tasks: 1 }
+        obj = Options.new(tasks: 2, pages: 5)
+        p src.merge(obj, tasks: 3) { |k, a, b| a + b }
+        p src
+        p src.merge!(obj).equal?(src)
+        p src.update(Options.new({count: 2}))
+        [Options.new(false),Options.new(nil),[],nil].each do |value|
+          begin p src.merge(value);rescue => e;p [e.class,e.message];end
+        end
+        class Conversions
+          def to_str; false; end
+          def to_ary; false; end
+        end
+        obj = Conversions.new
+        [proc { String.try_convert(obj) }, proc { "" + obj }, proc { Array(obj) }, proc { [obj].join }].each do |op|
+          begin p op.call;rescue => e;p [e.class,e.message];end
+        end
+        "##, "{tasks: 6, pages: 5}\n{tasks: 1}\ntrue\n{tasks: 2, pages: 5, count: 2}\n[TypeError, \"can't convert Options into Hash (Options#to_hash gives false)\"]\n[TypeError, \"can't convert Options into Hash (Options#to_hash gives nil)\"]\n[TypeError, \"no implicit conversion of Array into Hash\"]\n[TypeError, \"no implicit conversion of nil into Hash\"]\n[TypeError, \"can't convert Conversions into String (Conversions#to_str gives false)\"]\n[TypeError, \"can't convert Conversions into String (Conversions#to_str gives false)\"]\n[TypeError, \"can't convert Conversions into Array (Conversions#to_ary gives false)\"]\n[TypeError, \"can't convert Conversions into String (Conversions#to_str gives false)\"]\n")?
+}
+test "Proc reflection preserves the subclass receiver for named scopes" {
+    check_ruby(r##"
+        class Relation
+          def initialize(klass); @klass = klass;end
+          def klass; @klass; end
+          def _exec_scope(...)
+            step(nil) { instance_exec(...) || self }
+          end
+          def step(current); yield; end
+        end
+        class Model
+          def self.all; Relation.new(self); end
+          def self.scope(name, body)
+            singleton_class.define_method(name) do |*args|
+              scope = body.respond_to?(:to_proc) ? all._exec_scope(*args, &body) : body.call(*args)
+              [self, all.klass, scope]
+            end
+            singleton_class.send(:ruby2_keywords, name)
+          end
+          def self.direct
+            [self, all.klass]
+          end
+        end
+        class Query < Model
+          scope :visible, lambda { [self.class, klass] }
+          singleton_class.define_method(:probe) { [self,all.klass] }
+        end
+        class ProjectQuery < Query; end
+        [ProjectQuery, Query, ProjectQuery].each do |cls|
+          p [cls.direct,cls.probe,cls.visible]
+        end
+        p [-> {}, proc {}, :each, Object.method(:new), "item", false].map { |x| x.respond_to?(:to_proc) }
+        p [-> {}, proc {}].map {|obj| [:curry, :lambda?, :source_location, :parameters, :to_proc].map {|sym| obj.respond_to?(sym) } }
+        "##, "[[ProjectQuery, ProjectQuery], [ProjectQuery, ProjectQuery], [ProjectQuery, ProjectQuery, [Relation, ProjectQuery]]]\n[[Query, Query], [Query, Query], [Query, Query, [Relation, Query]]]\n[[ProjectQuery, ProjectQuery], [ProjectQuery, ProjectQuery], [ProjectQuery, ProjectQuery, [Relation, ProjectQuery]]]\n[true, true, true, true, false, false]\n[[true, true, true, true, true], [true, true, true, true, true]]\n")?
+}
