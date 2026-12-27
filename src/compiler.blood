@@ -2,10 +2,15 @@ namespace blood_ruby
 
 /// Compile one Ruby source unit to register bytecode, without executing it.
 pub fn compile(source: str, file: str) -> Program fails { Syntax } {
-    compile_script(source, file, RubyOptions {})?
+    compile_configured(source, file, RubyOptions {})?
 }
 
 priv fn compile_script(source: str, file: str, opts: RubyOptions) -> Program fails { Syntax } {
+    if !opts.input_loop && opts.source_encoding == .Utf8 && !opts.frozen { return compile(source, file)? }
+    compile_configured(source, file, opts)?
+}
+
+priv fn compile_configured(source: str, file: str, opts: RubyOptions) -> Program fails { Syntax } {
     let nodes = input_program(source, opts)?
     let prog = Program { file: file.clone(), names: [""], symbols: Map.new() }
     let outer = Builder { literals: literal_defaults(source, opts.source_encoding, opts.frozen) }

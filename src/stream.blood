@@ -60,7 +60,10 @@ priv fn close_stream(mut vm: Vm, id: u64) -> Value needs { std.sys.Fs, HostFiles
             return close_stream(mut vm, stream.owner)
         }
         if stream.pipe { let _ = vm.pipes.remove(id) }
-        if stream.writer >= 0 { discard_child_fd(stream.writer) }
+        if close_child_fd(stream.writer) is .Some(kind) && vm.signal.kind == .Normal {
+            let path = vm.heap.cells[id].text.clone()
+            let _ = file_problem(mut vm, kind, path)
+        }
         let _ = vm.descriptors.remove(stream.raw)
         std.sys.Fs.close(std.os.from_raw(stream.raw)) catch {
             std.sys.IoError { kind, .. } => {

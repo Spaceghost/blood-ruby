@@ -65,12 +65,18 @@ priv fn prepare_child(mut vm: Vm, mut cmd: ChildCommand, arguments: [Value], out
     true
 }
 
-priv fn discard_child_fd(fd: i32) needs { std.sys.Fs } {
-    if fd >= 0 { std.sys.Fs.close(std.os.from_raw(fd)) catch { std.sys.IoError { .. } => {} } }
+priv fn close_child_fd(fd: i32) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
+    if fd >= 0 {
+        std.sys.Fs.close(std.os.from_raw(fd)) catch {
+            std.sys.IoError { kind, .. } => { return .Some(kind) }
+        }
+    }
+    .None
 }
 
 // Close both copies of every endpoint on startup failure. A successful
-// spawn keeps just the parent's read and/or write endpoint(s).
+// spawn keeps just the parent's read and/or write endpoint(s). Cleanup
+// must close every copy without replacing the original launch error.
 priv fn connect_child(mut cmd: ChildCommand, mut stream: OpenStream) needs { std.sys.Fs, HostFiles } fails { std.sys.IoError } {
     let read: (i32,i32) = (-1,-1)
     let write: (i32,i32) = (-1,-1)
@@ -81,20 +87,20 @@ priv fn connect_child(mut cmd: ChildCommand, mut stream: OpenStream) needs { std
     if stream.writable {
         write = HostFiles.pipe() catch {
             std.sys.IoError { kind, .. } => {
-                discard_child_fd(read.0)
-                discard_child_fd(read.1)
+                let _ = close_child_fd(read.0)
+                let _ = close_child_fd(read.1)
                 fail std.sys.io(kind, "pipe")
             }
         }
         cmd.input = .Pipe(write.0)
     }
     let child = try HostFiles.launch(cmd)
-    discard_child_fd(read.1)
-    discard_child_fd(write.0)
+    let _ = close_child_fd(read.1)
+    let _ = close_child_fd(write.0)
     match child {
         .Err(error) => {
-            discard_child_fd(read.0)
-            discard_child_fd(write.1)
+            let _ = close_child_fd(read.0)
+            let _ = close_child_fd(write.1)
             fail error
         },
         .Ok(pid) => {
@@ -156,19 +162,23 @@ priv fn io_popen(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs
 priv fn close_duplex(mut vm: Vm, id: u64, stream: OpenStream, writing: bool) -> Value needs { std.sys.Fs } {
     let state = stream
     if state.owner != NO_SLOT { return problem(mut vm, "IOError", "cannot split a descriptor view") }
+    // Retire the descriptor even on error. A retry may close a reused fd.
+    let failed = close_child_fd(if writing { state.writer } else { state.raw })
     if writing {
-        discard_child_fd(state.writer)
         state.writer = -1
         state.writable = false
     } else {
         let _ = vm.descriptors.remove(state.raw)
-        discard_child_fd(state.raw)
         state.raw = state.writer
         state.writer = -1
         state.readable = false
         state.input = false
     }
     vm.files.insert(id, state)
+    if failed is .Some(kind) {
+        let path = vm.heap.cells[id].text.clone()
+        return file_problem(mut vm, kind, path)
+    }
     .Nil
 }
 
