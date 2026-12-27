@@ -498,6 +498,7 @@ priv fn constant_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value n
         }
     }
     if name == "const_defined?" { return boolean(vm.constants.contains(key)) }
+    if (name is "const_set" | "remove_const") && class_locked(mut vm, k) { return .Nil }
     if name == "const_set" {
         let v = arg_at(args, 1)
         bind_class_name(mut vm, v, key)
@@ -519,6 +520,7 @@ priv fn constant_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value n
 
 priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let k = if recv is .Class(i) { i } else { class_of(vm, recv) }
+    if class_locked(mut vm, k) { return .Nil }
     let new_name = method_text(vm, arg_at(args, 0))
     let key = symbol_id(mut vm, new_name)
     if name == "alias_method" {

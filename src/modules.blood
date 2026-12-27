@@ -104,7 +104,7 @@ priv fn attach_module(mut vm: Vm, module_id: u64, name: str, target: Value) -> V
     let k = if name == "extend_object" { singleton_owner(mut vm, target) }
             else if target is .Class(id) { id }
             else { return problem(mut vm, "TypeError", "expected a class or module") }
-    if k == NO_SLOT { return .Nil }
+    if k == NO_SLOT || class_locked(mut vm, k) { return .Nil }
     if module_id == k || vm.classes[module_id].chain.contains(k) {
         return problem(mut vm, "ArgumentError", "cyclic module inclusion")
     }

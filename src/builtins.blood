@@ -96,7 +96,9 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         if fiber_method(mut vm, id, name, args) is .Some(value) { return value }
     }
     if name == "autoload" || name == "autoload?" {
-        return autoload_method(mut vm, if recv is .Class(k) { k } else { 0 }, name, args)
+        let owner = if recv is .Class(k) && vm.classes[k].name != "Kernel" { k }
+                    else { lexical_scope(vm.frames[vm.frames.len()-1]) }
+        return autoload_method(mut vm, owner, name, args)
     }
     if (name == "include" || name == "prepend") && recv is .Object(id) && vm.heap.cells[id].klass == 0 && vm.heap.cells[id].flag {
         return mix_modules(mut vm, .Class(0), name, args)

@@ -22,6 +22,7 @@ priv struct Klass {
     name: str
     parent: u64
     is_module: bool = false
+    frozen: bool = false
     methods: Map<u64, Method> = Map.new()
     eigen: u64 = NO_SLOT
     attached: Value = .Nil
@@ -114,6 +115,7 @@ priv struct Vm {
     internal: Option<Charset> = .None
     gb: GbTable = GbTable {}
     case_table: Vec<u8> = []
+    norm_table: Vec<u8> = []
     single_byte_table: Vec<u8> = []
     japanese: Vec<JapaneseTable> = []
     rational_class: u64 = 0

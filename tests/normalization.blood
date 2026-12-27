@@ -1,0 +1,49 @@
+namespace blood_ruby
+
+test "String normalization handles canonical and compatibility forms and composes Hangul" {
+    check_ruby(r##"
+        input = "o\u0308 Å Ω ﬁ ㍿ \u1100\u1161\u11A8"
+        p input.respond_to?(:unicode_normalized?)
+        [:nfc, :nfd, :nfkc, :nfkd].each do |form|
+          result = input.unicode_normalize(form)
+          p [result.codepoints, result.unicode_normalized?(form)]
+        end
+        p [input.unicode_normalized?,input.unicode_normalize!.equal?(input),input.unicode_normalized?]
+        p input.unicode_normalize!.equal?(input)
+        "##, "true\n[[246, 32, 197, 32, 937, 32, 64257, 32, 13183, 32, 44033], true]\n[[111, 776, 32, 65, 778, 32, 937, 32, 64257, 32, 13183, 32, 4352, 4449, 4520], true]\n[[246, 32, 197, 32, 937, 32, 102, 105, 32, 26666, 24335, 20250, 31038, 32, 44033], true]\n[[111, 776, 32, 65, 778, 32, 937, 32, 102, 105, 32, 26666, 24335, 20250, 31038, 32, 4352, 4449, 4520], true]\n[false, true, true]\ntrue\n")?
+}
+
+test "Normalization preserves wide encodings and the identity of bang receivers" {
+    check_ruby(r##"
+        original = "a\u0315\u0300 and \u1100\u1161"
+        %w[UTF-8 UTF-16BE UTF-16LE UTF-32BE UTF-32LE GB18030].each do |enc|
+          str = original.encode(enc)
+          copy = str.unicode_normalize
+          p [copy.encoding.name, copy.encode("UTF-8"), copy.unicode_normalized?, str.unicode_normalized?]
+          p [str.unicode_normalize!.equal?(str), str == copy]
+        end
+        s = "hi".encode("US-ASCII")
+        p [s.unicode_normalize.equal?(s), s.unicode_normalized?]
+        "##, "[\"UTF-8\", \"à̕ and 가\", true, false]\n[true, true]\n[\"UTF-16BE\", \"à̕ and 가\", true, false]\n[true, true]\n[\"UTF-16LE\", \"à̕ and 가\", true, false]\n[true, true]\n[\"UTF-32BE\", \"à̕ and 가\", true, false]\n[true, true]\n[\"UTF-32LE\", \"à̕ and 가\", true, false]\n[true, true]\n[\"GB18030\", \"à̕ and 가\", true, false]\n[true, true]\n[true, true]\n")?
+}
+
+test "String normalization rejects malformed input and orders long runs of nonstarters" {
+    check_ruby(r##"
+        ["\xff", "abc".b, "abc".encode("UTF-16"), "a".freeze].each do |s|
+          begin
+            s.unicode_normalize!
+          rescue => e
+            p e.class
+          end
+        end
+        [:bad, "nfc", nil, 1].each do |f|
+          begin
+            "abc".unicode_normalized?(f)
+          rescue => e
+            p [e.class, e.message]
+          end
+        end
+        s = "e" + "\u0315\u0300" * 1000
+        p s.unicode_normalize(:nfd) == "e" + "\u0300" * 1000 + "\u0315" * 1000
+        "##, "ArgumentError\nEncoding::CompatibilityError\nEncoding::CompatibilityError\nFrozenError\n[ArgumentError, \"Invalid normalization form bad.\"]\n[ArgumentError, \"Invalid normalization form nfc.\"]\n[ArgumentError, \"Invalid normalization form .\"]\n[ArgumentError, \"Invalid normalization form 1.\"]\ntrue\n")?
+}

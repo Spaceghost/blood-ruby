@@ -1,0 +1,90 @@
+namespace blood_ruby
+
+test "Frozen classes reject constant and variable changes before storing anything" {
+    check_ruby(r##"
+        class Box
+          X = 1
+          @x = 2
+          @@y = 3
+          def thing; 4; end
+        end
+        p [Box.frozen?,Box.freeze.equal?(Box), Box.frozen?,Box.singleton_class.frozen?]
+        [
+          -> { Box::X = 11 },
+          -> { Box.const_set(:Another, 4) },
+          -> { Box.send(:remove_const, :X) },
+          -> { Box.autoload(:Item, "missing") },
+          -> { Box.private_constant(:X) },
+          -> { Box.instance_variable_set(:@x, 12) },
+          -> { Box.remove_instance_variable(:@x) },
+          -> { Box.class_variable_set(:@@y, 13) },
+          -> { Box.remove_class_variable(:@@y) },
+          -> { class Box; class New; end; end }
+        ].each do |action|
+          begin
+            action.call
+            p :modified
+          rescue => e
+            p [e.class, e.receiver.equal?(Box)]
+          end
+        end
+        p [Box::X, Box.instance_variable_get(:@x), Box.class_variable_get(:@@y), Box.const_defined?(:New)]
+        "##, "[false, true, true, true]\n[FrozenError, true]\n[FrozenError, true]\n[FrozenError, true]\n[FrozenError, true]\n[FrozenError, true]\n[FrozenError, true]\n[FrozenError, true]\n[FrozenError, true]\n[FrozenError, true]\n[FrozenError, true]\n[1, 2, 3, false]\n")?
+}
+
+test "Freezing a module prevents method changes and extension while dup remains writable" {
+    check_ruby(r##"
+        module Locked
+          def a; :a; end
+          def self.b; :b; end
+        end
+        Locked.freeze
+        [
+          -> { module Locked; def a; :wrong; end; end },
+          -> { def Locked.b; :wrong; end },
+          -> { Locked.define_method(:c) { 2 } },
+          -> { Locked.define_singleton_method(:d) { :new } },
+          -> { Locked.include(Module.new) },
+          -> { Locked.prepend(Module.new) },
+          -> { Locked.extend(Module.new) },
+          -> { Locked.attr_accessor(:x) },
+          -> { Locked.alias_method(:other, :a) },
+          -> { Locked.remove_method(:a) },
+          -> { Locked.undef_method(:a) },
+          -> { Locked.send(:private,:a) }
+        ].each do |f|
+          begin
+            f.call
+            p :modified
+          rescue => e
+            p [e.class, e.receiver.equal?(Locked), e.receiver.equal?(Locked.singleton_class)]
+          end
+        end
+        p [Locked.b, Locked.frozen?, Locked.dup.frozen?, Locked.clone.frozen?]
+        "##, "[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[FrozenError, true, false]\n[:b, true, false, true]\n")?
+}
+
+test "Freezing an object protects its singleton class in one direction" {
+    check_ruby(r##"
+        obj = Object.new
+        sc = obj.singleton_class
+        p [obj.frozen?, sc.frozen?]
+        obj.freeze
+        p [obj.frozen?, sc.frozen?]
+        begin
+          def obj.f; 123; end
+        rescue => e
+          p [e.class, e.receiver.equal?(obj)]
+        end
+        p obj.respond_to?(:f)
+        m = Module.new
+        m.singleton_class.freeze
+        p [m.frozen?, m.singleton_class.frozen?]
+        p m.const_set(:X,1)
+        begin
+          def m.x; 123; end
+        rescue => e
+          p [e.class, e.receiver == m]
+        end
+        "##, "[false, false]\n[true, true]\n[FrozenError, true]\nfalse\n[false, true]\n1\n[FrozenError, true]\n")?
+}

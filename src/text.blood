@@ -250,6 +250,9 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             }
         }
     }
+    if name is "unicode_normalize" | "unicode_normalize!" | "unicode_normalized?" {
+        return unicode_normalize(mut vm, id, name, args)
+    }
     if name is "swapcase" | "swapcase!" | "upcase" | "upcase!" | "downcase" | "downcase!" | "capitalize" | "capitalize!" {
         return case_convert(mut vm, id, name, args)
     }

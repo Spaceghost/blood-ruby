@@ -44,7 +44,10 @@ priv fn has_field(vm: Vm, obj: Value, key: u64) -> bool {
 }
 
 priv fn set_field(mut vm: Vm, obj: Value, key: u64, value: Value) -> Value {
-    if obj is .Class(k) { field_store(mut vm.classes[k].fields, key, value) }
+    if obj is .Class(k) {
+        if class_locked(mut vm, k) { return .Nil }
+        field_store(mut vm.classes[k].fields, key, value)
+    }
     else {
         let i = cell_id(obj)
         if i == NO_SLOT || vm.heap.cells[i].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
@@ -83,6 +86,7 @@ priv fn instance_variable(mut vm: Vm, obj: Value, name: str, args: [Value]) -> V
     if name == "instance_variable_set" { return set_field(mut vm, obj, key, args[1]) }
     if name == "instance_variable_get" { return get_field(vm, obj, key) }
     if name == "instance_variable_defined?" { return boolean(has_field(vm, obj, key)) }
+    if value_frozen(vm, obj) { return frozen_write(mut vm, obj) }
     if !has_field(vm, obj, key) { return problem(mut vm, "NameError", "instance variable $text not defined") }
     if obj is .Class(k) { return field_remove(mut vm.classes[k].fields, key) }
     if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen object") }
@@ -115,6 +119,7 @@ priv fn get_class_var(mut vm: Vm, cls: u64, key: u64, optional: bool) -> Value {
 priv fn set_class_var(mut vm: Vm, cls: u64, key: u64, value: Value) -> Value {
     let owner = class_var_owner(vm, cls, key)
     if owner == NO_SLOT { owner = class_scope(vm, cls) }
+    if class_locked(mut vm, owner) { return .Nil }
     field_store(mut vm.classes[owner].variables, key, value)
     value
 }
@@ -134,6 +139,7 @@ priv fn class_variable(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
     if name == "class_variable_set" { return set_class_var(mut vm, k, key, args[1]) }
     if name == "class_variable_get" { return get_class_var(mut vm, k, key, false) }
     if name == "class_variable_defined?" { return boolean(class_var_owner(vm, k, key) != NO_SLOT) }
+    if class_locked(mut vm, k) { return .Nil }
     if field_position(vm.classes[k].variables, key) == NO_SLOT { return problem(mut vm, "NameError", "class variable $text not defined") }
     field_remove(mut vm.classes[k].variables, key)
 }

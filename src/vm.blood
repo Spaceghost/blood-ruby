@@ -27,7 +27,10 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
         return problem(mut vm, "TypeError", "invalid superclass")
     }
     let cls: u64 = 0
-    if vm.features.autoloads.remove(name).is_some() { let _ = vm.constants.remove(name) }
+    if !vm.features.autoloads.is_empty() {
+        trigger_autoload(mut vm, name)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
     if vm.constants.lookup(name) is .Some(old) {
         let .Class(id) = old else { return problem(mut vm, "TypeError", "$name is not a class") }
         if vm.classes[id].is_module != (ins.z & 1 != 0) { return problem(mut vm, "TypeError", "class/module mismatch for $name") }
@@ -38,6 +41,7 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
         if id == vm.io_class && !vm.io_wait { ensure_io_wait(mut vm) }
         cls = id
     } else {
+        if class_locked(mut vm, owner) { return .Nil }
         cls = create_class(mut vm, name, parent_id, ins.z & 1 != 0)
         if ins.z & 1 == 0 {
             notify_inherited(mut vm, parent_id, cls)
@@ -287,6 +291,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     }
                     owner = k
                 }
+                if class_locked(mut vm, owner) { continue }
                 let name = qualified(vm, owner, vm.code.names[y])
                 bind_class_name(mut vm, vm.regs[x], name)
                 let _ = vm.features.autoloads.remove(name)

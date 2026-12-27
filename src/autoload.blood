@@ -1,8 +1,26 @@
 namespace blood_ruby
 
+// Opening the very class provided by an explicit require must not start a
+// second require. Match resolved features, including extensionless paths.
+priv fn autoload_active(mut vm: Vm, path: str) -> bool needs { RubyRuntime } {
+    if vm.features.loading.is_empty() { return false }
+    let name = if path.ends_with(".rb") { path.clone() } else { "$path.rb" }
+    if path.starts_with("/") || path.starts_with("./") || path.starts_with("../") {
+        return vm.features.loading.contains(expanded_feature(name))
+    }
+    let suffix = "/$name"
+    let possible = false
+    for file in vm.features.loading.keys_view() {
+        if file.ends_with(suffix) { possible = true; break }
+    }
+    if !possible { return false }
+    let .Some(file) = find_feature(mut vm, path, false, false) else { return false }
+    vm.features.loading.contains(file)
+}
+
 // A placeholder in the constant table makes autoloads visible to defined?,
 // Module#constants and const_defined? without executing the feature.
-priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Value {
+priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let query = name == "autoload?"
     if args.is_empty() || args.len() > 2 || (!query && args.len() != 2) {
         return wrong_count(mut vm, args.len(), if query { 1 } else { 2 })
@@ -15,13 +33,16 @@ priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Val
         let chain: Vec<u64> = if args.len() == 1 || truth(args[1]) { ancestors(vm, owner) } else { [owner] }
         for k in chain {
             let key = qualified(vm, k, text)
-            if vm.features.autoloads.lookup(key) is .Some(path) { return string_value(mut vm.heap, path) }
+            if vm.features.autoloads.lookup(key) is .Some(path) {
+                if autoload_active(mut vm, path) { return .Nil }
+                return string_value(mut vm.heap, path)
+            }
             if vm.constants.contains(key) { return .Nil }
         }
         return .Nil
     }
-    let .String(id) = args[1] else { return problem(mut vm, "TypeError", "expected a file name") }
-    let path = vm.heap.cells[id].text.clone()
+    if class_locked(mut vm, owner) { return .Nil }
+    let .Some(path) = path_text(mut vm, args[1]) else { return .Nil }
     if path.is_empty() { return problem(mut vm, "ArgumentError", "empty file name") }
     let key = qualified(vm, owner, text)
     if !vm.constants.contains(key) || vm.features.autoloads.contains(key) {
@@ -34,20 +55,35 @@ priv fn autoload_method(mut vm: Vm, owner: u64, name: str, args: [Value]) -> Val
 priv fn resolve_autoload(mut vm: Vm, key: str, value: Value) -> Value needs { RubyRuntime } {
     if !vm.time_loaded && key == "Time" { ensure_time(mut vm) }
     if value != .Nil || vm.features.autoloads.is_empty() { return value }
-    let .Some(path) = vm.features.autoloads.remove(key) else { return value }
+    if !vm.features.autoloads.contains(key) { return value }
+    trigger_autoload(mut vm, key)
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.constants.lookup(key) is .Some(loaded) { return loaded }
+    problem(mut vm, "NameError", "uninitialized constant $key")
+}
+
+// Reopening a class or module also runs its autoload. If the file loads
+// successfully without defining the name, a declaration can still create it.
+priv fn trigger_autoload(mut vm: Vm, key: str) needs { RubyRuntime } {
+    let .Some(path) = vm.features.autoloads.remove(key) else { return }
     // Remove the placeholder before loading. A circular reference must not
     // re-enter the feature or silently return a nil value for a missing name.
     let _ = vm.constants.remove(key)
-    let _ = load_feature(mut vm, path, LoadOptions {})
+    if !autoload_active(mut vm, path) && vm.signal.kind == .Normal {
+        let main = vm.frames[0].receiver
+        if vm.code.symbols.lookup("require") is .Some(sym) && find_method(vm, main, sym) is .Some(method) {
+            let feature = string_value(mut vm.heap, path.clone())
+            let _ = invoke_method(mut vm, method, main, [feature], .Nil)
+        } else {
+            let _ = load_feature(mut vm, path, LoadOptions {})
+        }
+    }
     if vm.signal.kind != .Normal {
         if !vm.constants.contains(key) {
             vm.features.autoloads.insert(key.clone(), path)
             vm.constants.insert(key.clone(), .Nil)
         }
-        return .Nil
     }
-    if vm.constants.lookup(key) is .Some(loaded) { return loaded }
-    problem(mut vm, "NameError", "uninitialized constant $key")
 }
 
 test "autoload defers execution, retries exceptions, and loads a constant once" {
@@ -84,5 +120,42 @@ test "autoload defers execution, retries exceptions, and loads a constant once" 
         let run = drive(["-I.", "-e", code], SearchPaths {})
         assert run.err == ""
         assert run.out == "[\"constant\", \"greeting\", true, 0]\n\"greeting\"\n[\"ok\", \"ok\", nil, 2]\n:cycle\n"
+    }
+}
+
+test "declarations load pending constants before reopening their classes or modules" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.write_text("backend.rb", "module App; module Backend; autoload :Simple, 'simple'; end; end")?
+        std.sys.write_text("simple.rb", "module App; class Backend::Simple; end; end")?
+        std.sys.write_text("other.rb", "class Other; end")?
+        std.sys.write_text("missing.rb", "puts :seen")?
+        let code = r##"
+            module App
+              autoload :Backend, 'backend'
+              module Backend
+                MORE = :reopened
+              end
+            end
+            p [App::Backend::Simple, App::Backend::MORE, App.autoload?(:Backend)]
+            p require('backend')
+            autoload :Other, 'other'
+            begin
+              module Other; end
+            rescue TypeError
+              p Other.class
+            end
+            autoload :Fresh, 'missing'
+            class Fresh; end
+            p Fresh
+            autoload :Unknown, 'not_here'
+            begin
+              module Unknown; end
+            rescue LoadError
+              p autoload?(:Unknown)
+            end
+        "##
+        let run = drive(["-I.", "-e", code], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "[App::Backend::Simple, :reopened, nil]\nfalse\nClass\nseen\nFresh\n\"not_here\"\n"
     }
 }

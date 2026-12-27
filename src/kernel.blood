@@ -1,11 +1,41 @@
 namespace blood_ruby
 
+// An eigenclass is frozen when its attached object is frozen. Freezing
+// the eigenclass alone does not freeze the object. Keep this dynamic so
+// singleton classes created after Object#freeze see the same state.
+priv fn value_frozen(vm: Vm, value: Value) -> bool {
+    let obj = value
+    while obj is .Class(k) {
+        if vm.classes[k].frozen { return true }
+        obj = vm.classes[k].attached
+        if obj == .Nil { return false }
+    }
+    let id = cell_id(obj)
+    id == NO_SLOT || vm.heap.cells[id].frozen
+}
+
+priv fn frozen_write(mut vm: Vm, value: Value) -> Value {
+    let kind = if value is .Class(k) && vm.classes[k].is_module { "module" }
+               else if value is .Class(_) { "class" } else { "object" }
+    let .Some(.Class(klass)) = vm.constants.lookup("FrozenError") else { return .Nil }
+    let error = Value.Object(alloc(mut vm.heap, Cell { klass, text: "can't modify frozen $kind", items: [value] }))
+    raise_value(mut vm, error)
+}
+
+priv fn class_locked(mut vm: Vm, k: u64) -> bool {
+    if !value_frozen(vm, .Class(k)) { return false }
+    let obj = vm.classes[k].attached
+    let _ = frozen_write(mut vm, if obj == .Nil { .Class(k) } else { obj })
+    true
+}
+
 priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     if v is .Big(_) | .Rational(_) | .Complex(_) { return v }
     if v is .Class(k) {
         if k == vm.basic { return problem(mut vm, "TypeError", "can't copy the root class") }
         if vm.classes[k].attached != .Nil { return problem(mut vm, "TypeError", "can't copy singleton class") }
         let klass = vm.classes[k].clone()
+        if !keep_frozen { klass.frozen = false }
         klass.name = ""
         klass.eigen = NO_SLOT
         let id = vm.classes.len()
@@ -151,6 +181,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "to_int" => numeric(obj),
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_) | .Complex(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
+        "unicode_normalize" | "unicode_normalize!" | "unicode_normalized?" |
         "encoding" | "valid_encoding?" | "scrub" | "scrub!" | "append_as_bytes" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "grapheme_clusters" | "each_grapheme_cluster" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
         "unpack" | "unpack1" | "dump" | "undump" => obj is .String(_),
         "pack" => obj is .Array(_),
@@ -328,14 +359,12 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         },
         "dup" | "clone" => .Some(duplicate(mut vm, recv, name == "clone")),
         "freeze" => {
+            if recv is .Class(k) { vm.classes[k].frozen = true }
             let id = cell_id(recv)
             if id != NO_SLOT { vm.heap.cells[id].frozen = true }
             .Some(recv)
         },
-        "frozen?" => {
-            let id = cell_id(recv)
-            .Some(boolean(if id == NO_SLOT { !(recv is .Class(_)) } else { vm.heap.cells[id].frozen }))
-        },
+        "frozen?" => .Some(boolean(value_frozen(vm, recv))),
         "itself" => .Some(recv),
         "yield_self" | "then" | "tap" => {
             let value = call_block(mut vm, block, [recv])
@@ -383,7 +412,8 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             if compare_values(vm.heap, recv, last, 0) > 0 { return .Some(last) }
             .Some(recv)
         },
-        "key" | "receiver" if recv is .Object(_) && vm.classes[vm.heap.cells[cell_id(recv)].klass].name == "KeyError" => {
+        "key" | "receiver" if recv is .Object(_) && (vm.classes[vm.heap.cells[cell_id(recv)].klass].name == "KeyError" ||
+            (name == "receiver" && vm.classes[vm.heap.cells[cell_id(recv)].klass].name == "FrozenError")) => {
             let id = cell_id(recv)
             if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
             let index: u64 = if name == "receiver" { 0 } else { 1 }

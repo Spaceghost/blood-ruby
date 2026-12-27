@@ -150,8 +150,10 @@ literals across garbage collections, evaluates interpolated `/o` patterns
 once and keeps encoding flags through Marshal round trips. Ruby's regexp
 syntax is still incomplete.
 
-`Encoding.list` exposes 19 encodings, including UTF-7 as a dummy encoding.
-For exhaustive conversion checks against CRuby, run these after building.
+The development build exposes 70 encodings through `Encoding.list`, including
+UTF-7 as a dummy encoding. It supports `unicode_normalize`,
+`unicode_normalize!` and `unicode_normalized?` for NFC, NFD, NFKC and NFKD.
+Run these checks after building.
 
 - `ruby tools/test-japanese.rb` checks byte mappings in both directions.
 - `ruby tools/test-iso2022.rb` compares ISO-2022-JP and CP50221. It covers
@@ -160,6 +162,10 @@ For exhaustive conversion checks against CRuby, run these after building.
   GB18030, UTF-16LE/BE and UTF-32LE/BE. Pass `bin/blood-ruby UTF-16 UTF-32`
   to exercise byte-order marks.
 - `ruby tools/test-case-mapping.rb` checks five case operations on each scalar.
+- `python3 tools/normalization.py --test bin/blood-ruby` verifies the generated
+  tables and runs 403,420 comparisons from the [Unicode 18 normalization tests](https://www.unicode.org/Public/18.0.0/ucd/NormalizationTest.txt).
+  The script checks SHA-256 before using cached data. Use `--offline` to
+  require a populated cache or `--write` to regenerate the table.
 
 The **Gzip** playground packs a table of Ruby symbols and integers using
 Marshal 4.8, compresses it with Blood's DEFLATE implementation and verifies
