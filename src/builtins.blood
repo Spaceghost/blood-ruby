@@ -378,6 +378,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         },
         "[]" | "[]=" if recv is .Class(_) => (),
         "[]" if recv is .String(_) => { return string_slice(mut vm, cell_id(recv), args) },
+        "[]" if recv is .Array(_) => { return array_slice(mut vm, cell_id(recv), args, false) },
         "[]" if recv is .Hash(_) => { return hash_read(mut vm, cell_id(recv), first) },
         "[]" => { return index_read(mut vm, recv, first, arg_at(args, 1)) },
         "[]=" if recv is .String(_) => { return splice_string(mut vm, cell_id(recv), name, args) },

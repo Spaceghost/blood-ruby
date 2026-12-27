@@ -52,7 +52,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
             """,
         "Array" => """
              pack product transpose values_at bsearch bsearch_index assoc rassoc sort_by! length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
-             delete include? first last clear sort reverse replace concat <<
+             delete include? first last clear sort reverse replace concat << slice slice! at delete_at fill
             """,
         "File" => """
              path to_path to_io autoclose? stat lstat binmode? chmod flock close close_read close_write closed? binmode
@@ -364,6 +364,9 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
             let y_name = vm.code.names[b.id]
             if (x_name is "module_eval" | "class_eval") && (y_name is "module_eval" | "class_eval") { return true }
             if (x_name is "module_exec" | "class_exec") && (y_name is "module_exec" | "class_exec") { return true }
+        }
+        if a.kind == .Native && a.owner == 9 {
+            return (vm.code.names[a.id] is "slice" | "[]") && (vm.code.names[b.id] is "slice" | "[]")
         }
         if a.kind == .Native && a.owner == 8 {
             let left_name = vm.code.names[a.id]

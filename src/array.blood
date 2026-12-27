@@ -29,6 +29,46 @@ priv fn flatten_array(vm: Vm, id: u64, depth: i64, mut path: Vec<u64>, mut out: 
     true
 }
 
+// Coercion can resize or freeze the receiver, so consult its current size
+// only after both bounds have been converted. An empty cut returns [].
+priv fn array_slice(mut vm: Vm, id: u64, args: [Value], cut: bool) -> Value needs { RubyRuntime } {
+    if args.len() < 1 || args.len() > 2 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)")
+    }
+    let key = args[0]
+    let count = Value.Nil
+    if args.len() == 1 && key is .Range(r) {
+        key = slice_range(mut vm, r)
+    } else {
+        key = slice_index(mut vm, key)
+        if vm.signal.kind != .Normal { return .Nil }
+        if args.len() == 2 { count = slice_index(mut vm, args[1]) }
+    }
+    if vm.signal.kind != .Normal { return .Nil }
+    let n = vm.heap.cells[id].items.len()
+    if args.len() == 1 && key is .Int(index) {
+        let pos = offset(n, index)
+        if pos >= n { return .Nil }
+        if !cut { return vm.heap.cells[id].items[pos] }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+        return vm.heap.cells[id].items.remove(pos) ?? .Nil
+    }
+    let .Some(bounds) = interval(vm.heap, key, count, n) else { return .Nil }
+    let start = bounds.0
+    let stop = bounds.1
+    let slice = vm.heap.cells[id].items.slice(start, stop)
+    if cut && start != stop {
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+        let removed = stop - start
+        for i in stop..n {
+            let item = vm.heap.cells[id].items[i]
+            vm.heap.cells[id].items[i - removed] = item
+        }
+        vm.heap.cells[id].items.truncate(n - removed)
+    }
+    array_value(mut vm.heap, slice)
+}
+
 priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.Array(id)
     if name is "bsearch" | "bsearch_index" { return search_array(mut vm, id, name, args, block) }
@@ -80,7 +120,13 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
             if other != id { vm.heap.cells[id].items = vm.heap.cells[other].items.clone() }
             recv
         },
-        "at" | "slice" => index_read(mut vm, recv, first, arg_at(args, 1)),
+        "slice" | "slice!" => array_slice(mut vm, id, args, name == "slice!"),
+        "at" => {
+            if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+            let key = slice_index(mut vm, first)
+            if vm.signal.kind != .Normal { return .Nil }
+            index_read(mut vm, recv, key, .Nil)
+        },
         "fetch" => {
             if args.is_empty() || args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
             let converted = implicit_int(mut vm, first)

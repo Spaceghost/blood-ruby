@@ -1,0 +1,87 @@
+namespace blood_ruby
+
+test "array cuts keep single and range results distinct and return plain arrays" {
+    check_ruby(r##"
+        a = [0,1,2,3]
+        p a.respond_to?(:slice!)
+        p a.method(:slice) == a.method(:[])
+        p a.slice!(-1), a
+        p a.slice!(-2, 1), a
+        p a.slice!(-3, 2), a
+        p a.slice!(0, -1), a
+        p a.slice!(2..5), a
+        p a.slice!(3..), a
+        p a.slice!(..-2), a
+        p a.slice!(0...1), a
+        p a.slice!(0, 0), a
+        p a.slice!(0)
+        a = [1,2,3]
+        p a.slice!(1..0), a
+        p a.slice!(1..-6), a
+        p a.slice!(-2..), a
+        class Items < Array;end
+        q = Items.new([:a,:b,:c])
+        p q.slice!(0..1).class, q, q.class
+        "##, "true\ntrue\n3\n[0, 1, 2]\n[1]\n[0, 2]\nnil\n[0, 2]\nnil\n[0, 2]\n[]\n[0, 2]\nnil\n[0, 2]\n[0]\n[2]\n[2]\n[]\n[]\n[]\nnil\n[]\n[1, 2, 3]\n[]\n[1, 2, 3]\n[2, 3]\n[1]\nArray\n[:c]\nItems\n")?
+}
+
+test "slice coerces each bound before indexing the current size" {
+    check_ruby(r##"
+        class ShiftIndex
+          def initialize(a,i)
+            @a, @i = a,i
+          end
+          def to_int
+            @a.shift
+            @i
+          end
+        end
+        a = [0,1,2,3,4]
+        p a.slice!(ShiftIndex.new(a,-1), ShiftIndex.new(a,2)), a
+        p a[ShiftIndex.new(a,-1)], a
+        p a.at(0.75)
+        a = [0,1,2,3]
+        p a.slice!(1.2..2.3), a
+        begin
+          a.slice!(nil)
+        rescue => e
+          p e.class
+        end
+        begin
+          a[0,nil]
+        rescue => e
+          p e.class
+        end
+        begin
+          a.slice!(1,2,3)
+        rescue => e
+          p e.class
+        end
+        begin
+          a.freeze.slice!(42,0)
+        rescue => e
+          p e.class
+        end
+        "##, "[4]\n[2, 3]\n3\n[3]\n3\n[1, 2]\n[0, 3]\nTypeError\nTypeError\nArgumentError\nFrozenError\n")?
+}
+
+test "a coercion can freeze the receiver before a nonempty cut" {
+    check_ruby(r##"
+        class Seal
+          def initialize(a); @a = a; end
+          def to_int; @a.freeze; 1; end
+        end
+        a = [1,2,3]
+        begin
+          a.slice!(Seal.new(a),2)
+        rescue => e
+          p e.class
+        end
+        p a
+        a = [1]
+        p a.slice!(Seal.new(a),1), a
+        a = [0]
+        a << a
+        p a.slice!(1,2).first.equal?(a), a
+        "##, "FrozenError\n[1, 2, 3]\n[]\n[1]\ntrue\n[0]\n")?
+}

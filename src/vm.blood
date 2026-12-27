@@ -517,6 +517,8 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 } else if recv is .Symbol(sym) {
                     let s = symbol_name_value(mut vm, sym)
                     string_slice(mut vm, cell_id(s), [key])
+                } else if recv is .Array(i) && !(key is .Int(_)) {
+                    array_slice(mut vm, i, [key], false)
                 } else if recv is .String(i) && !(key is .Int(_)) {
                     string_slice(mut vm, i, [key])
                 } else if recv is .Hash(i) {
