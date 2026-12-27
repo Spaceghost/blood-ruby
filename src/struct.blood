@@ -37,7 +37,18 @@ priv fn new_struct(mut vm: Vm, args: [Value], block: Value) -> Value needs { Rub
     let cls = vm.classes.len()
     if !name.is_empty() { vm.constants.insert(name, .Class(cls)) }
     vm.classes.push(Klass { name, parent: vm.struct_class, members, keyword_init: keywords })
-    let _ = define_attributes(mut vm, cls, "attr_accessor", names)
+    // The surrounding class may be under private or module_function.
+    // Struct's generated fields belong to a new, public scope.
+    for member in vm.classes[cls].members.clone() {
+        let text = vm.code.names[member.name].clone()
+        let writer = symbol_id(mut vm, "$text=")
+        write_method(mut vm, cls, member.name, Method { kind: .Reader, owner: cls, id: member.field })
+        method_hook(mut vm, cls, member.name, "added")
+        if vm.signal.kind != .Normal { return .Nil }
+        write_method(mut vm, cls, writer, Method { kind: .Writer, owner: cls, id: member.field })
+        method_hook(mut vm, cls, writer, "added")
+        if vm.signal.kind != .Normal { return .Nil }
+    }
     if block != .Nil { let _ = eval_block(mut vm, .Class(cls), cls, block, [.Class(cls)]) }
     .Class(cls)
 }

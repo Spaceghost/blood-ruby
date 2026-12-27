@@ -38,3 +38,20 @@ test "custom struct initialization dispatches super and resets missing members" 
         p Keyword.keyword_init?
         "##, "[6, 10]\nnil\n[14, 6]\n[7, nil]\n[\"A\", 1]\ntrue\n")?
 }
+test "struct fields remain public inside private and module_function scopes" {
+    check_ruby(r##"
+        class Response
+          private
+          Header = Struct.new :mime_type, :charset
+          def hidden; :secret; end
+        end
+        h = Response::Header.new("text/plain")
+        h.charset = "utf-8"
+        p [h.mime_type, h.charset, h.respond_to?(:charset=), Response.new.respond_to?(:hidden)]
+        module Registry
+          module_function
+          Entry = Struct.new(:code)
+        end
+        p [Registry::Entry.new(201).code, Registry::Entry.respond_to?(:code)]
+        "##, "[\"text/plain\", \"utf-8\", true, false]\n[201, false]\n")?
+}
