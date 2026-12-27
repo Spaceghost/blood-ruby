@@ -1,15 +1,20 @@
 namespace blood_ruby
 
-// A read-only block can be restarted at PC 0. Never admit effects, transfers
-// of control or operations that allocate or invoke Ruby in this evaluator.
-priv fn readonly_block(fun: Function) -> bool {
-    if !fun.is_block || fun.slots > 8 || fun.code.len() > 8 { return false }
-    for ins in fun.code {
+// Compute a leaf call's result without changing VM state so a guard miss
+// can restart at PC 0. The caller commits any final assignment separately.
+priv fn can_run_as_leaf(fun: Function) -> bool {
+    if fun.slots > 8 || fun.code.len() > 8 || fun.code.len() < 2 { return false }
+    if !fun.is_block && (fun.simple_arity == NO_SLOT || fun.block != NO_SLOT) { return false }
+    for pc in 0..fun.code.len() {
+        let ins = fun.code[pc]
         match ins.op {
             .Move | .Receiver | .Int | .Float | .Up | .Ivar | .Symbol | .Nil | .True | .False |
             .Add | .Sub | .Mul | .Mod | .Lt | .Le | .Gt | .Ge | .Eq | .Ne => {},
             .Call => {
-                if ins.z != 0 || (ins.w & (PASS_BLOCK | SPLAT_ARGS | IMPLICIT_ARGS | SUPER_CALL | YIELD_CALL)) != 0 { return false }
+                if !fun.is_block || ins.z != 0 || (ins.w & (PASS_BLOCK | SPLAT_ARGS | IMPLICIT_ARGS | SUPER_CALL | YIELD_CALL)) != 0 { return false }
+            },
+            .SetIvar => {
+                return !fun.is_block && pc + 2 == fun.code.len() && fun.code[pc+1].op == .Finish && fun.code[pc+1].x == ins.x
             },
             .Finish => { return true },
             _ => { return false },
@@ -18,23 +23,23 @@ priv fn readonly_block(fun: Function) -> bool {
     false
 }
 
-priv fn eval_readonly(vm: Vm, f: Frame, fun: Function, args: [Value], count: u64) -> Option<Value> {
-    if vm.signal.kind != .Normal || vm.stress || f.refinements != 0 || vm.integer_overrides || vm.float_overrides ||
+priv fn eval_readonly(vm: Vm, fun: Function, receiver: Value, outer: Value, args: [Value], offset: u64, count: u64) -> Option<Value> {
+    if vm.signal.kind != .Normal || vm.stress || vm.integer_overrides || vm.float_overrides ||
        (!vm.gc_disabled && vm.heap.free.is_empty() && vm.heap.cells.len() >= vm.heap.limit) { return .None }
     let slots = [Value.Nil; 8]
-    for i in 0..count { slots[i] = args[i] }
+    for i in 0..count { slots[i] = if fun.is_block { args[i] } else { vm.regs[offset + 1 + i] } }
     for ins in fun.code {
         let x = ins.x
         let value: Value = match ins.op {
-            .Finish => { return .Some(slots[x]) },
+            .SetIvar | .Finish => { return .Some(slots[x]) },
             .Move => slots[ins.y],
             .Int => .Int(ins.y.to_i64()),
             .Float => .Float(std.f64.from_bits(ins.y)),
-            .Receiver => f.receiver,
-            .Up => read_outer(vm, f, ins.y, ins.z),
+            .Receiver => receiver,
+            .Up => read_capture(vm, outer, ins.y, ins.z),
             .Ivar => {
                 if vm.code.names[ins.y].starts_with("@@") { return .None }
-                get_field(vm, f.receiver, ins.y)
+                get_field(vm, receiver, ins.y)
             },
             .Symbol => .Symbol(ins.y),
             .Nil => .Nil,
@@ -42,7 +47,7 @@ priv fn eval_readonly(vm: Vm, f: Frame, fun: Function, args: [Value], count: u64
             .False => .False,
             .Call => {
                 if ins.shape == .Unknown { return .None }
-                let recv = if (ins.w & SELF_CALL) != 0 { f.receiver } else { slots[x] }
+                let recv = if (ins.w & SELF_CALL) != 0 { receiver } else { slots[x] }
                 let slot = (ins.w >> SITE_SHIFT) - 1
                 if vm.call_sites[slot].epoch != vm.method_epoch || vm.call_sites[slot].receiver != call_key(vm, recv) { return .None }
                 match ins.shape {
@@ -94,4 +99,24 @@ priv fn eval_readonly(vm: Vm, f: Frame, fun: Function, args: [Value], count: u64
         slots[x] = value
     }
     .None
+}
+
+// Evaluate a call without installing a frame. Preserve the normal binder
+// for keyword hashes and the interpreter's regular stack limit checks.
+priv fn leaf_call(mut vm: Vm, m: Method, recv: Value, x: u64) -> bool {
+    let fun = vm.code.functions[m.id]
+    let argc = fun.simple_arity
+    if vm.frames.len() >= 8192 || vm.regs.len() + fun.slots > 4194304 || vm.nested >= 128 ||
+       (argc != 0 && vm.regs[x + argc] is .Hash(h) && vm.heap.cells[h].keywords) { return false }
+    let .Some(value) = eval_readonly(vm, fun, recv, .Nil, [], x, argc) else { return false }
+    // An assignment is allowed only as the final result. All checks
+    // have succeeded, so there can be no fallback after this store.
+    let last = fun.code[fun.code.len()-2]
+    if last.op == .SetIvar {
+        let .Object(id) = recv else { return false }
+        if vm.heap.cells[id].frozen || vm.code.names[last.y].starts_with("@@") { return false }
+        field_store(mut vm.heap.cells[id].fields, last.y, value)
+    }
+    vm.regs[x] = value
+    true
 }

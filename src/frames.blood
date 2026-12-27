@@ -147,7 +147,11 @@ priv fn env_at(vm: Vm, outer: Value, depth: u64) -> u64 {
 }
 
 priv fn read_outer(vm: Vm, frame: Frame, slot: u64, depth: u64) -> Value {
-    let id = env_at(vm, frame.outer, depth)
+    read_capture(vm, frame.outer, slot, depth)
+}
+
+priv fn read_capture(vm: Vm, outer: Value, slot: u64, depth: u64) -> Value {
+    let id = env_at(vm, outer, depth)
     let start = vm.heap.cells[id].meta
     if start == 0 { vm.heap.cells[id].items[slot] } else { vm.regs[start - 1 + slot] }
 }
@@ -269,7 +273,8 @@ priv fn invoke_proc(mut vm: Vm, block: Value, args: [Value], given: Value) -> Va
             return problem(mut vm, "SystemStackError", "stack level too deep")
         }
         let count = std.num.min(fun.positional, args.len())
-        if fun.readonly_block && eval_readonly(vm, f, fun, args, count) is .Some(value) { return value }
+        if fun.leaf && f.refinements == 0 &&
+           eval_readonly(vm, fun, f.receiver, f.outer, args, 0, count) is .Some(value) { return value }
         vm.regs.reserve(fun.slots)
         for i in 0..count { vm.regs.push(args[i]) }
         for _ in count..fun.slots { vm.regs.push(.Nil) }

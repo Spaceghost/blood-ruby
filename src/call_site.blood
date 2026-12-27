@@ -49,7 +49,10 @@ priv fn call_shape(vm: Vm, recv: Value, target: CallTarget, ins: Instruction) ->
     if (ins.w & (PASS_BLOCK | SPLAT_ARGS | IMPLICIT_ARGS | SUPER_CALL | YIELD_CALL)) != 0 { return .Unknown }
     if target is .Resolved(m) {
         if (ins.w & EXPLICIT_CALL) != 0 && m.visibility != .Public { return .Unknown }
-        if m.kind == .Ruby && vm.code.functions[m.id].simple_arity == ins.z { return .Direct }
+        if m.kind == .Ruby && vm.code.functions[m.id].simple_arity == ins.z {
+            if m.refinements == 0 && vm.code.functions[m.id].leaf { return .Leaf }
+            return .Direct
+        }
         if m.kind == .Native && ins.z == 0 && recv == .Class(vm.fiber_class) &&
            vm.code.names[m.id] == "current" { return .CurrentFiber }
         if m.kind == .Reader && ins.z == 0 { return .Read }
@@ -96,6 +99,10 @@ priv fn call_key(vm: Vm, recv: Value) -> u64 {
 
 priv fn quick_send(mut vm: Vm, shape: Shape, recv: Value, x: u64, slot: u64) -> bool needs { RubyRuntime } {
     let result = match shape {
+        .Leaf => {
+            let .Resolved(m) = vm.call_sites[slot].target else { return false }
+            return leaf_call(mut vm, m, recv, x)
+        },
         .Read => {
             let .Resolved(m) = vm.call_sites[slot].target else { return false }
             get_field(vm, recv, m.id)

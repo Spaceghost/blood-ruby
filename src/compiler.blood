@@ -155,7 +155,7 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     }
     if n.k == .Seq || n.text == "<eval>" { b.fun.warnings = hash_warnings(nodes, prog.file) }
     fuse_code(mut b.fun)
-    b.fun.readonly_block = readonly_block(b.fun)
+    b.fun.leaf = can_run_as_leaf(b.fun)
     prog.functions.push(b.fun)
     index
 }

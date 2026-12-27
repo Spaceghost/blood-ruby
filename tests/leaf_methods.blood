@@ -1,0 +1,151 @@
+namespace blood_ruby
+
+test "small methods commit only the final instance variable assignment" {
+    check_ruby(r##"
+        class Account
+          attr_reader :total
+          def initialize(value)
+            @total = value
+          end
+          def deposit(amount)
+            @total += amount
+          end
+          def limit
+            @total < 15
+          end
+          def replace(value)
+            @total = value
+          end
+          def copy
+            @total
+          end
+        end
+        a = Account.new(0)
+        b = Account.new(12)
+        p [a,b].map { |obj| 20.times { obj.deposit(1) }; [obj.copy, obj.limit] }
+        p a.deposit(9223372036854775807)
+        p a.total
+        p 10.times.map { |i| b.replace(i) }
+        p b.total
+        def call_deposit(account)
+          account.deposit(2)
+        end
+        8.times { call_deposit(b) }
+        p b.total
+        b.freeze
+        begin
+          call_deposit(b)
+        rescue FrozenError => e
+          p [b.total, e.backtrace.first.include?("deposit")]
+        end
+        "##, "[[20, false], [32, false]]\n9223372036854775827\n9223372036854775827\n[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\n9\n25\n[25, true]\n")?
+}
+test "leaf method calls fall back for method changes, scopes, custom arguments and keywords" {
+    check_ruby(r##"
+        class Calc
+          def twice(n)
+            n * 2
+          end
+          def default(n)
+            n
+          end
+          def label
+            :original
+          end
+        end
+        class Number
+          def *(n)
+            $called += 1
+            [n, caller_locations(1,1).first.label.include?("twice")]
+          end
+        end
+        calc = Calc.new
+        def apply(calc, value)
+          calc.twice(value)
+        end
+        10.times { apply(calc, 3) }
+        $called = 0
+        p apply(calc, Number.new)
+        p [$called, apply(calc, 9)]
+        def look(calc)
+          calc.label
+        end
+        10.times { look(calc) }
+        p look(calc)
+        def calc.label
+          :changed
+        end
+        p look(calc)
+        p calc.default(value: 42)
+        class Calc
+          def twice(x)
+            x + 1
+          end
+        end
+        p apply(calc, 8)
+        module NewArithmetic
+          refine Integer do
+            def +(n)
+              654
+            end
+          end
+        end
+        class Example
+          using NewArithmetic
+          def bump(n)
+            n + 1
+          end
+        end
+        p Array.new(10) { Example.new.bump(0) }.last
+        "##, "[2, true]\n[1, 18]\n:original\n:changed\n{value: 42}\n9\n654\n")?
+}
+test "guards preserve stores and exception order without retrying side effects" {
+    check_ruby(r##"
+        class Total
+          attr_reader :value
+          def initialize
+            @value = 0
+          end
+          def increase
+            @value += 1
+          end
+          def divide(n)
+            @value = 80 % n
+          end
+          def two_changes(x)
+            @value += 1
+            x + @value
+          end
+        end
+        a = Total.new
+        def change(t)
+          t.increase
+        end
+        10.times { change(a) }
+        p a.value
+        [3,7,9,11,21,7,6,0].each do |n|
+          begin
+            a.divide(n)
+          rescue ZeroDivisionError
+            p a.value
+          end
+        end
+        p a.two_changes(7)
+        p a.value
+        class Integer
+          alias old_plus +
+          def +(n)
+            $calls += 1.0
+            70
+          end
+        end
+        $calls = 0.0
+        p change(a)
+        p [$calls, a.value]
+        class Integer
+          alias + old_plus
+        end
+        p change(a)
+        p a.value
+        "##, "10\n2\n10\n3\n70\n[1.0, 70]\n71\n71\n")?
+}

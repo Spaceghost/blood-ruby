@@ -46,7 +46,7 @@ priv fn fuse_code(mut fun: Function) {
 // streak of matching primitive pairs. A type change returns to the exact
 // instruction, with its original operands, before executing any Ruby code.
 @derive(Copy, Eq, Show)
-priv enum Shape { Unknown, Integers, Floats, Direct, Read, Write, Length, Empty, Append, IsNil, ClassOf, CurrentFiber, Identity,
+priv enum Shape { Unknown, Integers, Floats, Direct, Leaf, Read, Write, Length, Empty, Append, IsNil, ClassOf, CurrentFiber, Identity,
                   HasKey, SymbolName, Intern, AsSelf, StringEmpty, BlockGiven, MatchPredicate, Substitute, GlobalSubstitute }
 
 priv const HOT: u8 = 4
