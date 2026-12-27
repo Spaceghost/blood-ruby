@@ -491,6 +491,7 @@ priv fn bind_class_name(mut vm: Vm, value: Value, name: str) {
     if !vm.classes[id].name.is_empty() && !vm.classes[id].name.starts_with("#<") { return }
     let old = qualified(vm, id, "")
     vm.classes[id].name = name.clone()
+    vm.classes[id].has_native = has_native_names(name)
     let nested: Vec<str> = []
     for key in vm.constants.entries.keys_view() {
         if key.starts_with(old) { nested.push(key.clone()) }

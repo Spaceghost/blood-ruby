@@ -23,7 +23,8 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
             let cls = chain.pop() ?? 0
             let id = vm.classes.len()
             let name = "#<Class:${vm.classes[cls].name}>"
-            vm.classes.push(Klass { name, parent, attached: .Class(cls) })
+            let has_native = has_native_names(name)
+            vm.classes.push(Klass { name, parent, attached: .Class(cls), has_native })
             vm.classes[cls].eigen = id
             parent = id
         }

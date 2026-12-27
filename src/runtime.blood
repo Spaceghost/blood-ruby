@@ -22,6 +22,7 @@ priv struct Klass {
     name: str
     parent: u64
     is_module: bool = false
+    has_native: bool = false
     module_type: u64 = 14
     frozen: bool = false
     methods: Map<u64, Method> = Map.new()
@@ -240,7 +241,7 @@ priv fn symbol_id(mut vm: Vm, name: str) -> u64 {
 
 priv fn create_class(mut vm: Vm, name: str, parent: u64, is_module: bool) -> u64 {
     let id = vm.classes.len()
-    vm.classes.push(Klass { name: name.clone(), parent, is_module })
+    vm.classes.push(Klass { name: name.clone(), parent, is_module, has_native: has_native_names(name) })
     vm.constants.insert(name, .Class(id))
     id
 }

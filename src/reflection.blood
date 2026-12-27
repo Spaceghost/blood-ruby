@@ -123,7 +123,17 @@ priv fn listed_native(list: str, name: str) -> bool {
     false
 }
 
+// The native name lists depend only on a class's own name. Avoid
+// scanning them for each Ruby-defined ancestor of an inherited method.
+priv fn has_native_names(name: str) -> bool {
+    !native_names(name, false).is_empty() || !native_names(name, true).is_empty()
+}
+
 priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
+    if !vm.classes[owner].has_native && owner != vm.io_class && owner != vm.stringio_class {
+        let .Class(k) = vm.classes[owner].attached else { return .None }
+        if k != vm.io_class && k != vm.file_class && k != vm.dir_class { return .None }
+    }
     if name.is_empty() || name.contains(" ") { return .None }
     if !vm.classes[owner].removed_native.is_empty() && vm.code.symbols.lookup(name) is .Some(sym) &&
        vm.classes[owner].removed_native.contains(sym) { return .None }
