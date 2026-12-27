@@ -46,6 +46,7 @@ priv fn enumerator_size(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
     let source = cell.items[1]
     if name == "loop" { return .Float(std.f64.INFINITY) }
     if name == "chunk" { return .Nil }
+    if name == "cycle" { return cycle_size(mut vm, source, arg_at(args, 0)) }
     if name == "step" && numeric(source) && args.len() == 2 {
         return step_count(mut vm, StepSpec { first: source, limit: args[0], by: args[1] })
     }
@@ -229,6 +230,7 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
         vm.signal = Signal { kind: .Suspend, value: values }
         return .Nil
     }
+    if mode == .Cycle { return cycle_accept(mut vm, id, args) }
     if mode == .Collect {
         let values = array_value(mut vm.heap, args.to_vec())
         vm.heap.cells[id].items.push(values)

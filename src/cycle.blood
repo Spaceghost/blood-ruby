@@ -1,0 +1,130 @@
+namespace blood_ruby
+
+// -1 denotes an unbounded traversal. A supplied negative count yields
+// nothing. Like CRuby, defer conversion until #each, #next or #size.
+priv fn cycle_count(mut vm: Vm, arg: Value) -> i64 needs { RubyRuntime } {
+    if arg == .Nil { return -1 }
+    let .Int(n) = slice_index(mut vm, arg) else { return 0 }
+    if n > 0 { n } else { 0 }
+}
+
+priv fn cycle_size(mut vm: Vm, source: Value, arg: Value) -> Value needs { RubyRuntime } {
+    let size = if responds(vm, source, "size") { send_named(mut vm, source, "size", []) } else { Value.Nil }
+    if vm.signal.kind != .Normal || size == .Int(0) { return size }
+    let top = vm.roots.len()
+    vm.roots.push(size)
+    let count = cycle_count(mut vm, arg)
+    vm.roots.truncate(top)
+    if vm.signal.kind != .Normal || size == .Nil { return .Nil }
+    if count == 0 { return .Int(0) }
+    if count < 0 { return .Float(std.f64.INFINITY) }
+    operator_value(mut vm, .Mul, size, .Int(count))
+}
+
+priv fn cycle_row(mut vm: Vm, values: [Value]) -> Value {
+    if values.len() <= 1 { return array_value(mut vm.heap, values.to_vec()) }
+    let packed = array_value(mut vm.heap, values.to_vec())
+    array_value(mut vm.heap, [packed])
+}
+
+priv fn cycle_accept(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let row = cycle_row(mut vm, args)
+    vm.heap.cells[id].items.push(row)
+    let block = vm.heap.cells[id].extra
+    let values = vm.heap.cells[cell_id(row)].items.clone()
+    call_block(mut vm, block, values)
+}
+
+priv fn cycle_each(mut vm: Vm, recv: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if args.len() > 1 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)")
+    }
+    if block == .Nil {
+        let result = enumerator(mut vm, recv, "cycle", args)
+        if recv is .Object(i) && vm.heap.cells[i].klass == vm.lazy_class {
+            return new_lazy(mut vm, result, "each", [], .Nil)
+        }
+        return result
+    }
+    let count = cycle_count(mut vm, arg_at(args, 0))
+    if count == 0 { return .Nil }
+    if recv is .Array(id) {
+        // Array#cycle observes mutations between yields and between laps.
+        while count != 0 && !vm.heap.cells[id].items.is_empty() {
+            let pos: u64 = 0
+            while pos < vm.heap.cells[id].items.len() {
+                let item = vm.heap.cells[id].items[pos]
+                let _ = call_block(mut vm, block, [item])
+                if vm.signal.kind != .Normal { return .Nil }
+                pos += 1
+            }
+            if count > 0 { count -= 1 }
+        }
+        return .Nil
+    }
+    // Generic Enumerable calls each once. Deliver the first lap directly
+    // so a consumer may stop without reading a second item.
+    let callback = Value.Proc(alloc(mut vm.heap, Cell { callback: .Cycle, extra: block }))
+    let id = cell_id(callback)
+    let top = vm.roots.len()
+    vm.roots.push(callback)
+    let each = symbol_id(mut vm, "each")
+    let _ = send(mut vm, recv, each, [], callback)
+    while vm.signal.kind == .Normal && count != 1 && !vm.heap.cells[id].items.is_empty() {
+        for i in 0..vm.heap.cells[id].items.len() {
+            let row = cell_id(vm.heap.cells[id].items[i])
+            let values = vm.heap.cells[row].items.clone()
+            let _ = call_block(mut vm, block, values)
+            if vm.signal.kind != .Normal { break }
+        }
+        if count > 0 { count -= 1 }
+    }
+    vm.roots.truncate(top)
+    .Nil
+}
+
+// External enumeration keeps a separate replay cursor. Rewinding replaces
+// it, making both argument conversion and the first traversal run again.
+priv fn pull_cycle(mut vm: Vm, cursor: u64, source: Value, arg: Value) -> Value needs { RubyRuntime } {
+    if vm.heap.cells[cursor].items[NESTED] == .Nil {
+        let n = cycle_count(mut vm, arg)
+        vm.heap.cells[cursor].items[FINAL_VALUE] = .Nil
+        if n == 0 { return .Nil }
+        vm.heap.cells[cursor].items[NESTED] = .Int(n)
+        if !(source is .Array(_)) {
+            let rows = array_value(mut vm.heap, [])
+            vm.heap.cells[cursor].items[STAGE] = rows
+        }
+    }
+    let .Int(count) = vm.heap.cells[cursor].items[NESTED] else { return .Nil }
+    let index = vm.heap.cells[cursor].meta
+    let array = source is .Array(_)
+    let id = cell_id(source)
+    if !array {
+        id = cell_id(vm.heap.cells[cursor].items[STAGE])
+        let upstream = upstream_cursor(mut vm, cursor, source)
+        if !vm.heap.cells[upstream].flag {
+            let raw = pull_next(mut vm, upstream)
+            if vm.signal.kind != .Normal { return .Nil }
+            if raw is .Array(r) {
+                let values = vm.heap.cells[r].items.clone()
+                let row = cycle_row(mut vm, values)
+                vm.heap.cells[id].items.push(row)
+                vm.heap.cells[cursor].meta += 1
+                let first = vm.heap.cells[cell_id(row)].items.clone()
+                return array_value(mut vm.heap, first)
+            }
+        }
+    }
+    if vm.heap.cells[id].items.is_empty() { return .Nil }
+    if index >= vm.heap.cells[id].items.len() {
+        if count == 1 { return .Nil }
+        if count > 0 { vm.heap.cells[cursor].items[NESTED] = .Int(count - 1) }
+        index = 0
+    }
+    vm.heap.cells[cursor].meta = index + 1
+    let item = vm.heap.cells[id].items[index]
+    if array { return array_value(mut vm.heap, [item]) }
+    let values = vm.heap.cells[cell_id(item)].items.clone()
+    array_value(mut vm.heap, values)
+}

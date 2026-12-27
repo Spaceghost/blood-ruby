@@ -97,6 +97,7 @@ priv fn pull_step(mut vm: Vm, cursor: u64) -> Value needs { RubyRuntime } {
     if find_method(vm, source, sym) is .Some(m) && (m.kind is .Ruby | .Closure) {
         return pull_generator(mut vm, cursor, source, .Nil, args)
     }
+    if name == "cycle" { return pull_cycle(mut vm, cursor, source, arg_at(args, 0)) }
     if name == "each" && source is .Object(id) {
         let k = vm.heap.cells[id].klass
         if k == vm.enum_class && vm.heap.cells[id].text == "produce" { return pull_produce(mut vm, cursor, id) }
