@@ -109,18 +109,23 @@ def direct(name, loops)
   results
 end
 
-# 0.11 cannot load this Rails stack. Keep these two runners separate from
-# the direct comparisons, and expose the VM's extra requires in the report.
-def controller
-  flags = %w[rubygems monitor blood_ruby/concurrent_map]
-  runners = {
-    "ruby" => %w[bundle exec ruby],
-    "blood-ruby" => [BIN, *flags.map { |path| "-r#{path}" }]
-  }
+# The 0.12 release was the first to run this endpoint. Record its extra
+# preloads and compare the same requests with the current default startup.
+def controller(previous)
+  runners = { "ruby" => %w[bundle exec ruby] }
+  prior_flags = []
+  if previous
+    release = previous.fetch(:version).split.fetch(1).split(".").first(2).map(&:to_i)
+    if (release <=> [0, 12]) >= 0
+      prior_flags = %w[rubygems monitor blood_ruby/concurrent_map] if release == [0, 12]
+      runners["previous"] = [PREVIOUS, *prior_flags.map { |path| "-r#{path}" }]
+    end
+  end
+  runners["blood-ruby"] = BLOOD
   keys = runners.keys
-  orders = [keys, keys.reverse, keys.reverse, keys]
+  orders = keys.size == 3 ? keys.permutation.to_a : [keys, keys.reverse, keys.reverse, keys]
   count = 128
-  result = { iterations: count, rounds: ROUNDS, warm_order: orders, blood_preloads: flags,
+  result = { iterations: count, rounds: ROUNDS, warm_order: orders, blood_preloads: [], previous_preloads: prior_flags,
              warmup: 16, processes: {}, cpu_ns: {}, output: nil }
   orders.each do |order|
     order.each do |key|
@@ -213,10 +218,10 @@ def installed_adapter
   { methods: 31, observations: actual.lines.size, archives: archives, sha256: Digest::SHA256.hexdigest(actual) }
 end
 
-def boot(name, require_path, code, blood_preloads: [])
+def boot(name, require_path, code, blood_preloads: [], blood_env: {})
   ruby, err, status = Open3.capture3("bundle", "exec", "ruby", "-r#{require_path}", "-e", code)
   raise "reference #{name} failed: #{err}" unless status.success? && !ruby.strip.empty?
-  out, err, status = Open3.capture3(GEMS, "timeout", "60", BIN, *blood_preloads.map { |path| "-r#{path}" }, "-r#{require_path}", "-e", code)
+  out, err, status = Open3.capture3(GEMS.merge(blood_env), "timeout", "60", BIN, *blood_preloads.map { |path| "-r#{path}" }, "-r#{require_path}", "-e", code)
   raise "#{name} crashed or timed out" if status.signaled? || status.exitstatus > 2
   { reference: ruby.strip, match: status.success? && ruby == out, exit: status.exitstatus,
     output: out.strip.slice(0, 300), error: status.success? ? "" : err.lines.last.to_s.strip.delete_prefix("#{HOME_DIR}/gems/").slice(0, 300) }
@@ -244,15 +249,11 @@ unless ARGV.include?("--quick")
     puts "#{key} parsed #{item[:blood_ruby]}/#{item[:ruby]}, #{item[:non_ruby].size} reference exclusions"
   end
   result[:load][:active_support] = boot("ActiveSupport", "active_support/all", File.read(File.join(__dir__, "support.rb")))
-  result[:load][:rails_stack] = boot("Rails", "rails", File.read(File.join(__dir__, "stack.rb")),
-                                    blood_preloads: %w[rubygems monitor blood_ruby/concurrent_map])
+  result[:load][:rails_stack] = boot("Rails", "rails", File.read(File.join(__dir__, "stack.rb")))
   result[:load][:redmine] = boot("Redmine", "./config/environment", "puts Rails.version")
-  # Keep the unmodified app as the primary result. This second attempt
-  # changes only the synchronized fallback in the Blood Ruby process.
-  adapted = %w[./config/boot blood_ruby/concurrent_map]
-  result[:load][:redmine_map] = boot("Redmine with concurrent map adapter", "./config/environment",
-                                    "puts Rails.version", blood_preloads: adapted)
-  result[:load][:concurrent_map] = boot("concurrent map", "concurrent/map", <<~'RUBY', blood_preloads: adapted)
+  result[:load][:redmine_without_map] = boot("Redmine without map adapter", "./config/environment",
+                                             "puts Rails.version", blood_env: { "BLOOD_RUBY_CONCURRENT_MAP" => "0" })
+  result[:load][:concurrent_map] = boot("concurrent map", "concurrent/map", <<~'RUBY')
     calls = 0
     cache = Concurrent::Map.new do |map, key|
       calls += 1
@@ -290,7 +291,7 @@ puts "#{result[:inflections][:comparisons]} direct inflector results match with 
   result[:direct][name] = data
   puts "#{name} verified across #{ROUNDS} fresh and #{ROUNDS * data[:warm_order].size} warm samples per runtime"
 end
-result[:controller] = controller
-puts "Rails controller verified across #{4 * ROUNDS} warm samples per runtime"
+result[:controller] = controller(result[:previous])
+puts "Rails controller verified across #{result[:controller][:warm_order].size * ROUNDS} warm samples per runtime"
 destination = ARGV.include?("--quick") ? "/out/quick.json" : "/out/probe.json"
 File.write(destination, JSON.pretty_generate(result))

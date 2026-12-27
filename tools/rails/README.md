@@ -21,17 +21,17 @@ tools/rails/redmine measure
 ```
 
 To compare two standalone VMs, set `BR_PREVIOUS` when running `probe`, `quick`
-or `all`. The release comparison used the Linux x86-64 binary from
-[0.11.0](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.11.0).
+or `all`. To compare `main` with the current release, use the Linux x86-64 binary from
+[0.12.0](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
 From the repository root, after the setup step, run
 
 ```sh
 previous=$(mktemp -d)
-gh release download v0.11.0 --repo Spaceghost/blood-ruby \
+gh release download v0.12.0 --repo Spaceghost/blood-ruby \
   --pattern blood-ruby-linux-x64.tar.gz --dir "$previous"
-echo "92ca2153849d8d33fd8b80e2c8519ea7fa6b21389ac072abad21c29f0d842dbb  $previous/blood-ruby-linux-x64.tar.gz" | sha256sum -c -
+echo "a51c9f4a837034298301627cb9af2200ce5d664cb4b2945e46755e0a374587d0  $previous/blood-ruby-linux-x64.tar.gz" | sha256sum -c -
 tar -xzf "$previous/blood-ruby-linux-x64.tar.gz" -C "$previous" blood-ruby
-echo "395acc45a707ddb1cd174b347a815d8a1f4777ca157c7a5e9050ae9637825835  $previous/blood-ruby" | sha256sum -c -
+echo "493efde031186551f8e00671469a472ee26dc01b48bef454390d394116e6ce2f  $previous/blood-ruby" | sha256sum -c -
 BR_PREVIOUS="$previous/blood-ruby" tools/rails/redmine probe
 ```
 
@@ -139,28 +139,32 @@ The default command still requires a clean run.
   exercises nested hashes, durations, leap days, JSON, ERB and query strings.
   [stack.rb](stack.rb) checks Rails model validation, inflections, caching,
   notifications, Pacific time in winter and summer, Rack query parameters
-  and Active Record type casts. For this second check Blood Ruby preloads
-  RubyGems, Monitor and `blood_ruby/concurrent_map`. The driver compares
-  output byte for byte with the pinned bundle running under CRuby.
+  and Active Record type casts. On `main`, Blood Ruby loads Rails directly.
+  The driver compares output byte for byte with the pinned bundle running
+  under CRuby.
 
-  [controller.rb](controller.rb) measures a small Rails JSON endpoint. It
-  sends a fresh Rack environment through `ActionController::Metal`, reads a
-  nested query, drains and closes the response, and verifies the exact
-  HTTP status, content type and JSON bytes on every request. The timed
-  section includes these checks. The two runtimes start in alternating
-  order over four pairs of processes. Each process warms up for 16 requests
-  and times nine groups of 128. Blood Ruby uses the same three preloads as
-  the Rails check. Neither engine uses the ActiveSupport accelerator.
-  This example makes no database queries, renders no templates and does
-  not boot Redmine. The 0.11 binary cannot load this Rails stack.
+  [controller.rb](controller.rb) measures a small Rails JSON endpoint. Each
+  call sends a fresh Rack environment through `ActionController::Metal`, reads
+  a nested query, drains and closes the response and checks the HTTP status,
+  content type and JSON bytes. The timer includes those checks. Each process
+  warms up for 16 requests and times nine groups of 128. The endpoint uses
+  no database, templates or ActiveSupport accelerator.
 
-  The stock app boot uses the installed bundle. A second process preloads
-  `blood_ruby/concurrent_map` after `./config/boot` to work around
-  concurrent-ruby's non-reentrant synchronized backend. The adapter performs
-  the locked lookup through `get_or_default`, then calls the default proc on
-  misses after the lock is released. Stored `nil` and `false` values, a
-  recursive `compute_if_absent` and identity on a subsequent hit are checked
-  against CRuby. The app and its dependencies stay unmodified.
+  With two runtimes, the driver alternates their order over four pairs of
+  processes. With `BR_PREVIOUS` set to 0.12 or later, it runs all six orders
+  of the three runtimes. Only the 0.12 binary needs RubyGems, Monitor and
+  `blood_ruby/concurrent_map` preloaded before the controller test. Older
+  binaries participate only in the standalone library comparisons.
+
+  The full Redmine boot uses the installed bundle. Blood Ruby automatically
+  applies [the synchronized read fix](../../src/concurrent_map.blood) to
+  concurrent-ruby 1.3.8 when it loads the activated gem's `concurrent/map.rb`.
+  A second process sets `BLOOD_RUBY_CONCURRENT_MAP=0` to disable this behavior.
+  The explicit `require "blood_ruby/concurrent_map"` remains available.
+  The adapter looks up the key under the library's mutex, then runs the
+  default proc on misses after releasing the lock. It checks stored `nil`
+  and `false`, recursive `compute_if_absent` and repeated hits against CRuby.
+  The app and its dependencies stay unmodified.
 - **Partial adoption.** The stock and component runs use CRuby and Redmine's
   actual issue, project, pagination, account and controller tests, seed 42.
   The opt-in run adds two local source gems, linked against the same Blood

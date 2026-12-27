@@ -1,6 +1,7 @@
 """Exercise the warm VM comparison without requiring a Redmine installation."""
 import json
 import unittest
+from itertools import permutations
 
 from report import controller_summary, direct_summary, vm_comparison
 
@@ -68,6 +69,33 @@ class ControllerComparison(unittest.TestCase):
             "output": json.dumps([200, "application/json; charset=utf-8", '{"id":42,"status":"open"}']),
             "processes": {name: [[n] * 3 for _ in range(4)] for name, n in zip(order, [128_000, 384_000])},
         }
+
+    def test_default_startup(self):
+        self.run_data.update(blood_preloads=[], previous_preloads=[])
+        summary = controller_summary(self.run_data)
+        self.assertEqual(3.0, summary["blood-ruby"]["call_us"])
+        self.run_data["blood_preloads"] = ["rubygems"]
+        self.assertRaises(ValueError, controller_summary, self.run_data)
+
+    def test_previous_controller(self):
+        old = {"version": "blood-ruby 0.12.0 (Blood Ruby interpreter)"}
+        modes = ["ruby", "previous", "blood-ruby"]
+        self.run_data.update(
+            warm_order=[list(group) for group in permutations(modes)],
+            previous_preloads=self.run_data["blood_preloads"], blood_preloads=[],
+            processes={key: [[n] * 3 for _ in range(6)] for key, n in zip(modes, [128000, 512000, 384000])},
+            cpu_ns={key: [n] * 6 for key, n in zip(modes, [384000, 1536000, 1152000])},
+        )
+        summary = controller_summary(self.run_data, old)
+        self.assertEqual(4.0, summary["previous"]["call_us"])
+        self.assertEqual(3.0, summary["blood-ruby"]["cpu_us"])
+        self.assertRaises(ValueError, controller_summary, self.run_data)
+        flags = self.run_data["previous_preloads"]
+        self.run_data["previous_preloads"] = []
+        self.assertRaises(ValueError, controller_summary, self.run_data, old)
+        self.run_data["previous_preloads"] = flags
+        self.run_data["warm_order"][0] = self.run_data["warm_order"][1]
+        self.assertRaises(ValueError, controller_summary, self.run_data, old)
 
     def test_request_units(self):
         summary = controller_summary(self.run_data)

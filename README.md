@@ -11,8 +11,11 @@ Both builds execute the same register bytecode. No installed Ruby is needed to r
 [Replay the latest benchmarks](https://spacegho.st/blood-ruby/live.html) ·
 [Check RubySpec coverage](results/rubyspec.md)
 
-Development on `main` targets 0.13. It improves method visibility, keyword
-arguments and block iteration, and caches constant lookups in Rails code.
+Development on `main` targets 0.13. The [Rails JSON endpoint](tools/rails/controller.rb)
+now runs with `blood-ruby -rrails` in the test bundle. It uses the default
+[map adapter](tools/rails/README.md#what-the-three-experiments-establish)
+for concurrent-ruby 1.3.8. Set `BLOOD_RUBY_CONCURRENT_MAP=0` to turn it off.
+A full Redmine boot gets as far as Nokogiri's native extension.
 The published results below and the [browser build](https://spacegho.st/blood-ruby#play)
 use [the 0.12.0 release](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
 
@@ -139,8 +142,10 @@ without executing the Gemfile. Explicit `Bundler.require` **runs your Gemfile
 as trusted Ruby code**. It loads the default group or named groups, respects
 `BUNDLE_WITHOUT`, `require: false` and alternate entry points, and checks
 versions against the installed bundle. It never installs missing dependencies.
-Requiring `rubygems` or setting up the bundle
-loads `Gem::Version`, `Gem::Requirement` and a view of active gems through
+On `main`, the `Gem` constant is visible at startup and the VM loads the
+RubyGems API on first use. Use `--disable-gems` to skip automatic gem
+discovery or `--enable-gems` to load the API eagerly. The API includes
+`Gem::Version`, `Gem::Requirement` and a view of active gems through
 `Gem.loaded_specs`. Run `ruby tools/test-gem-versions.rb` to check the comparison
 rules against the installed RubyGems version. Installation alone
 doesn't guarantee a library runs. Run `tools/test-packages.sh --online` to
@@ -351,8 +356,8 @@ tests three questions.
   Railties files accepted by CRuby. A wider scan compiles 6,236 of 6,236
   installed gem library files, including Rails. Rouge renders the same
   Ruby sample to HTML on both engines. Rails' gzip wrapper round-trips
-  11,000 bytes. Unmodified
-  boot stops on recursive locking in concurrent-ruby's synchronized map.
+  11,000 bytes. On 0.12, default Redmine startup stops on recursive locking
+  in concurrent-ruby's synchronized map.
   With the optional [map adapter](tools/rails/README.md#what-the-three-experiments-establish),
   Redmine reaches the `roadie-rails` dependency during `Bundler.require`.
   Its Nokogiri native extension still blocks full boot.

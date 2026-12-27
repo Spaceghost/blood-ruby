@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
+from itertools import permutations
 import json
 from pathlib import Path
 import re
@@ -84,19 +85,30 @@ def warm_cpu_report(data):
     return "\n".join(rows) + "\n\n"
 
 
-def controller_summary(run):
+def controller_summary(run, previous=None):
+    legacy = "previous_preloads" not in run
+    preloads = ["rubygems", "monitor", "blood_ruby/concurrent_map"]
     modes = ["ruby", "blood-ruby"]
-    verify(run["warm_order"] == [modes, modes[::-1], modes[::-1], modes],
-           "Unbalanced controller process order")
+    if not legacy:
+        release = (0, 0)
+        if previous:
+            release = tuple(map(int, previous["version"].split()[1].split(".")[:2]))
+        if release >= (0, 12):
+            modes.insert(1, "previous")
+        verify(run["previous_preloads"] == (preloads if release == (0, 12) else []),
+               "Unexpected previous controller preloads")
+    orders = ([list(group) for group in permutations(modes)] if len(modes) == 3
+              else [modes, modes[::-1], modes[::-1], modes])
+    verify(run["warm_order"] == orders, "Unbalanced controller process order")
     verify(run["processes"].keys() == set(modes) and run["rounds"] >= 3 and run["iterations"] == 128
            and run["warmup"] == 16, "Incomplete controller run")
-    verify(run["blood_preloads"] == ["rubygems", "monitor", "blood_ruby/concurrent_map"],
-           "Unexpected controller preloads")
+    verify(run["blood_preloads"] == (preloads if legacy else []), "Unexpected controller preloads")
+    verify(not run.get("cpu_ns") or set(run["cpu_ns"]) == set(modes), "Unexpected controller CPU series")
     verify(json.loads(run["output"]) == [200, "application/json; charset=utf-8", '{"id":42,"status":"open"}'],
            "Unexpected controller response")
     result = {}
     for mode, batches in run["processes"].items():
-        verify(len(batches) == 4 and all(len(samples) == run["rounds"] for samples in batches)
+        verify(len(batches) == len(orders) and all(len(samples) == run["rounds"] for samples in batches)
                and all(isinstance(t, int) and t > 0 for samples in batches for t in samples),
                "Incomplete controller timing")
         result[mode] = {"call_us": median(t for samples in batches for t in samples) / run["iterations"] / 1000}
@@ -113,18 +125,32 @@ def controller_report(data):
     if "cpu_us" in row["ruby"]:
         cpu = (f"Main-thread CPU time was {row['ruby']['cpu_us']:.2f} µs per request on CRuby "
                f"and {row['blood-ruby']['cpu_us']:.2f} µs on Blood Ruby. ")
+    startup = ("Blood Ruby preloads RubyGems, Monitor and its concurrent map adapter."
+               if sample["blood_preloads"] else
+               "Blood Ruby requires Rails directly. RubyGems loads on demand and the synchronized map fix activates with concurrent-ruby 1.3.8.")
+    pair = ""
+    order = "alternating which runs first in each pair"
+    if "previous" in row:
+        order = "using each possible process order once"
+        prior = row["previous"]
+        delta = (row["blood-ruby"]["call_us"] / prior["call_us"] - 1) * 100
+        pair = f"\n\nThe same request took **{prior['call_us']:.2f} µs** in `{data['previous']['version']}` ({delta:+.1f}% change in the current build)."
+        if "cpu_us" in prior:
+            pair += f" Its CPU time was {prior['cpu_us']:.2f} µs."
+        if sample["previous_preloads"]:
+            pair += " The previous build preloaded RubyGems, Monitor and the map adapter before warmup."
     return f"""### One Rails JSON request
 
 A fresh Rack environment goes through [ActionController::Metal](../tools/rails/controller.rb).
 The controller reads a nested query and returns HTTP 200 with `{{"id":42,"status":"open"}}`.
 Each timed call checks the status, content type and response body. CRuby took
 **{row["ruby"]["call_us"]:.2f} µs** per request and Blood Ruby took **{row["blood-ruby"]["call_us"]:.2f} µs**.
-{cpu}Blood Ruby preloads RubyGems, Monitor and its concurrent map adapter. Neither runtime uses
-the ActiveSupport accelerator. This endpoint has no templates, database or Redmine boot.
+{cpu}{startup} The ActiveSupport accelerator stays off in every process.
+This endpoint has no templates, database or Redmine boot.{pair}
 
-Each runtime starts four times, alternating which runs first in each pair. Each process
+Each runtime starts {len(sample["warm_order"])} times, {order}. Each process
 warms up for {sample["warmup"]} requests, then times {sample["rounds"]} groups of
-{sample["iterations"]}. The table for 0.11 below covers only tasks that run on both versions.
+{sample["iterations"]}.
 
 """
 
@@ -397,7 +423,7 @@ def collect(directory, cpu):
         "locales": probe["locales"], "decimal": probe["decimal"], "tests": suite, "comparisons": comparison, "yaml_test": yaml_test,
         "deep_test": deep_test, "duplicate_test": duplicate_test, "query_test": query_test,
         "transliteration_test": transliteration, "interpolation_test": interpolation, "action_view_test": action_view,
-        "summary": {"controller": controller_summary(probe["controller"]), "attributes": attribute_summary(attributes), "direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
+        "summary": {"controller": controller_summary(probe["controller"], probe.get("previous")), "attributes": attribute_summary(attributes), "direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
         "samples": {"controller": probe["controller"], "attributes": attributes, "direct": probe["direct"], "replay": replay, "requests": runs},
     }
 
@@ -448,8 +474,15 @@ def markdown(data):
     corpora = {"activesupport": "Active Support", "railties": "Railties", "redmine": "Redmine",
                "installed_gems": "Installed gem libraries"}
     scan = "\n".join(f"| {corpora.get(k, k)} | {v['blood_ruby']} / {v['ruby']} | {len(v['non_ruby'])} |" for k, v in data["parser"].items())
-    names = {"active_support": "ActiveSupport, all core extensions", "rails_stack": "Rails with the map adapter",
-             "redmine": "Redmine, stock", "redmine_map": "Redmine, map adapter",
+    automatic_map = "redmine_without_map" in data["load"]
+    startup = ("requires Rails directly" if automatic_map else "preloads RubyGems, Monitor and the map adapter")
+    map_check = ("The default run applies the synchronized read fix for concurrent-ruby 1.3.8. "
+                 "The second Redmine boot disables it with `BLOOD_RUBY_CONCURRENT_MAP=0`." if automatic_map else
+                 "The second Redmine boot explicitly loads `blood_ruby/concurrent_map` after the application's boot file.")
+    names = {"active_support": "ActiveSupport, all core extensions",
+             "rails_stack": "Rails" if automatic_map else "Rails with the map adapter",
+             "redmine_without_map": "Redmine with map compatibility disabled",
+             "redmine": "Redmine, default startup" if automatic_map else "Redmine, stock", "redmine_map": "Redmine, map adapter",
              "concurrent_map": "Concurrent::Map, map adapter", "gzip": "ActiveSupport::Gzip",
              "inflector": "ActiveSupport::Inflector", "rouge": "Rouge Ruby to HTML"}
     boot = "\n".join(f"- **{names.get(k, k)}** " + ("returned the reference output." if item["match"] else
@@ -508,12 +541,12 @@ Tests use the app's own fixtures and run offline without a web server or externa
 
 The [ActiveSupport check](../tools/rails/support.rb) requires `active_support/all` directly.
 It checks nested hashes, date arithmetic, escaping and JSON conversion.
-The [Rails check](../tools/rails/stack.rb) preloads RubyGems, Monitor and the map adapter.
+The [Rails check](../tools/rails/stack.rb) {startup}.
 It validates a model, caches a value, observes a notification, converts dates across
 daylight saving time, parses a nested query and casts values with Active Record.
 
-The second Redmine boot explicitly loads `blood_ruby/concurrent_map` after the application's
-boot file. It moves the default callback outside concurrent-ruby's non-reentrant lock.
+{map_check}
+The fix moves the default callback outside concurrent-ruby's non-reentrant lock.
 The separate map check covers stored false and nil values, a missing key and a repeated
 lookup. The gzip check runs Rails' wrapper on 11,000 bytes including UTF-8 and NUL,
 then checks the encodings, length and full decompressed content on both engines.
