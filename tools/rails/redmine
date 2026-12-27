@@ -20,6 +20,10 @@ engine=${CONTAINER_ENGINE:-podman}
 cpu=${BR_CPU:-$(awk '/^Cpus_allowed_list/ {sub(/^.*[,-]/,"",$2);print $2}' /proc/self/status)}
 [[ "$cpu" =~ ^[0-9]+$ ]] || { echo "Invalid CPU number" >&2; exit 1; }
 mkdir -p "$out" "$gems" bin pkg/components
+component=$(sed -n 's/^  s.version = "\(.*\)"$/\1/p' blood-ruby-activesupport.gemspec)
+[[ "$component" =~ ^[0-9]+(\.[0-9a-z]+)+$ ]] &&
+  grep -Fqx "  s.version = \"$component\"" blood-ruby-inflector.gemspec ||
+  { echo "Expected matching component versions" >&2; exit 1; }
 
 database() {
   printf '%s\n' 'test:' '  adapter: sqlite3' '  database: db/blood_ruby.sqlite3' '  pool: 5' '  timeout: 5000'
@@ -65,7 +69,7 @@ container() {
   "$engine" run --rm --pull=never "${net[@]}" "${previous[@]}" --security-opt=label=disable \
     --security-opt=no-new-privileges --cap-drop=all --pids-limit=256 \
     -e BUNDLE_PATH=/opt/gems -e BUNDLE_WITHOUT=development:minimagick -e BUNDLE_FROZEN=true \
-    -e RAILS_ENV=test -e TZ=UTC -e LANG=C.UTF-8 -e BR_CPU="$cpu" \
+    -e RAILS_ENV=test -e TZ=UTC -e LANG=C.UTF-8 -e BR_CPU="$cpu" -e BR_COMPONENT_VERSION="$component" \
     -v "$app:/redmine" -v "$gems:/opt/gems" -v "$out:/out" \
     -v "$PWD/bin:/blood-ruby:ro" -v "$PWD/pkg/components:/artifacts:ro" \
     -v "$PWD/tools:/work:ro" -w /redmine "$image" bash /work/rails/container.sh "$1"

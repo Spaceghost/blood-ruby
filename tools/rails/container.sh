@@ -2,8 +2,9 @@
 set -euo pipefail
 [[ "$PWD" == /redmine && "$RAILS_ENV" == test && "$BUNDLE_FROZEN" == true ]]
 ruby_on_core() { taskset -c "$BR_CPU" bundle exec ruby "$@"; }
-adapter=(-I/out/adapter/gems/blood-ruby-inflector-0.12.0/lib:/out/adapter/gems/blood-ruby-activesupport-0.12.0/lib)
-artifacts=(/artifacts/blood-ruby-{inflector,activesupport}-0.12.0.gem)
+version=${BR_COMPONENT_VERSION:?}
+adapter=("-I/out/adapter/gems/blood-ruby-inflector-$version/lib:/out/adapter/gems/blood-ruby-activesupport-$version/lib")
+artifacts=(/artifacts/blood-ruby-{inflector,activesupport}-"$version".gem)
 install_adapter() {
   BLOOD_RUBY_INFLECTOR_LIB=/artifacts gem install --local --force --ignore-dependencies \
     --install-dir /out/adapter --no-document "${artifacts[@]}"
