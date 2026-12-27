@@ -613,11 +613,17 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                     }
                 } else if ins.w != 0 && ((vm.float_overrides && a is .Float(_)) ||
                           (vm.integer_overrides && (a is .Int(_) | .Big(_)))) {
-                    numeric_send(mut vm, ins, a, b)
+                    operator_send(mut vm, ins, a, b)
                 } else if a is .Int(i) && b is .Int(j) {
                     int_op(mut vm, ins.op, i, j)
                 } else if a is .Float(lhs) && b is .Float(rhs) && !(ins.op is .Match | .NotMatch) {
                     float_op(mut vm, ins.op, lhs, rhs)
+                } else if ins.w != 0 && a is .Symbol(_) && (ins.op is .Eq | .Ne | .CaseEq) {
+                    if scope == 0 && (vm.symbol_comparison_epoch == vm.method_epoch || stock_symbol_comparisons(mut vm, a)) {
+                        boolean((a == b) != (ins.op == .Ne))
+                    } else {
+                        operator_send(mut vm, ins, a, b)
+                    }
                 } else if ins.w != 0 && (a is .Object(_) | .Class(_)) && (find_method(vm, a, ins.w).is_some() ||
                           (a is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
                     send(mut vm, a, ins.w, [b], .Nil)

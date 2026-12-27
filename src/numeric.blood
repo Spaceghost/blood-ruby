@@ -573,7 +573,18 @@ priv fn invalidate_numeric(mut vm: Vm, owner: u64, sym: u64) {
     if owner == 5 { vm.integer_overrides = true } else { vm.float_overrides = true }
 }
 
-priv fn numeric_send(mut vm: Vm, ins: Instruction, a: Value, b: Value) -> Value needs { RubyRuntime } {
+// Symbol equality is an identity check only while all three methods are
+// native. In particular, BasicObject#!= can invoke a newly defined #==.
+// Never cache a lookup made under a lexical refinement.
+priv fn stock_symbol_comparisons(mut vm: Vm, receiver: Value) -> bool {
+    for name in ["==", "!=", "==="] {
+        if vm.code.symbols.lookup(name) is .Some(sym) && !(resolve_target(vm, receiver, sym) is .Builtin) { return false }
+    }
+    vm.symbol_comparison_epoch = vm.method_epoch
+    true
+}
+
+priv fn operator_send(mut vm: Vm, ins: Instruction, a: Value, b: Value) -> Value needs { RubyRuntime } {
     let target = resolve_target(vm, a, ins.w)
     if target is .Resolved(m) {
         if !visible(vm, m, vm.frames[vm.frames.len()-1].receiver) { return no_method(mut vm, a, vm.code.names[ins.w]) }

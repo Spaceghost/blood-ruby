@@ -21,6 +21,7 @@ priv fn invalidate_calls(mut vm: Vm) {
     if vm.method_epoch == NO_SLOT {
         for i in 0..vm.call_sites.len() { vm.call_sites[i].epoch = 0 }
         for i in 0..vm.classes.len() { vm.classes[i].case_epoch = 0 }
+        vm.symbol_comparison_epoch = 0
         vm.method_epoch = 0
     }
     vm.builtin_indexes = 0

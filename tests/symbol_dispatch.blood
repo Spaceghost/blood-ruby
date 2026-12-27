@@ -1,0 +1,41 @@
+namespace blood_ruby
+
+test "symbol equality and inequality see changes to methods and ancestors" {
+    check_ruby(r##"
+        def compare_keys(keys, needle)
+          [keys.map { |key| key == needle }, keys.map { |key| key != needle },
+           keys.map { |key| key === needle }]
+        end
+        keys = [:open, :closed] * 5
+        p compare_keys(keys, :closed).map { |a| a.take(2) }
+        class Symbol
+          alias normal_equal ==
+          def ==(other)
+            equal?(:open) ? :hit : false
+          end
+        end
+        p compare_keys(keys, :closed).map { |a| a.take(2) }
+        class Symbol
+          alias == normal_equal
+          def !=(other)
+            :different
+          end
+          def ===(other)
+            :matched
+          end
+        end
+        p compare_keys(keys, :closed).map { |a| a.take(2) }
+        class Symbol
+          remove_method :!=
+          alias === normal_equal
+        end
+        p compare_keys(keys, :closed).map { |a| a.take(2) }
+        module NewCheck
+          def ==(other)
+            :overridden
+          end
+        end
+        Symbol.prepend(NewCheck)
+        p compare_keys(keys, :closed).map { |a| a.take(2) }
+        "##, "[[false, true], [true, false], [false, true]]\n[[:hit, false], [false, true], [false, true]]\n[[false, true], [:different, :different], [:matched, :matched]]\n[[false, true], [true, false], [false, true]]\n[[:overridden, :overridden], [false, false], [false, true]]\n")?
+}

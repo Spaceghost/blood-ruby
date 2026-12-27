@@ -101,6 +101,7 @@ priv struct Vm {
     integer_overrides: bool = false
     float_overrides: bool = false
     method_epoch: u64 = 1
+    symbol_comparison_epoch: u64 = 0
     call_sites: Vec<CallSite> = []
     executable: str = "blood-ruby"
     pid: i64 = 0
