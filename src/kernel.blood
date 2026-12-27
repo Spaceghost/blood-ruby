@@ -52,6 +52,10 @@ priv fn duplicate(mut vm: Vm, v: Value, keep_frozen: bool) -> Value {
     if id == NO_SLOT { return v }
     if v is .Object(_) && vm.heap.cells[id].klass == vm.fiber_class { return problem(mut vm, "FiberError", "uninitialized fiber") }
     let clone = vm.heap.cells[id].clone()
+    if v is .Object(_) && vm.mutex_class != NO_SLOT && inherits(vm, clone.klass, vm.mutex_class) {
+        clone.extra = .Nil
+        clone.items = []
+    }
     if v is .String(_) && clone.extra is .Symbol(_) { clone.extra = .Nil }
     if v is .Hash(_) {
         clone.keywords = false

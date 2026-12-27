@@ -1,0 +1,167 @@
+namespace blood_ruby
+
+test "lock state follows the fiber and does not transfer to copies" {
+    check_ruby(r##"
+        m = Mutex.new
+        p [m.locked?,m.owned?,m.try_lock,m.locked?,m.owned?,m.try_lock]
+        p [m.dup.locked?,m.clone.locked?]
+        begin
+          m.lock
+        rescue ThreadError
+          p :recursive
+        end
+        p Fiber.new { [m.owned?,m.locked?,m.try_lock] }.resume
+        p (m.unlock == m)
+        begin
+          m.unlock
+        rescue ThreadError
+          p :unlocked
+        end
+        begin
+          m.synchronize
+        rescue ThreadError
+          p :block
+        end
+        p m.synchronize { :done }
+        p m.locked?
+        "##, "[false, false, true, true, true, false]\n[false, false]\n:recursive\n[false, true, false]\ntrue\n:unlocked\n:block\n:done\nfalse\n")?
+}
+
+test "synchronized blocks can suspend and unwind even with frozen locks" {
+    check_ruby(r##"
+        m=Mutex.new
+        f = Fiber.new {m.synchronize { Fiber.yield(:held); 7 }}
+        p f.resume
+        p [m.locked?, m.owned?]
+        begin
+          m.unlock
+        rescue ThreadError
+          p :bad_owner
+        end
+        p f.resume
+        p [m.locked?,m.owned?]
+        begin
+          m.synchronize {raise "failure"}
+        rescue RuntimeError
+          p m.locked?
+        end
+        m.freeze
+        p m.synchronize { m.owned? }
+        "##, ":held\n[true, false]\n:bad_owner\n7\n[false, false]\nfalse\ntrue\n")?
+}
+
+test "the first waiting thread resumes when the mutex unlocks" {
+    check_ruby(r##"
+        m=Mutex.new
+        values=[]
+        q=Queue.new
+        m.lock
+        a = Thread.new do
+          q << true
+          m.synchronize { values << 1 }
+        end
+        q.pop
+        Thread.pass until a.stop?
+        p m.owned?
+        m.unlock
+        a.join
+        b=Thread.new {m.synchronize {values << 2}}
+        b.join
+        p values
+        "##, "true\n[1, 2]\n")?
+}
+
+test "repeated synchronization retains ownership across collection" {
+    check_ruby(r##"
+        m = Mutex.new
+        values=[]
+        20.times do |i|
+          m.synchronize do
+            raise "bad owner" unless m.owned? && m.locked?
+            values << i
+          end
+        end
+        GC.start
+        p [values.size,values[0],values[19],m.locked?,m.owned?]
+        "##, "[20, 0, 19, false, false]\n")?
+}
+
+test "thread exit and termination release remaining locks" {
+    check_ruby(r##"
+        a=Mutex.new
+        b=Mutex.new
+        c=Mutex.new
+        t=Thread.new do
+          a.lock
+          b.lock
+          c.lock
+          b.unlock
+          GC.start
+        end
+        t.join
+        p [a.locked?,b.locked?,c.locked?]
+        q = Queue.new
+        t=Thread.new do
+          a.lock
+          q << true
+          Thread.stop
+        end
+        q.pop
+        p a.locked?
+        t.kill.join
+        p a.try_lock
+        a.unlock
+        begin
+          a.sleep(-2)
+        rescue ArgumentError
+          p :negative
+        end
+        "##, "[false, false, false]\ntrue\ntrue\n:negative\n")?
+}
+
+test "mutex subclasses retain user fields and native method arity" {
+    check_ruby(r##"
+        class Guard < Mutex
+          def initialize
+            @owner = :hello
+          end
+          alias held? owned?
+        end
+        m=Guard.new
+        p m.instance_variables
+        m.lock
+        p [m.held?,m.instance_variable_get(:@owner),m.instance_variables]
+        p m.method(:held?).arity
+        m.unlock
+        p m.synchronize{ m.held? }
+        begin
+          m.try_lock(1)
+        rescue ArgumentError
+          p :arity
+        end
+        "##, "[:@owner]\n[true, :hello, [:@owner]]\n0\ntrue\n:arity\n")?
+}
+
+test "thread exit wakes blocked contenders" {
+    check_ruby(r##"
+        q = Queue.new
+        g = Queue.new
+        m = Mutex.new
+        owner = Thread.new do
+          m.lock
+          q << true
+          g.pop
+        end
+        q.pop
+        t = Thread.new do
+          q << true
+          m.synchronize { 7 }
+        end
+        q.pop
+        Thread.pass until t.stop?
+        g << true
+        owner.join
+        p t.value
+        p m.locked?
+        "##, "7\nfalse\n")?
+}

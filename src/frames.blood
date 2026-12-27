@@ -273,6 +273,13 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
         let name = vm.code.names[m.id].clone()
         return random_method(mut vm, recv, name, args)
     }
+    if m.kind == .Native && (m.owner == vm.mutex_class || m.owner == vm.thread_class) {
+        let .Object(id) = recv else { return problem(mut vm, "TypeError", "expected a thread or mutex") }
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if m.owner == vm.thread_class { return release_thread_locks(mut vm, id) }
+        let name = vm.code.names[m.id].clone()
+        return mutex_method(mut vm, id, name)
+    }
     if m.kind == .Native && m.owner == vm.zlib_class {
         let name = vm.code.names[m.id].clone()
         return zlib_transform(mut vm, name, args)

@@ -14,7 +14,17 @@ priv fn ensure_threads(mut vm: Vm) needs { RubyRuntime } {
     if vm.threads { return }
     vm.threads = true
     eval_library(mut vm, "<internal:thread>", thread_source())
-    if vm.signal.kind == .Normal { ensure_io_wait(mut vm) }
+    if vm.signal.kind != .Normal { return }
+    if vm.constants.lookup("Thread") is .Some(.Class(thread)) &&
+       vm.constants.lookup("Mutex") is .Some(.Class(mutex)) {
+        vm.thread_class = thread
+        vm.thread_current = symbol_id(mut vm, "@current")
+        vm.mutex_class = mutex
+        native_methods(mut vm, thread, "__release_locks", .Private)
+        native_methods(mut vm, mutex, "locked? owned? try_lock unlock", .Public)
+        native_methods(mut vm, mutex, "__waiters", .Private)
+    }
+    ensure_io_wait(mut vm)
 }
 
 // A backwards branch gives busy Ruby loops a scheduling point. A worker
@@ -268,6 +278,7 @@ class Thread
       @schedule[:executing] = false
       Thread.current = old
       unless alive?
+        __release_locks
         Thread.workers.delete(self)
         @joiners.each { |waiter| waiter.wakeup if waiter.alive? }
         @joiners.clear
@@ -415,48 +426,24 @@ class Thread
 end
 
 class Thread::Mutex
-  def locked?
-    !@owner.nil?
-  end
-
-  def owned?
-    @owner.equal?(Fiber.current)
-  end
-
-  def try_lock
-    return false if locked?
-    @owner = Fiber.current
-    true
-  end
-
   def lock
-    raise ThreadError, "deadlock; recursive locking" if owned?
     until try_lock
-      @waiters ||= []
+      raise ThreadError, "deadlock; recursive locking" if owned?
+      pending = __waiters
       waiter = Thread.current
-      @waiters << waiter
+      pending << waiter
       begin
         waiter.park(nil)
       ensure
-        @waiters.delete(waiter)
+        pending.delete(waiter)
       end
     end
     self
   end
 
-  def unlock
-    raise ThreadError, "Attempt to unlock a mutex which is not locked" unless locked?
-    raise ThreadError, "Attempt to unlock a mutex which is locked by another thread/fiber" unless owned?
-    @owner = nil
-    if @waiters && !@waiters.empty?
-      first = @waiters.shift
-      first.wakeup if first.alive?
-    end
-    self
-  end
-
   def synchronize
-    lock
+    raise ThreadError, "must be called with a block" unless block_given?
+    lock unless try_lock
     begin
       yield
     ensure
@@ -465,6 +452,7 @@ class Thread::Mutex
   end
 
   def sleep(timeout = nil)
+    raise ArgumentError, "time interval must not be negative" if timeout && timeout < 0
     unlock
     begin
       Thread.current.park(timeout)

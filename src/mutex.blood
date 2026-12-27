@@ -1,0 +1,71 @@
+namespace blood_ruby
+
+// Ownership belongs to a Fiber. The scheduler releases all outstanding
+// locks at Thread exit, including locks acquired by nested Fibers. Keep
+// those references on the owning Thread so the GC sees them automatically.
+// A mutex's own items vector is empty until there is contention.
+priv fn mutex_wake(mut vm: Vm, id: u64) needs { RubyRuntime } {
+    vm.heap.cells[id].extra = .Nil
+    if vm.heap.cells[id].items.is_empty() { return }
+    let .Array(q) = vm.heap.cells[id].items[0] else { return }
+    let top = vm.roots.len()
+    vm.roots.push(.Object(id))
+    while !vm.heap.cells[q].items.is_empty() && vm.signal.kind == .Normal {
+        let first = vm.heap.cells[q].items.remove(0) ?? .Nil
+        vm.roots.push(first)
+        if truth(send_named(mut vm, first, "alive?", [])) {
+            let _ = send_named(mut vm, first, "wakeup", [])
+            break
+        }
+    }
+    vm.roots.truncate(top)
+}
+
+priv fn release_thread_locks(mut vm: Vm, thread: u64) -> Value needs { RubyRuntime } {
+    let top = vm.roots.len()
+    vm.roots.push(.Object(thread))
+    while !vm.heap.cells[thread].items.is_empty() {
+        let lock = vm.heap.cells[thread].items.pop() ?? .Nil
+        if lock is .Object(id) { mutex_wake(mut vm, id) }
+    }
+    vm.roots.truncate(top)
+    .Nil
+}
+
+priv fn mutex_method(mut vm: Vm, id: u64, name: str) -> Value needs { RubyRuntime } {
+    let owner = vm.heap.cells[id].extra
+    if name == "locked?" { return boolean(owner != .Nil) }
+    if name == "owned?" { return boolean(owner == vm.fiber) }
+    let .Object(thread) = get_field(vm, .Class(vm.thread_class), vm.thread_current) else {
+        return problem(mut vm, "ThreadError", "no current thread")
+    }
+    let lock = Value.Object(id)
+    if name == "try_lock" {
+        if owner != .Nil { return .False }
+        vm.heap.cells[id].extra = vm.fiber
+        vm.heap.cells[thread].items.push(lock)
+        return .True
+    }
+    let i = vm.heap.cells[thread].items.len()
+    while i > 0 {
+        i -= 1
+        if vm.heap.cells[thread].items[i] == lock {
+            if name == "__waiters" { return problem(mut vm, "ThreadError", "deadlock; recursive locking") }
+            if owner == vm.fiber {
+                let _ = vm.heap.cells[thread].items.remove(i) ?? .Nil
+                mutex_wake(mut vm, id)
+                return lock
+            }
+            break
+        }
+    }
+    if name == "__waiters" {
+        if vm.heap.cells[id].items.is_empty() {
+            let queue = array_value(mut vm.heap, [])
+            vm.heap.cells[id].items.push(queue)
+        }
+        return vm.heap.cells[id].items[0]
+    }
+    if owner == .Nil { return problem(mut vm, "ThreadError", "Attempt to unlock a mutex which is not locked") }
+    problem(mut vm, "ThreadError", "Attempt to unlock a mutex which is locked by another thread/fiber")
+}
