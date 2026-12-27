@@ -2,7 +2,7 @@ namespace blood_ruby
 
 // Boolean search remembers a true result while looking for an earlier
 // one. Numeric search stops only on zero and never remembers a miss.
-@derive(std.Eq)
+@derive(Copy, Eq)
 priv enum SearchAction { Lower, Higher, Remember, Found }
 
 priv fn search_action(mut vm: Vm, block: Value, item: Value) -> SearchAction needs { RubyRuntime } {

@@ -83,19 +83,16 @@ priv fn interpolate_fields(input: [u8], mut out: [u8], fields: [u8]) -> i64 {
             pos += 1
             continue
         }
-        let found = false
-        for k in 0..keys {
+        let found = for k in 0..keys {
             if values[k]-names[k]-1 != b-a-3 { continue }
-            let same = true
-            for p in 0..(b-a-3) {
-                if fields[names[k]+p] != input[a+2+p] { same = false; break }
-            }
+            let same = for p in 0..(b-a-3) {
+                if fields[names[k]+p] != input[a+2+p] { break false }
+            } else { true }
             if same {
                 pos = interpolate_copy(mut out, pos, fields[values[k]..ends[k]])
-                found = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !found { return -1 }
     }
     interpolate_copy(mut out, pos, input[last..]).to_i64()

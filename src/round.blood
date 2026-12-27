@@ -1,6 +1,6 @@
 namespace blood_ruby
 
-@derive(std.Eq)
+@derive(Copy, Eq)
 priv enum HalfMode { Up, Down, Even }
 
 // Float#to_i and Kernel.Integer must agree even when the significand

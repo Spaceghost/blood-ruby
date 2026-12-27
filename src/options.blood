@@ -209,7 +209,7 @@ priv fn feature_switch(mut opts: RubyOptions, text: str) -> bool {
     if text.len() <= n || !(text.byte(n-1) is '-' | '=') { return false }
     let names = text[n..].clone()
     for part in names.split(",") {
-        let feature = part.clone().replace("_", "-")
+        let feature = part.replace("_", "-")
         if feature is "rubyopt" | "all" { opts.use_rubyopt = enable }
         if feature is "gem" | "gems" | "all" {
             opts.gems = enable

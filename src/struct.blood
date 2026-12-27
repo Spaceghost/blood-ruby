@@ -35,7 +35,7 @@ priv fn new_struct(mut vm: Vm, args: [Value], block: Value) -> Value needs { Rub
         names.push(.Symbol(key))
     }
     let cls = vm.classes.len()
-    if !name.is_empty() { vm.constants.insert(name.clone(), .Class(cls)) }
+    if !name.is_empty() { vm.constants.insert(name, .Class(cls)) }
     vm.classes.push(Klass { name, parent: vm.struct_class, members, keyword_init: keywords })
     let _ = define_attributes(mut vm, cls, "attr_accessor", names)
     if block != .Nil { let _ = eval_block(mut vm, .Class(cls), cls, block, [.Class(cls)]) }

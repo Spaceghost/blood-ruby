@@ -4,10 +4,9 @@ namespace blood_ruby
 // objects with to_ary. Pull other Enumerables once per requested row.
 priv fn zip_values(mut vm: Vm, source: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     if block == .Nil && source is .Array(id) {
-        let arrays = true
-        for arg in args {
-            if !(arg is .Array(_)) { arrays = false; break }
-        }
+        let arrays = for arg in args {
+            if !(arg is .Array(_)) { break false }
+        } else { true }
         if arrays { return array_method(mut vm, id, "zip", args, block) }
     }
     let peers = array_value(mut vm.heap, [])

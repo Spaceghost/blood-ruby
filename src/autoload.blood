@@ -9,10 +9,9 @@ priv fn autoload_active(mut vm: Vm, path: str) -> bool needs { RubyRuntime } {
         return vm.features.loading.contains(expanded_feature(name))
     }
     let suffix = "/$name"
-    let possible = false
-    for file in vm.features.loading.keys_view() {
-        if file.ends_with(suffix) { possible = true; break }
-    }
+    let possible = for file in vm.features.loading.keys_view() {
+        if file.ends_with(suffix) { break true }
+    } else { false }
     if !possible { return false }
     let .Some(file) = find_feature(mut vm, path, false, false) else { return false }
     vm.features.loading.contains(file)
@@ -81,7 +80,7 @@ priv fn trigger_autoload(mut vm: Vm, key: str) needs { RubyRuntime } {
     if vm.signal.kind != .Normal {
         if !vm.constants.contains(key) {
             vm.features.autoloads.insert(key.clone(), path)
-            vm.constants.insert(key.clone(), .Nil)
+            vm.constants.insert(key, .Nil)
         }
     }
 }
