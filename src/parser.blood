@@ -114,7 +114,9 @@ priv fn statement_list(mut p: Parser) -> u64 fails { Syntax } {
             p.pos += 1
             expect(mut p, "{")?
             p.begin_depth += 1
-            before.push(statement_list(mut p)?)
+            let body = statement_list(mut p)?
+            p.nodes[body].text = "BEGIN"
+            before.push(body)
             p.begin_depth -= 1
             expect(mut p, "}")?
             list.push(add_node(mut p, Node { k: .Nil, line: at_line }))
@@ -133,11 +135,7 @@ priv fn statement_list(mut p: Parser) -> u64 fails { Syntax } {
 }
 
 priv fn parse(source: str) -> Vec<Node> fails { Syntax } {
-    let p = Parser { tokens: lex(source)? }
-    let _ = add_node(mut p, Node { k: .Nil, line: 1 })
-    let _ = statement_list(mut p)?
-    if kind(p) != .Eof { fail unexpected(p, "end of input") }
-    p.nodes
+    input_program(source, RubyOptions {})?
 }
 
 priv fn is_const(s: str) -> bool {

@@ -7,7 +7,15 @@ priv const USAGE: str = """
       -e CODE       evaluate Ruby code (repeatable)
       -I DIR        prepend DIR to the library search path
       -r LIBRARY    require a library before running the program
-      -S PROGRAM    run an installed gem executable
+      -S PROGRAM    run an installed gem executable or search PATH
+      -C DIR        change directory before running the script
+      -n, -p        run once per input record, -p also prints each result
+      -a, -FREGEXP  split input records into $$F, optionally on REGEXP
+      -l, -0[OCT]   chomp records, set the input record separator
+      -s            parse script switches into global variables
+      -E EXT[:INT]  set default external and internal encodings
+      -w, -W[0-2]   configure warnings
+      --disable-gems  skip discovery of installed gems
       gem COMMAND   install and manage gems (see gem help)
       -c            check syntax without running
       --dump        disassemble the Ruby bytecode
@@ -36,7 +44,7 @@ priv fn disassemble(p: Program) -> str {
 }
 
 priv fn run_source(source: str, file: str, args: Vec<str>, check: bool, dump: bool, paths: SearchPaths) -> Output needs { RubyRuntime } {
-    let prog = compile(source, file) catch {
+    let prog = compile_script(source, file, paths.options) catch {
         Syntax { line, col, msg } => {
             return Output { out: "", err: "$file:$line:$col: $msg (SyntaxError)\n", status: 1 }
         },
@@ -58,52 +66,163 @@ priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.S
     let inline_code = false
     let check = false
     let dump = false
+    let version = false
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
         if arg == "--" { i += 1; break }
-        if arg == "-v" || arg == "--version" { return Output { out: "$VERSION\n", err: "", status: 0 } }
+        if arg == "-" || !arg.starts_with("-") { break }
+        if arg == "--version" { return Output { out: "$VERSION\n", err: "", status: 0 } }
         if arg == "-h" || arg == "--help" { return Output { out: "$USAGE\n", err: "", status: 0 } }
         if arg == "-S" && !inline_code {
             if i + 1 == args.len() { return cli_error("missing program after -S") }
             let name = args[i+1]
-            let .Some(program) = gem_executable(defaults.gems, name) else {
-                return cli_error("cannot find gem executable '$name'")
+            let .Some(program) = find_script(defaults, name, paths.options.gems) else {
+                return cli_error("cannot find executable '$name' (LoadError)")
             }
             file = program
             i += 2
             break
         }
-        if arg == "-c" { check = true }
-        else if arg == "--dump" { dump = true }
-        else if arg.starts_with("-I") || arg.starts_with("-r") {
-            let option = arg[..2].clone()
-            let value = arg[2..].clone()
-            if value.is_empty() {
-                i += 1
-                if i == args.len() { return cli_error("missing argument after $option") }
-                value = args[i].clone()
-            }
-            if option == "-I" { append_paths(mut paths.dirs, value) }
-            else { paths.preload.push(value) }
+        if arg.starts_with("--") {
+            let pos: u64 = 2
+            while pos < arg.len() && arg.byte(pos) != '=' { pos += 1 }
+            let key = arg[..pos].clone()
+            if key is "--encoding" | "--external-encoding" | "--internal-encoding" {
+                let value = ""
+                if pos < arg.len() { value = arg[pos+1..].clone() }
+                else {
+                    i += 1
+                    if i == args.len() { return cli_error("missing argument after $key") }
+                    value = args[i].clone()
+                }
+                let error = option_encoding(mut paths.options, value, key)
+                if !error.is_empty() { return cli_error(error) }
+            } else if arg == "--dump" { dump = true }
+            else if arg == "--verbose" { paths.options.warnings = 2 }
+            else if arg == "--debug" { paths.options.debug = true; paths.options.warnings = 2 }
+            else if arg.starts_with("--disable") || arg.starts_with("--enable") {
+                if !feature_switch(mut paths.options, arg) {
+                    let switch = if arg.starts_with("--disable") { "--disable" } else { "--enable" }
+                    let _ = HostFiles.output(true, "blood-ruby: warning: unknown argument for $switch: $arg\n") ?? false
+                }
+            } else { return cli_error("unknown option $arg") }
+            i += 1
+            continue
         }
-        else if arg.starts_with("-e") {
-            inline_code = true
-            file = "-e"
-            if arg == "-e" {
-                i += 1
-                if i == args.len() { return cli_error("missing code after -e") }
-                source.push(args[i])
-            } else {
-                source.push(arg[2..])
+        let j: u64 = 1
+        while j < arg.len() {
+            let ch = arg.byte(j)
+            j += 1
+            match ch {
+                'a' => paths.options.split = true,
+                'n' => paths.options.input_loop = true,
+                'p' => { paths.options.input_loop = true; paths.options.print_record = true },
+                'l' => paths.options.chomp = true,
+                'c' => check = true,
+                's' => paths.options.script_switches = true,
+                'v' => { version = true; paths.options.warnings = 2 },
+                'w' => paths.options.warnings = 2,
+                'd' => { paths.options.debug = true; paths.options.warnings = 2 },
+                '0' => j = separator_switch(mut paths.options, arg, j),
+                'K' => {
+                    if j < arg.len() {
+                        let legacy = arg.byte(j)
+                        j += 1
+                        if legacy is 'a' | 'A' | 'n' | 'N' | 'e' | 'E' | 's' | 'S' | 'u' | 'U' {
+                            let enc: Charset = match legacy {
+                                'u' | 'U' => Charset.Utf8,
+                                's' | 'S' => .Windows31J,
+                                'e' | 'E' => .EucJp,
+                                _ => .Binary,
+                            }
+                            paths.options.source_encoding = enc
+                            paths.options.external = encoding_name(enc)
+                        }
+                    }
+                },
+                'x' => {
+                    paths.options.search_shebang = true
+                    if j < arg.len() {
+                        let dir = arg[j..].clone()
+                        HostFiles.chdir(dir) catch {
+                            std.sys.IoError { kind, .. } => { return cli_error("${kind.message()} @ dir_s_chdir - $dir") }
+                        }
+                        j = arg.len()
+                    }
+                },
+                'W' => {
+                    if j < arg.len() && arg.byte(j) == ':' {
+                        let category = arg[j+1..].clone()
+                        if !warning_category(mut paths.options, category) {
+                            let _ = HostFiles.output(true, "blood-ruby: warning: unknown warning category: $category\n") ?? false
+                        }
+                        j = arg.len()
+                        continue
+                    }
+                    paths.options.warnings = 2
+                    if j < arg.len() && digit(arg.byte(j)) {
+                        paths.options.warnings = std.num.min((arg.byte(j)-'0').to_i64(), 2)
+                        j += 1
+                    }
+                },
+                'U' => {
+                    let error = option_encoding(mut paths.options, "UTF-8", "-U")
+                    if !error.is_empty() { return cli_error(error) }
+                },
+                'e' | 'C' | 'I' | 'F' | 'r' | 'E' => {
+                    let value = arg[j..].clone()
+                    j = arg.len()
+                    if value.is_empty() {
+                        i += 1
+                        if i == args.len() {
+                            if ch == 'e' { return cli_error("missing code after -e") }
+                            return cli_error("missing argument after $arg")
+                        }
+                        value = args[i].clone()
+                    }
+                    if ch == 'e' {
+                        inline_code = true
+                        file = "-e"
+                        source.push(value)
+                        source.push("\n")
+                    } else if ch == 'I' {
+                        let dirs: Vec<str> = []
+                        append_paths(mut dirs, value)
+                        for dir in dirs { paths.dirs.push(expanded_feature(dir)) }
+                    } else if ch == 'r' { paths.preload.push(value) }
+                    else if ch == 'F' { paths.options.fields = .Some(value) }
+                    else if ch == 'C' {
+                        HostFiles.chdir(value) catch {
+                            std.sys.IoError { kind, .. } => { return cli_error("${kind.message()} @ dir_s_chdir - $value") }
+                        }
+                    } else {
+                        let error = option_encoding(mut paths.options, value, "-E")
+                        if !error.is_empty() { return cli_error(error) }
+                    }
+                },
+                _ => { return cli_error("unknown option $arg") },
             }
-            source.push("\n")
-        } else if arg != "-" && arg.starts_with("-") {
-            return cli_error("unknown option $arg")
-        } else {
-            break
         }
         i += 1
+    }
+    if paths.options.use_rubyopt {
+        for pair in defaults.env {
+            if pair.0 == "RUBYOPT" {
+                let error = environment_options(mut paths, pair.1)
+                if !error.is_empty() { return cli_error(error) }
+                break
+            }
+        }
+    }
+    version = version || paths.options.version
+    if version && !inline_code && file == "-" && i == args.len() {
+        return Output { out: "$VERSION\n", err: "", status: 0 }
+    }
+    if version {
+        let _ = HostFiles.output(false, "$VERSION\n") catch {
+            std.sys.IoError { kind, .. } => { return cli_error(kind.message()) }
+        }
     }
     if !inline_code {
         if file == "-" && i < args.len() { file = args[i].clone(); i += 1 }
@@ -118,6 +237,19 @@ priv fn drive(args: Vec<str>, defaults: SearchPaths) -> Output needs { std.sys.S
         } catch {
             std.sys.IoError { .. } => { return cli_error("cannot read $file (LoadError)") },
             std.Malformed { .. } => { return cli_error("source must be UTF-8 ($file)") },
+        }
+    }
+    if !inline_code && (paths.options.search_shebang || source.starts_with("#!")) {
+        let .Some(script) = script_body(source, paths.options.search_shebang) else {
+            return cli_error("no Ruby script found in input (LoadError)")
+        }
+        source = script
+    }
+    if paths.options.script_switches {
+        while i < args.len() && args[i].starts_with("-") && args[i] != "-" {
+            if args[i] == "--" { i += 1; break }
+            if !option_variable(mut paths.options, args[i]) { return cli_error("invalid name for global variable - ${args[i]} (NameError)") }
+            i += 1
         }
     }
     let argv = args.slice(i, args.len())

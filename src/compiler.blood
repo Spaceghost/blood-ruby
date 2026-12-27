@@ -2,9 +2,13 @@ namespace blood_ruby
 
 /// Compile one Ruby source unit to register bytecode, without executing it.
 pub fn compile(source: str, file: str) -> Program fails { Syntax } {
-    let nodes = parse(source)?
+    compile_script(source, file, RubyOptions {})?
+}
+
+priv fn compile_script(source: str, file: str, opts: RubyOptions) -> Program fails { Syntax } {
+    let nodes = input_program(source, opts)?
     let prog = Program { file: file.clone(), names: [""], symbols: Map.new() }
-    let outer = Builder { literals: source_options(source, .Utf8) }
+    let outer = Builder { literals: literal_defaults(source, opts.source_encoding, opts.frozen) }
     let root = nodes.len() - 1
     let entry = compile_scope(mut prog, outer, nodes, root)?
     prog.entry = entry

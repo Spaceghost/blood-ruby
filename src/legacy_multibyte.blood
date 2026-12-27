@@ -1,20 +1,21 @@
 namespace blood_ruby
 
-// EUC-JP, Shift_JIS and Windows-31J have different mappings even where
-// their encoded spans coincide. Allocate each mapping only on first use.
-priv struct JapaneseTable {
+// EUC-JP, Shift_JIS, Windows-31J and Big5 have different mappings even
+// where encoded spans coincide. Allocate each mapping only on first use.
+priv struct LegacyTable {
     enc: Charset
     forward: Vec<u32>
     reverse: Vec<u32>
 }
 
-priv fn japanese_encoding(enc: Charset) -> bool { enc is .EucJp | .ShiftJis | .Windows31J }
+priv fn legacy_encoding(enc: Charset) -> bool { enc is .EucJp | .ShiftJis | .Windows31J | .Big5 }
 
-priv fn japanese_table(mut tables: Vec<JapaneseTable>, enc: Charset) -> u64 {
+priv fn legacy_table(mut tables: Vec<LegacyTable>, enc: Charset) -> u64 {
     for i in 0..tables.len() { if tables[i].enc == enc { return i } }
-    let text = japanese_deltas(enc).replace("\n", "").trim()
+    let deltas = if enc == .Big5 { big5_deltas() } else { japanese_deltas(enc) }
+    let text = deltas.replace("\n", "").trim()
     let packed = std.enc.base64_decode_vec(text, .Standard) catch { std.Malformed { .. } => { return NO_SLOT } }
-    let slots: u64 = if enc == .EucJp { 94+2*94*94 } else { 63+60*188 }
+    let slots: u64 = if enc == .EucJp { 94+2*94*94 } else if enc == .Big5 { 94*157 } else { 63+60*188 }
     let reverse = Vec.filled(65536, 0u32)
     let forward: Vec<u32> = Vec.with_capacity(slots)
     let run: u64 = 0
@@ -33,14 +34,22 @@ priv fn japanese_table(mut tables: Vec<JapaneseTable>, enc: Charset) -> u64 {
     }
     if forward.len() != slots { return NO_SLOT }
     // Both Unicode dashes encode to the same bytes in these two tables.
-    if enc != .Windows31J { reverse[0x2015] = reverse[0x2014] }
-    tables.push(JapaneseTable { enc, forward, reverse })
+    if enc is .EucJp | .ShiftJis { reverse[0x2015] = reverse[0x2014] }
+    tables.push(LegacyTable { enc, forward, reverse })
     tables.len()-1
 }
 
-priv fn japanese_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
+priv fn big5_trail(trail: u8) -> bool {
+    (trail >= 64 && trail <= 126) || (trail >= 161 && trail <= 254)
+}
+
+priv fn legacy_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
     let lead = bytes[at]
     if lead < 128 { return 1 }
+    if enc == .Big5 {
+        if lead < 161 || lead > 254 || at+1 >= bytes.len() { return 0 }
+        return if big5_trail(bytes[at+1]) { 2 } else { 0 }
+    }
     if enc == .EucJp {
         if lead != 142 && lead != 143 && (lead < 161 || lead > 254) { return 0 }
         let width: u64 = if lead == 143 { 3 } else { 2 }
@@ -54,10 +63,14 @@ priv fn japanese_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
     if tail >= 64 && tail <= 252 && tail != 127 { 2 } else { 0 }
 }
 
-// Slots follow byte order within each run in tools/japanese.rb. ASCII
+// Slots follow byte order in tools/japanese.rb and tools/big5.rb. ASCII
 // bypasses the mapping. The caller has already validated the full span.
-priv fn japanese_slot(enc: Charset, bytes: [u8]) -> u64 {
+priv fn legacy_slot(enc: Charset, bytes: [u8]) -> u64 {
     let a = bytes[0].to_u64()
+    if enc == .Big5 {
+        let b = bytes[1].to_u64()
+        return (a-161)*157+b - (if b < 127 { 64 } else { 98 })
+    }
     if enc == .EucJp {
         let b = bytes[1].to_u64()-161
         if a == 142 { return b }
@@ -69,7 +82,13 @@ priv fn japanese_slot(enc: Charset, bytes: [u8]) -> u64 {
     63+(a - (if a < 160 { 129 } else { 193 }))*188+b - (if b < 127 { 64 } else { 65 })
 }
 
-priv fn append_japanese(mut bytes: Vec<u8>, enc: Charset, slot: u64) {
+priv fn append_legacy(mut bytes: Vec<u8>, enc: Charset, slot: u64) {
+    if enc == .Big5 {
+        let trail = (slot%157).to_u8()
+        bytes.push(161+(slot/157).to_u8())
+        bytes.push(trail + (if trail < 63 { 64 } else { 98 }))
+        return
+    }
     if enc == .EucJp {
         if slot < 94 { bytes.push(142); bytes.push(161+slot.to_u8()); return }
         let pair = slot-94

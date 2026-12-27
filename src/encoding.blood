@@ -1,13 +1,13 @@
 namespace blood_ruby
 
 @derive(Copy, Eq)
-priv enum Charset { Utf8, Ascii, Binary, Utf7, Cesu8, Iso2022Jp, Cp50221, Gb18030, Latin1, Windows1252, EucJp, ShiftJis, Windows31J, Utf16, Utf32, Utf16Be, Utf16Le, Utf32Be, Utf32Le, SingleByte(u8) }
+priv enum Charset { Utf8, Ascii, Binary, Utf7, Cesu8, Iso2022Jp, Cp50221, Gb18030, Big5, Latin1, Windows1252, EucJp, ShiftJis, Windows31J, Utf16, Utf32, Utf16Be, Utf16Le, Utf32Be, Utf32Le, SingleByte(u8) }
 
 priv fn encoding_key(enc: Charset) -> str {
     match enc {
         .Cp50221 => "Encoding::CP50221", .Cesu8 => "Encoding::CESU_8", .Utf7 => "Encoding::UTF_7", .Iso2022Jp => "Encoding::ISO_2022_JP",
         .Utf8 => "Encoding::UTF_8", .Ascii => "Encoding::US_ASCII", .Binary => "Encoding::ASCII_8BIT",
-        .Gb18030 => "Encoding::GB18030", .Latin1 => "Encoding::ISO_8859_1", .EucJp => "Encoding::EUC_JP",
+        .Gb18030 => "Encoding::GB18030", .Big5 => "Encoding::Big5", .Latin1 => "Encoding::ISO_8859_1", .EucJp => "Encoding::EUC_JP",
         .Windows1252 => "Encoding::Windows_1252",
         .SingleByte(i) => "Encoding::${single_byte_name(i).upper().replace("-","_")}",
         .ShiftJis => "Encoding::SHIFT_JIS", .Windows31J => "Encoding::Windows_31J",
@@ -20,7 +20,7 @@ priv fn encoding_key(enc: Charset) -> str {
 priv fn encoding_name(enc: Charset) -> str {
     match enc {
         .Cp50221 => "CP50221", .Cesu8 => "CESU-8", .Utf7 => "UTF-7", .Iso2022Jp => "ISO-2022-JP",
-        .Utf8 => "UTF-8", .Ascii => "US-ASCII", .Binary => "ASCII-8BIT", .Gb18030 => "GB18030",
+        .Utf8 => "UTF-8", .Ascii => "US-ASCII", .Binary => "ASCII-8BIT", .Gb18030 => "GB18030", .Big5 => "Big5",
         .Latin1 => "ISO-8859-1", .Windows1252 => "Windows-1252", .SingleByte(i) => single_byte_name(i),
         .EucJp => "EUC-JP", .ShiftJis => "Shift_JIS", .Windows31J => "Windows-31J",
         .Utf16 => "UTF-16", .Utf32 => "UTF-32",
@@ -29,7 +29,7 @@ priv fn encoding_name(enc: Charset) -> str {
 }
 
 priv fn supported_encodings() -> Vec<Charset> {
-    let pages: Vec<Charset> = [.Utf8, .Ascii, .Binary, .Gb18030, .Latin1, .Windows1252, .EucJp, .ShiftJis, .Windows31J,
+    let pages: Vec<Charset> = [.Utf8, .Ascii, .Binary, .Gb18030, .Big5, .Latin1, .Windows1252, .EucJp, .ShiftJis, .Windows31J,
      .Utf16Be, .Utf16Le, .Utf32Be, .Utf32Le, .Utf16, .Utf32, .Cesu8, .Utf7, .Iso2022Jp, .Cp50221]
     for i in 0..SINGLE_BYTE_COUNT { pages.push(.SingleByte(i.to_u8())) }
     pages
@@ -48,6 +48,7 @@ priv fn init_encodings(mut vm: Vm, error: u64) {
         let value = Value.Object(alloc(mut vm.heap, Cell { klass: cls, encoding: enc, text: encoding_name(enc), extra: label, frozen: true }))
         vm.constants.insert(encoding_key(enc), value)
         if enc == .Binary { vm.constants.insert("Encoding::BINARY", value) }
+        if enc == .Big5 { vm.constants.insert("Encoding::BIG5", value) }
         if enc == .Ascii {
             vm.constants.insert("Encoding::ASCII", value)
             vm.constants.insert("Encoding::ANSI_X3_4_1968", value)
@@ -97,6 +98,7 @@ priv fn charset(vm: Vm, arg: Value) -> Option<Charset> {
         if name is "UTF-32LE" | "UCS-4LE" { return .Some(.Utf32Le) }
         if name is "UTF-32BE" | "UCS-4BE" { return .Some(.Utf32Be) }
         if name == "GB18030" { return .Some(.Gb18030) }
+        if name == "BIG5" { return .Some(.Big5) }
         if name is "EUC-JP" | "EUCJP" { return .Some(.EucJp) }
         if name is "ISO-8859-1" | "ISO8859-1" { return .Some(.Latin1) }
         if name is "WINDOWS-1252" | "CP1252" { return .Some(.Windows1252) }

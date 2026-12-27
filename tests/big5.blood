@@ -1,0 +1,33 @@
+namespace blood_ruby
+
+test "Big5 indexes characters and chooses canonical reverse mappings" {
+    check_ruby(r##"
+        e = Encoding.find("big5")
+        p [Encoding::Big5 == e, Encoding::BIG5 == e, e.name, e.names]
+        s = "中文a".encode(e)
+        p [s.bytes, s.length, s.bytesize, s.ord, s[-2].ord, s[0].encoding]
+        p s.chars.map { |c| c.encode("UTF-8") }
+        p s.reverse.encode("UTF-8")
+        p s.scan(/./).map(&:bytes)
+        p s.match(/a/).begin(0)
+        p "中文".encode(e).encode("UTF-8")
+        p "\xA2\xCC".force_encoding(e).encode("UTF-8").encode(e).bytes
+        p "\xF9\xFA".force_encoding(e).encode("UTF-8").encode(e).bytes
+        "##, "[true, true, \"Big5\", [\"Big5\"]]\n[[164, 164, 164, 229, 97], 3, 5, 42148, 42213, #<Encoding:Big5>]\n[\"中\", \"文\", \"a\"]\n\"a文中\"\n[[164, 164], [164, 229], [97]]\n2\n\"中文\"\n[164, 81]\n[162, 126]\n")?
+}
+
+test "Big5 separates invalid leads from undefined character pairs" {
+    check_ruby(r##"
+        e = Encoding.find("Big5")
+        ["\xA1", "\x81\x40", "\xA1\x7F", "\xA1\xA0A", "\xA3\xC0", "\xA4\xA4\xA1", "\xFF"].each do |raw|
+          s = raw.b.force_encoding(e)
+          p [s.bytes, s.valid_encoding?, s.size, s.scrub.bytes, s.encode("UTF-8", invalid: :replace, undef: :replace)]
+          begin
+            p s.encode("UTF-8")
+          rescue EncodingError => ex
+            p ex.class
+          end
+        end
+        p "中🌐文".encode(e, undef: :replace, replace: "?").bytes
+        "##, "[[161], false, 1, [63], \"�\"]\nEncoding::InvalidByteSequenceError\n[[129, 64], false, 2, [63, 64], \"�\"]\nEncoding::UndefinedConversionError\n[[161, 127], false, 2, [63, 127], \"�\\u007F\"]\nEncoding::InvalidByteSequenceError\n[[161, 160, 65], false, 3, [63, 63, 65], \"��\"]\nEncoding::InvalidByteSequenceError\n[[163, 192], true, 1, [163, 192], \"�\"]\nEncoding::UndefinedConversionError\n[[164, 164, 161], false, 2, [164, 164, 63], \"中�\"]\nEncoding::InvalidByteSequenceError\n[[255], false, 1, [63], \"�\"]\nEncoding::InvalidByteSequenceError\n[164, 164, 63, 164, 229]\n")?
+}

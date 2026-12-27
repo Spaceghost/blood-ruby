@@ -16,7 +16,7 @@ script = <<~'RUBY'
 RUBY
 Dir.mktmpdir("blood-ruby-codecs") do |tmp|
   input, raw, forward, reverse = %w[input raw forward reverse].map { |file| File.join(tmp, file) }
-  %w[EUC-JP Shift_JIS Windows-31J ISO-8859-1 Windows-1252].each do |enc|
+  %w[EUC-JP Shift_JIS Windows-31J Big5 ISO-8859-1 Windows-1252].each do |enc|
     text = +""
     (0..65535).each do |code|
       next if (0xd800..0xdfff).cover?(code)
@@ -43,4 +43,21 @@ Dir.mktmpdir("blood-ruby-codecs") do |tmp|
     abort "#{enc} decoder mismatch" unless File.binread(reverse) == bytes.encode("UTF-8", undef: :replace).b
     puts "#{enc} matched CRuby on #{text.size} encodable scalars and #{bytes.size} input sequences"
   end
+
+  # The table for validation differs from the converter. Include every
+  # possible lead and trail and terminate each pair with an ASCII NUL
+  # so an incomplete lead cannot consume the next pair.
+  bytes = (0..65535).map { |n| [n, 0].pack("nC") }.join.force_encoding("Big5")
+  File.binwrite(raw, bytes)
+  check = <<~'RUBY'
+    s = File.binread(ARGV[0]).force_encoding("Big5")
+    File.binwrite(ARGV[1], s.scrub)
+    File.binwrite(ARGV[2], s.encode("UTF-8", invalid: :replace, undef: :replace))
+    puts s.size
+  RUBY
+  size = IO.popen([exe, "-e", check, raw, forward, reverse], &:read)
+  abort "Big5 malformed length mismatch" unless $?.success? && size == "#{bytes.size}\n"
+  abort "Big5 scrub mismatch" unless File.binread(forward) == bytes.scrub.b
+  abort "Big5 replacement mismatch" unless File.binread(reverse) == bytes.encode("UTF-8", invalid: :replace, undef: :replace).b
+  puts "Big5 matched CRuby on length, scrub and conversion of all 65,536 byte pairs"
 end

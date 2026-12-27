@@ -25,7 +25,11 @@ priv fn header_argument(line: str, key: str) -> str {
 }
 
 priv fn source_options(source: str, fallback: Charset) -> LiteralOptions {
-    let opts = LiteralOptions { encoding: fallback }
+    literal_defaults(source, fallback, false)
+}
+
+priv fn literal_defaults(source: str, fallback: Charset, frozen_default: bool) -> LiteralOptions {
+    let opts = LiteralOptions { encoding: fallback, frozen: frozen_default }
     let pos: u64 = if source.starts_with("\u{feff}") { 3 } else { 0 }
     let first = pos
     let shebang = source.starts_with("#!")
@@ -48,6 +52,7 @@ priv fn source_options(source: str, fallback: Charset) -> LiteralOptions {
                     "us-ascii" | "ascii" => .Ascii,
                     "ascii-8bit" | "binary" => .Binary,
                     "gb18030" => .Gb18030,
+                    "big5" => .Big5,
                     "iso8859-1" | "iso-8859-1" => .Latin1,
                     "windows-1252" | "cp1252" => .Windows1252,
                     "euc-jp" | "eucjp" => .EucJp,
@@ -66,7 +71,7 @@ priv fn source_options(source: str, fallback: Charset) -> LiteralOptions {
 
 priv fn literal_instruction(mut b: Builder, op: Op, dst: u64, name: u64, line: u64, unicode: bool) {
     let enc: u64 = match b.literals.encoding { .Utf8 => 0, .Ascii => 1, .Binary => 2, .Gb18030 => 3,
-        .Latin1 => 4, .EucJp => 5, .ShiftJis => 6, .Windows31J => 7, .Windows1252 => 8,
+        .Latin1 => 4, .EucJp => 5, .ShiftJis => 6, .Windows31J => 7, .Windows1252 => 8, .Big5 => 127,
         .SingleByte(i) => 9+i.to_u64(), _ => 0 }
     emit(mut b, op, dst, name, if unicode { 0 } else { enc }, if b.literals.frozen { 1 } else { 0 }, line)
 }
@@ -76,7 +81,7 @@ priv fn load_literal(mut vm: Vm, ins: Instruction) -> Value {
     let key = ins.y * 256 + ins.z * 2 + (if octets { 1 } else { 0 })
     if ins.w != 0 && vm.literals.lookup(key) is .Some(saved) { return saved }
     let encoding: Charset = match ins.z { 1 => .Ascii, 2 => .Binary, 3 => .Gb18030,
-        4 => .Latin1, 5 => .EucJp, 6 => .ShiftJis, 7 => .Windows31J, 8 => .Windows1252,
+        4 => .Latin1, 5 => .EucJp, 6 => .ShiftJis, 7 => .Windows31J, 8 => .Windows1252, 127 => .Big5,
         _ => if ins.z >= 9 && ins.z < 9+SINGLE_BYTE_COUNT { .SingleByte((ins.z-9).to_u8()) } else { .Utf8 } }
     let text = vm.code.names[ins.y].clone()
     let cell = Cell { encoding, octets, frozen: ins.w != 0 }

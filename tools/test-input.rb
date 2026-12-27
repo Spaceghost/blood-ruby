@@ -275,6 +275,72 @@ Dir.mktmpdir("blood-ruby-input-") do |dir|
       p [io.external_encoding.name, io.read]
     end
   RUBY
+  compare.call(<<~'RUBY')
+    IO.pipe do |r, w|
+      w.write("prefix\r\n")
+      t = Thread.new { line = r.gets("\r\n\r\n"); [line, $_, r.lineno] }
+      Thread.pass until t.stop?
+      GC.start
+      w.write("\r\nend\r\n\r\n")
+      w.close
+      p [t.value, r.read(7)]
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    IO.pipe do |r,w|
+      t = Thread.new { r.readlines("--", chomp: true) }
+      Thread.pass until t.stop?
+      w.write("x" * 65000 + "-")
+      w.write("-déjà--tail")
+      w.close
+      p t.value.map { |s| [s.bytesize, s[-4..]] }
+      p [r.lineno, r.gets, $_]
+      begin
+        r.readline
+      rescue EOFError => e
+        p e.class
+      end
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    IO.pipe do |r,w|
+      t = Thread.new do
+        a = []
+        x = r.each_line(chomp: true) { |line| a << line }
+        [a, x.equal?(r)]
+      end
+      Thread.pass until t.stop?
+      w.write("one\ntwo\r\nthree")
+      w.close
+      p t.value
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    IO.pipe do |r,w|
+      sep = Object.new
+      def sep.to_str
+        @calls = (@calls || 0) + 1
+        raise "second conversion" if @calls > 1
+        "~~"
+      end
+      w.write("part~")
+      t = Thread.new { r.readline(sep, chomp: true) }
+      Thread.pass until t.stop?
+      w.write("~rest")
+      w.close
+      p [t.value, r.read]
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    IO.pipe do |r,w|
+      w.write("\xE7".b)
+      t = Thread.new { r.gets(1) }
+      Thread.pass until t.stop?
+      w.write("\x8C\xAB and more".b)
+      w.close
+      p [t.value.bytes,r.read]
+    end
+  RUBY
   attempt = 'File.open("first") { |f| p [f.flock(File::LOCK_SH | File::LOCK_NB), f.flock(File::LOCK_UN)] }'
   File.open(File.join(dir, "first")) do |lock|
     lock.flock(File::LOCK_EX)

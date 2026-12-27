@@ -39,6 +39,24 @@ This uses Blood's LLVM compiler and links against Zig's older glibc sysroot.
 bin/blood-ruby -I lib -r json -e 'p JSON.parse(File.read("results/single.json"))["runs"]'
 ```
 
+### Command line and child processes
+
+Run a program once per input record with `-n` or edit and print each
+record with `-p`. Use `-a` to split the line into `$F` and `-F` to choose
+the field separator. This example prints the two names in uppercase.
+
+```sh
+printf 'Rose,4.25\nOval,2.75\n' | bin/blood-ruby -lanF, -e 'print $F.first.upcase'
+```
+
+The native executable also supports `-0`, `-s`, `-S`, `-x`, `-C`, encoding and
+warning switches, and a restricted set of options in `RUBYOPT`. Run
+`ruby tools/test-cli.rb` for the supported combinations. On Linux programs
+can use `system`, `spawn`, `Process.wait`, `IO.pipe` and `IO.popen`. Prefer
+array arguments when passing data to a subprocess. A command string with
+shell metacharacters may invoke the shell. The browser sandbox has no
+process API.
+
 ### Bundled standard libraries
 
 [Cut list](https://spacegho.st/blood-ruby?example=cuts#play) reads CSV and
@@ -68,6 +86,7 @@ with your local Ruby.
 
 ```sh
 ruby tools/test-input.rb
+ruby tools/test-process.rb
 ruby tools/test-format.rb
 ruby tools/test-single-byte.rb
 ruby tools/test-dump.rb
@@ -135,7 +154,7 @@ The **Scanner** playground uses `require "strscan"` to read a multibyte
 marker, then parse a shipment one token at a time. The scanner follows
 strscan 3.1.3, including the fixes to literal search offsets and old capture
 names. A regular expression can now return character and byte offsets
-separately, including for Shift_JIS, Windows-31J, EUC-JP and GB18030.
+separately, including for Shift_JIS, Windows-31J, EUC-JP, Big5 and GB18030.
 
 ```ruby
 m = /(?<name>[a-z]+)/.match("◆ ruby")
@@ -155,7 +174,8 @@ UTF-7 as a dummy encoding. It supports `unicode_normalize`,
 `unicode_normalize!` and `unicode_normalized?` for NFC, NFD, NFKC and NFKD.
 Run these checks after building.
 
-- `ruby tools/test-japanese.rb` checks byte mappings in both directions.
+- `ruby tools/test-japanese.rb` checks byte mappings in both directions
+  and compares length, scrubbing and transcoding for all 65,536 Big5 byte pairs.
 - `ruby tools/test-iso2022.rb` compares ISO-2022-JP and CP50221. It covers
   all 8,836 JIS pairs in two shift modes, state transitions and bad input.
 - `ruby tools/test-unicode.rb` covers every Unicode scalar value for CESU-8,
@@ -469,7 +489,7 @@ a sieve, collection operations, method dispatch, strings and allocation.
 
 The reference builds use [CRuby 4.1.0](https://github.com/ruby/ruby/tree/v4_1_0)
 without YJIT or ZJIT, [mruby 4.1.1](https://github.com/mruby/mruby/tree/4.1.1)
-and [tenderlove's ZRuby from main at 90b93e3](https://github.com/tenderlove/zruby/tree/90b93e36944100335314ee7be916a4bc91a71382)
+and [tenderlove's ZRuby from main at cd02b5b](https://github.com/tenderlove/zruby/tree/cd02b5bc71523aca1caf854b6f68cf72350886f4)
 in ReleaseFast mode. The harness does not substitute one runtime for another.
 
 `make runtimes` builds pinned CRuby, mruby and tenderlove's ZRuby in

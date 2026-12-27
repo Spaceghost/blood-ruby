@@ -158,12 +158,85 @@ priv fn nonblocking_io(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value n
     if attempt is .Some(size) { return .Int(size.to_i64()) }
     io_would_block(mut vm, true, exception)
 }
+// Keep the parser state in an ordinary GC-managed handle. A cancelled
+// reader can be collected even if no further bytes arrive on its pipe.
+priv fn pipe_records(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let .Symbol(op) = arg_at(args, 0) else { return problem(mut vm, "ArgumentError", "missing read operation") }
+    let .Some(mode) = record_mode(mut vm, args[1..]) else { return .Nil }
+    let name = vm.code.names[op]
+    if mode.limit == 0 && name != "gets" && name != "readline" {
+        return problem(mut vm, "ArgumentError", "invalid limit: 0 for $name")
+    }
+    let cursor = alloc(mut vm.heap, Cell { extra: .Object(id), frozen: true })
+    vm.heap.records.insert(cursor, (mode, PendingRecord { poll: true }))
+    .Object(cursor)
+}
+
+priv fn pipe_next_record(mut vm: Vm, id: u64, value: Value) -> Value needs { RubyRuntime } {
+    if value is .Object(cursor) && vm.heap.cells[cursor].extra == .Object(id) &&
+        vm.heap.records.remove(cursor) is .Some((mode, pending)) {
+        let result = read_record(mut vm, id, mode, mut pending)
+        if !(result is .Symbol(_)) {
+            pending.line = []
+            pending.found = false
+            pending.extra = 0
+        }
+        vm.heap.records.insert(cursor, (mode, pending))
+        return result
+    }
+    problem(mut vm, "ArgumentError", "invalid pipe reader")
+}
+
 // In cooperative threads, keep all partial transfer state in a Ruby frame.
 // A worker can yield and resume here without retaining a native stack frame.
 // Direct and single-threaded transfers keep using the built-in IO methods.
 priv fn init_pipe_helpers(mut vm: Vm) needs { RubyRuntime } {
     eval_library(mut vm, "<internal:io/pipe>", r##"
 module IO::PipeTransfers
+  def gets(*args, **opts)
+    cursor = __pipe_records(:gets, *args, **opts)
+    while (line = __pipe_next_record(cursor)) == :wait_readable
+      Thread.__wait_for_io
+    end
+    $_ = line
+  end
+
+  def readline(*args, **opts)
+    cursor = __pipe_records(:readline, *args, **opts)
+    while (line = __pipe_next_record(cursor)) == :wait_readable
+      Thread.__wait_for_io
+    end
+    raise EOFError, "end of file reached" unless line
+    $_ = line
+  end
+
+  def readlines(*args, **opts)
+    cursor = __pipe_records(:readlines, *args, **opts)
+    lines = []
+    while (line = __pipe_next_record(cursor))
+      if line == :wait_readable
+        Thread.__wait_for_io
+      else
+        lines << line
+      end
+    end
+    lines
+  end
+
+  def each_line(*args, **opts)
+    return enum_for(:each_line, *args, **opts) unless block_given?
+    cursor = __pipe_records(:each_line, *args, **opts)
+    while (line = __pipe_next_record(cursor))
+      if line == :wait_readable
+        Thread.__wait_for_io
+      else
+        yield line
+      end
+    end
+    self
+  end
+  alias each each_line
+
   def write(*parts)
     written = 0
     i = 0

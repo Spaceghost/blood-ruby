@@ -121,7 +121,7 @@ priv struct Vm {
     case_table: Vec<u8> = []
     norm_table: Vec<u8> = []
     single_byte_table: Vec<u8> = []
-    japanese: Vec<JapaneseTable> = []
+    codepages: Vec<LegacyTable> = []
     rational_class: u64 = 0
     complex_class: u64 = 0
     enum_class: u64 = 0

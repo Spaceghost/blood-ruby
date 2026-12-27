@@ -143,6 +143,11 @@ priv fn sweep_patterns(mut vm: Vm) {
 priv fn read_global(vm: Vm, name: str, sym: u64) -> Value {
     if name == "$$$$" { return .Int(vm.pid) }
     if name == "$$?" { return child_status(vm) }
+    if name == "$$-W" {
+        let .Some(key) = vm.code.symbols.lookup("$$VERBOSE") else { return .Int(1) }
+        let v = vm.globals.lookup(key) ?? .False
+        return .Int(if v == .Nil { 0 } else if v == .False { 1 } else { 2 })
+    }
     if name == "$!" { return vm.exception }
     if name == "$~" { return vm.last_match }
     if name == "$&" { return match_group(vm, vm.last_match, .Int(0)) }

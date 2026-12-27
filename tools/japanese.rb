@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
 # Generate the three tables from the reference CRuby's converters.
-# The order here is inverted by japanese_slot / append_japanese in Blood.
+# The order here is inverted by legacy_slot / append_legacy in Blood.
 def slots(encoding)
   return enum_for(__method__, encoding) unless block_given?
-  if encoding == "EUC-JP"
+  if encoding == "Big5"
+    trails = [*(0x40..0x7e), *(0xa1..0xfe)]
+    (0xa1..0xfe).each { |a| trails.each { |b| yield [a, b] } }
+  elsif encoding == "EUC-JP"
     (0xa1..0xfe).each { |b| yield [0x8e, b] }
     [[], [0x8f]].each do |prefix|
       (0xa1..0xfe).each { |a| (0xa1..0xfe).each { |b| yield [*prefix, a, b] } }

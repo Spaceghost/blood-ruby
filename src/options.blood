@@ -1,0 +1,307 @@
+namespace blood_ruby
+
+// Options that affect compilation or the execution environment. Keep
+// switches out of ARGV and out of the source, including -F and -s values.
+priv struct RubyOptions {
+    input_loop: bool = false
+    print_record: bool = false
+    split: bool = false
+    chomp: bool = false
+    debug: bool = false
+    warnings: i64 = -1
+    categories: Map<str, bool> = Map.new()
+    source_encoding: Charset = .Utf8
+    use_rubyopt: bool = true
+    version: bool = false
+    search_shebang: bool = false
+    eager_gems: bool = false
+    gems_set: bool = false
+    frozen_set: bool = false
+    script_switches: bool = false
+    frozen: bool = false
+    gems: bool = true
+    external: str = ""
+    internal: str = ""
+    fields: Option<str> = .None
+    separator: i64 = 10
+    variables: Vec<(str, Option<str>)> = []
+}
+
+priv fn option_global(mut vm: Vm, name: str, value: Value) -> u64 {
+    let id = symbol_id(mut vm, name)
+    vm.globals.insert(id, value)
+    id
+}
+
+priv fn option_alias(mut vm: Vm, name: str, id: u64) {
+    let key = symbol_id(mut vm, name)
+    vm.global_aliases.insert(key, id)
+}
+
+priv fn option_charset(mut vm: Vm, text: str) -> Option<Charset> {
+    let name = string_value(mut vm.heap, text.clone())
+    let result = charset(vm, name)
+    if result.is_none() { let _ = problem(mut vm, "ArgumentError", "unknown encoding name - $text") }
+    result
+}
+
+priv fn install_options(mut vm: Vm, opts: RubyOptions) {
+    if !opts.external.is_empty() {
+        let .Some(enc) = option_charset(mut vm, opts.external) else { return }
+        vm.external = enc
+    }
+    if !opts.internal.is_empty() && opts.internal != "-" {
+        vm.internal = option_charset(mut vm, opts.internal)
+        if vm.signal.kind != .Normal { return }
+    }
+    if vm.files.lookup(vm.stdin) is .Some(current) {
+        let stream = current
+        stream.encoding = vm.external
+        if vm.external != .Binary && vm.internal != .Some(vm.external) { stream.internal = vm.internal }
+        vm.files.insert(vm.stdin, stream)
+    }
+    let enabled = if opts.warnings == 0 { Value.Nil } else { boolean(opts.warnings == 2) }
+    if opts.warnings == 0 { vm.warnings.insert("experimental", false) }
+    if opts.warnings == 2 { vm.warnings.insert("deprecated", true) }
+    for key in opts.categories.keys_view() {
+        vm.warnings.insert(key.clone(), opts.categories.lookup(key) ?? false)
+    }
+    let verbose = option_global(mut vm, "$$VERBOSE", enabled)
+    option_alias(mut vm, "$$-v", verbose)
+    option_alias(mut vm, "$$-w", verbose)
+    let debug = option_global(mut vm, "$$DEBUG", boolean(opts.debug))
+    option_alias(mut vm, "$$-d", debug)
+    let _ = option_global(mut vm, "$$-p", boolean(opts.print_record))
+    let _ = option_global(mut vm, "$$-l", boolean(opts.chomp))
+    let _ = option_global(mut vm, "$$-a", boolean(opts.split))
+    let record = Value.Nil
+    if opts.separator == -2 { record = string_value(mut vm.heap, "") }
+    else if opts.separator >= 0 {
+        let enc = if opts.separator < 128 { Charset.Ascii } else { Charset.Binary }
+        record = encoded_value(mut vm.heap, [opts.separator.to_u8()], enc)
+    }
+    if record is .String(i) { vm.heap.cells[i].frozen = true }
+    let sep = option_global(mut vm, "$$/", record)
+    option_alias(mut vm, "$$-0", sep)
+    if opts.chomp { let _ = option_global(mut vm, "$$\\", record) }
+    if opts.fields is .Some(pattern) {
+        let text = string_value(mut vm.heap, pattern.clone())
+        let value = regexp_new(mut vm, [text])
+        if vm.signal.kind != .Normal { return }
+        let _ = option_global(mut vm, "$$;", value)
+    }
+    for pair in opts.variables {
+        let value = if pair.1 is .Some(text) { string_value(mut vm.heap, text.clone()) } else { Value.True }
+        let _ = option_global(mut vm, pair.0, value)
+    }
+}
+
+priv fn option_variable(mut opts: RubyOptions, arg: str) -> bool {
+    let end: u64 = 1
+    while end < arg.len() && arg.byte(end) != '=' {
+        if !ident(arg.byte(end)) && arg.byte(end) != '-' { return false }
+        end += 1
+    }
+    if end == 1 { return false }
+    let name = "$$${arg[1..end].clone().replace("-", "_")}"
+    let value: Option<str> = if end < arg.len() { .Some(arg[end+1..].clone()) } else { .None }
+    opts.variables.push((name, value))
+    true
+}
+
+priv fn option_encoding(mut opts: RubyOptions, text: str, kind: str) -> str {
+    let fields = text.split(":")
+    let external = ""
+    let internal = ""
+    if kind == "--internal-encoding" || kind == "-U" { internal = text.clone() }
+    else if kind == "--external-encoding" { external = text.clone() }
+    else {
+        if fields.len() > 2 { return "extra argument for --encoding: ${fields[2]}" }
+        if !fields.is_empty() { external = fields[0].clone() }
+        if fields.len() > 1 { internal = fields[1].clone() }
+    }
+    if !external.is_empty() {
+        if !opts.external.is_empty() && opts.external.lower() != external.lower() {
+            return "default external encoding already set to ${opts.external} (RuntimeError)"
+        }
+        opts.external = external
+    }
+    if !internal.is_empty() {
+        if !opts.internal.is_empty() && opts.internal.lower() != internal.lower() {
+            return "default internal encoding already set to ${opts.internal} (RuntimeError)"
+        }
+        opts.internal = internal
+    }
+    ""
+}
+
+// Record separators use Ruby's -0 octal convention. A second zero selects
+// paragraphs, values above one byte (usually -0777) read the whole file.
+priv fn separator_switch(mut opts: RubyOptions, text: str, start: u64) -> u64 {
+    let i = start
+    let value: i64 = 0
+    while i < text.len() && i-start < 3 && text.byte(i) >= '0' && text.byte(i) <= '7' {
+        value = value*8 + (text.byte(i)-'0').to_i64()
+        i += 1
+    }
+    opts.separator = if value > 255 { -1 } else if value == 0 && i > start { -2 } else { value }
+    i
+}
+// Lower -n and -p to one ordinary while loop. No string interpolation,
+// accidental source line shifts, or evaluation per record. BEGIN remains
+// outside the loop, while next, redo and break use their normal targets.
+priv fn input_program(source: str, opts: RubyOptions) -> Vec<Node> fails { Syntax } {
+    let p = Parser { tokens: lex(source)? }
+    let _ = add_node(mut p, Node { k: .Nil, line: 1 })
+    let root = statement_list(mut p)?
+    if kind(p) != .Eof { fail unexpected(p, "end of input") }
+    if !opts.input_loop { return p.nodes }
+    let line: u64 = 1
+    let outside: Vec<u64> = []
+    let body: Vec<u64> = []
+    let value = add_node(mut p, Node { k: .Global, line, text: "$$_" })
+    if opts.chomp {
+        let sep = add_node(mut p, Node { k: .Global, line, text: "$$/" })
+        body.push(add_node(mut p, Node { k: .Send, line, a: value, text: "chomp!", list: [sep] }))
+    }
+    if opts.split {
+        let fields = add_node(mut p, Node { k: .Global, line, text: "$$;" })
+        let parts = add_node(mut p, Node { k: .Send, line, a: value, text: "split", list: [fields] })
+        let target = add_node(mut p, Node { k: .Global, line, text: "$$F" })
+        body.push(add_node(mut p, Node { k: .Assign, line, a: target, b: parts, text: "=" }))
+    }
+    for item in p.nodes[root].list {
+        if p.nodes[item].k == .Seq && p.nodes[item].text == "BEGIN" { outside.push(item) }
+        else { body.push(item) }
+    }
+    if opts.print_record { body.push(add_node(mut p, Node { k: .Send, line, text: "print", list: [value] })) }
+    let condition = add_node(mut p, Node { k: .Send, line, text: "gets" })
+    let each = add_node(mut p, Node { k: .Seq, line, list: body })
+    outside.push(add_node(mut p, Node { k: .While, line, text: "while", a: condition, b: each }))
+    let _ = add_node(mut p, Node { k: .Seq, line, list: outside })
+    p.nodes
+}
+priv fn find_script(defaults: SearchPaths, name: str, gems: bool) -> Option<str> needs { std.sys.Fs } {
+    if name.contains("/") { return candidate(name) }
+    if gems && gem_executable(defaults.gems, name) is .Some(path) { return .Some(path) }
+    let path = ""
+    for pair in defaults.env {
+        if pair.0 == "RUBYPATH" { path = pair.1.clone(); break }
+        if pair.0 == "PATH" { path = pair.1.clone() }
+    }
+    for dir in path.split(":") {
+        let file = std.path.join(if dir.is_empty() { "." } else { dir.clone() }, name)
+        if std.sys.Fs.exists(file) ?? false { return .Some(file) }
+    }
+    candidate(name)
+}
+priv fn warning_category(mut opts: RubyOptions, text: str) -> bool {
+    let enabled = !text.starts_with("no-")
+    let category = if enabled { text.clone() } else { text[3..].clone() }
+    if !(category is "experimental" | "deprecated" | "performance" | "strict_unused_block") { return false }
+    opts.categories.insert(category, enabled)
+    true
+}
+
+priv fn feature_switch(mut opts: RubyOptions, text: str) -> bool {
+    let enable = text.starts_with("--enable")
+    let n: u64 = if enable { 9 } else { 10 }
+    if text.len() <= n || !(text.byte(n-1) is '-' | '=') { return false }
+    let names = text[n..].clone()
+    for part in names.split(",") {
+        let feature = part.clone().replace("_", "-")
+        if feature is "rubyopt" | "all" { opts.use_rubyopt = enable }
+        if feature is "gem" | "gems" | "all" {
+            opts.gems = enable
+            opts.gems_set = true
+            opts.eager_gems = enable
+        } else if feature == "frozen-string-literal" {
+            opts.frozen = enable
+            opts.frozen_set = true
+        } else if feature != "rubyopt" { return false }
+    }
+    true
+}
+
+// RUBYOPT has a narrower grammar than argv. Never concatenate it with the
+// executable's arguments. A payload cannot turn into -e, a script, or ARGV.
+// CLI -I and -r entries run first. Explicit CLI values override defaults.
+priv fn environment_options(mut paths: SearchPaths, text: str) -> str needs { std.sys.Fs } {
+    let words: Vec<str> = []
+    let start: u64 = 0
+    while start < text.len() {
+        if text.byte(start) is ' ' | '\n' | '\t' | '\r' { start += 1; continue }
+        let end = start + 1
+        while end < text.len() && !(text.byte(end) is ' ' | '\n' | '\t' | '\r') { end += 1 }
+        words.push(text[start..end].clone())
+        start = end
+    }
+    let opts = RubyOptions {}
+    let i: u64 = 0
+    while i < words.len() {
+        let arg = words[i]
+        i += 1
+        if arg == "-w" || arg == "-W" { opts.warnings = 2 }
+        else if arg == "-v" { opts.version = true; opts.warnings = 2 }
+        else if arg == "-d" || arg == "--debug" { opts.debug = true; opts.warnings = 2 }
+        else if arg.starts_with("-W") && arg.len() == 3 && digit(arg.byte(2)) {
+            opts.warnings = std.num.min((arg.byte(2)-'0').to_i64(), 2)
+        } else if arg.starts_with("-W:") {
+            let _ = warning_category(mut opts, arg[3..].clone())
+        } else if arg == "-U" { opts.internal = "UTF-8" }
+        else if arg.starts_with("-I") || arg.starts_with("-r") || arg.starts_with("-E") {
+            let value = arg[2..].clone()
+            if value.is_empty() {
+                if i >= words.len() { return "missing argument for $arg in RUBYOPT (RuntimeError)" }
+                value = words[i].clone()
+                i += 1
+            }
+            if arg.byte(1) == 'I' {
+                let dirs: Vec<str> = []
+                append_paths(mut dirs, value)
+                for dir in dirs { paths.dirs.push(expanded_feature(dir)) }
+            } else if arg.byte(1) == 'r' { paths.preload.push(value) }
+            else {
+                let error = option_encoding(mut opts, value, "-E")
+                if !error.is_empty() { return error }
+            }
+        } else if (arg.starts_with("--enable") || arg.starts_with("--disable")) && feature_switch(mut opts, arg) {
+            continue
+        } else { return "invalid switch in RUBYOPT: $arg (RuntimeError)" }
+    }
+    if paths.options.warnings == -1 {
+        paths.options.warnings = opts.warnings
+        for key in opts.categories.keys_view() {
+            if !paths.options.categories.contains(key) { paths.options.categories.insert(key.clone(), opts.categories.lookup(key) ?? false) }
+        }
+    }
+    if !paths.options.gems_set && opts.gems_set {
+        paths.options.gems = opts.gems
+        paths.options.eager_gems = opts.eager_gems
+    }
+    if !paths.options.frozen_set { paths.options.frozen = opts.frozen }
+    if paths.options.external.is_empty() { paths.options.external = opts.external.clone() }
+    if paths.options.internal.is_empty() { paths.options.internal = opts.internal.clone() }
+    if opts.debug { paths.options.debug = true }
+    if opts.version { paths.options.version = true }
+    ""
+}
+
+// Keep the original line numbers when stripping the launcher's preamble.
+priv fn script_body(source: str, search: bool) -> Option<str> {
+    if !search && !source.starts_with("#!") { return .Some(source.clone()) }
+    let pos: u64 = 0
+    let lines = ""
+    while pos < source.len() {
+        let start = pos
+        while pos < source.len() && source.byte(pos) != '\n' { pos += 1 }
+        let line = source[start..pos]
+        if line.starts_with("#!") && line.contains("ruby") {
+            lines.push(source[start..])
+            return .Some(lines)
+        }
+        lines.push("\n")
+        pos += 1
+    }
+    .None
+}

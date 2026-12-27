@@ -1,6 +1,6 @@
 namespace blood_ruby
 
-priv fn multibyte(enc: Charset) -> bool { enc is .Utf8 | .Cesu8 | .Gb18030 || japanese_encoding(enc) || wide_encoding(enc) }
+priv fn multibyte(enc: Charset) -> bool { enc is .Utf8 | .Cesu8 | .Gb18030 || legacy_encoding(enc) || wide_encoding(enc) }
 
 priv fn encoded_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
     match enc {
@@ -10,7 +10,7 @@ priv fn encoded_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
         .Utf16Be | .Utf16Le | .Utf32Be | .Utf32Le => wide_span(bytes, at, enc),
         .Ascii => if bytes[at] < 128 { 1 } else { 0 },
         .Latin1 | .Windows1252 | .SingleByte(_) | .Binary | .Utf16 | .Utf32 | .Utf7 | .Iso2022Jp | .Cp50221 => 1,
-        _ => japanese_span(bytes, at, enc),
+        _ => legacy_span(bytes, at, enc),
     }
 }
 
@@ -38,12 +38,13 @@ priv fn decode_scalar(vm: Vm, enc: Charset, table: u64, span: [u8]) -> u32 {
     if enc is .SingleByte(index) { return single_byte_scalar(vm.single_byte_table, index, span[0]) }
     if span[0] < 128 || enc == .Latin1 { return span[0].to_u32() }
     if enc == .Gb18030 { return gb_scalar(vm.gb, span) }
+    if enc == .Big5 && span[0] < 161 { return 0xffffffff }
     if enc == .Utf8 {
         let .Ok(s) = try std.text.from_utf8_slice(span) else { return 0xffffffff }
         return std.text.decode_char(s, 0).c
     }
     if table != NO_SLOT {
-        let c = vm.japanese[table].forward[japanese_slot(enc, span)]
+        let c = vm.codepages[table].forward[legacy_slot(enc, span)]
         if c != 0 { return c }
     }
     0xffffffff
@@ -62,10 +63,10 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
     if (enc == .Gb18030 || target == .Gb18030) && !init_gb(mut vm.gb) {
         return problem(mut vm, "EncodingError", "invalid GB18030 mapping")
     }
-    let from = japanese_encoding(enc) || iso2022_encoding(enc)
-    let to = japanese_encoding(target) || iso2022_encoding(target)
-    let source_table = if from { conversion_table(mut vm.japanese, enc) } else { NO_SLOT }
-    let output_table = if to { conversion_table(mut vm.japanese, target) } else { NO_SLOT }
+    let from = legacy_encoding(enc) || iso2022_encoding(enc)
+    let to = legacy_encoding(target) || iso2022_encoding(target)
+    let source_table = if from { conversion_table(mut vm.codepages, enc) } else { NO_SLOT }
+    let output_table = if to { conversion_table(mut vm.codepages, target) } else { NO_SLOT }
     if (from && source_table == NO_SLOT) || (to && output_table == NO_SLOT) {
         return problem(mut vm, "EncodingError", "invalid Japanese mapping")
     }
@@ -96,6 +97,10 @@ priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charse
         }
         while at < input.len() {
             let width = encoded_span(input, at, source)
+            // The Big5 converter treats 81..A0 plus a legal trailing byte
+            // as one unmapped pair. String validation rejects those leads.
+            if width == 0 && source == .Big5 && input[at] >= 129 && input[at] <= 160 &&
+                at+1 < input.len() && big5_trail(input[at+1]) { width = 2 }
             if width == 0 {
                 if !replace_invalid { return problem(mut vm, "Encoding::InvalidByteSequenceError", "invalid byte sequence in ${encoding_name(enc)}") }
                 text.push(replacement)
@@ -157,8 +162,8 @@ priv fn append_scalar(vm: Vm, mut bytes: Vec<u8>, enc: Charset, table: u64, c: u
         return true
     }
     if table == NO_SLOT || c > 65535 { return false }
-    let entry = vm.japanese[table].reverse[c.to_u64()]
+    let entry = vm.codepages[table].reverse[c.to_u64()]
     if entry == 0 { return false }
-    append_japanese(mut bytes, enc, entry.to_u64()-1)
+    append_legacy(mut bytes, enc, entry.to_u64()-1)
     true
 }

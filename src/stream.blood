@@ -565,29 +565,50 @@ priv fn record_incomplete(bytes: [u8]) -> bool {
     false
 }
 
+priv struct PendingRecord {
+    line: Vec<u8> = []
+    found: bool = false
+    extra: u64 = 0
+    poll: bool = false
+}
+
+priv fn record_error(mut vm: Vm, id: u64, state: OpenStream, poll: bool, kind: std.sys.IoKind) -> Value {
+    if poll && kind == .WouldBlock {
+        // The Ruby frame owns the partial record. The stream must resume
+        // after its last consumed byte even if a different reader runs.
+        remember_stream(mut vm, id, state)
+        return .Symbol(symbol_id(mut vm, "wait_readable"))
+    }
+    stream_error(mut vm, id, kind)
+}
+
 priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { RubyRuntime } {
+    let pending = PendingRecord {}
+    read_record(mut vm, id, mode, mut pending)
+}
+
+priv fn read_record(mut vm: Vm, id: u64, mode: RecordMode, mut pending: PendingRecord) -> Value needs { RubyRuntime } {
+    let input = if pending.poll { InputMode.Nonblock } else { InputMode.Partial }
     let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     if !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
     if mode.limit == 0 { return encoded_value(mut vm.heap, [], state.encoding) }
-    let line: Vec<u8> = []
-    let found = false
-    while !found && line.len() < mode.limit {
-        let count = std.num.min(mode.limit-line.len(), 4096)
-        let chunk = read_bytes_at(mut vm, id, state, count, .Partial) catch {
-            std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    while !pending.found && pending.line.len() < mode.limit {
+        let count = std.num.min(mode.limit-pending.line.len(), 4096)
+        let chunk = read_bytes_at(mut vm, id, state, count, input) catch {
+            std.sys.IoError { kind, .. } => { return record_error(mut vm, id, state, pending.poll, kind) }
         }
         for c in chunk {
             state.position += 1
-            if mode.paragraph && line.is_empty() && c == 10 { continue }
-            line.push(c)
-            if ends_record(line, mode.separator) { found = true; break }
+            if mode.paragraph && pending.line.is_empty() && c == 10 { continue }
+            pending.line.push(c)
+            if ends_record(pending.line, mode.separator) { pending.found = true; break }
         }
         if chunk.is_empty() || (!state.input && chunk.len() < count) { break }
     }
-    if found && mode.paragraph {
+    if pending.found && mode.paragraph {
         loop {
-            let rest = read_bytes_at(mut vm, id, state, 4096, .Partial) catch {
-                std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+            let rest = read_bytes_at(mut vm, id, state, 4096, input) catch {
+                std.sys.IoError { kind, .. } => { return record_error(mut vm, id, state, pending.poll, kind) }
             }
             let skip: u64 = 0
             while skip < rest.len() && rest[skip] == 10 { skip += 1 }
@@ -595,19 +616,18 @@ priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { Ruby
             if rest.is_empty() || skip < rest.len() { break }
         }
     }
-    if !found && line.len() == mode.limit && state.encoding == .Utf8 {
-        let extra: u64 = 0
-        while extra < 16 && record_incomplete(line) {
-            let tail = read_bytes_at(mut vm, id, state, 1, .Partial) catch {
-                std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    if !pending.found && pending.line.len() == mode.limit && state.encoding == .Utf8 {
+        while pending.extra < 16 && record_incomplete(pending.line) {
+            let tail = read_bytes_at(mut vm, id, state, 1, input) catch {
+                std.sys.IoError { kind, .. } => { return record_error(mut vm, id, state, pending.poll, kind) }
             }
             if tail.is_empty() { break }
-            line.push(tail[0])
+            pending.line.push(tail[0])
             state.position += 1
-            extra += 1
+            pending.extra += 1
         }
     }
-    if !line.is_empty() {
+    if !pending.line.is_empty() {
         state.line = state.line.wrapping_add(1)
         if state.disk || state.input {
             let line_key = symbol_id(mut vm, "$$.")
@@ -615,15 +635,15 @@ priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { Ruby
         }
     }
     remember_stream(mut vm, id, state)
-    if line.is_empty() { return .Nil }
-    if found && mode.chomp {
-        line.truncate(line.len()-mode.separator.len())
-        if mode.separator.len() == 1 && mode.separator[0] == 10 && !line.is_empty() && line[line.len()-1] == 13 {
-            line.truncate(line.len()-1)
+    if pending.line.is_empty() { return .Nil }
+    if pending.found && mode.chomp {
+        pending.line.truncate(pending.line.len()-mode.separator.len())
+        if mode.separator.len() == 1 && mode.separator[0] == 10 && !pending.line.is_empty() && pending.line[pending.line.len()-1] == 13 {
+            pending.line.truncate(pending.line.len()-1)
         }
     }
-    if state.internal is .Some(enc) { return transcode(mut vm, NO_SLOT, line, state.encoding, enc, .Nil, false) }
-    encoded_value(mut vm.heap, line, state.encoding)
+    if state.internal is .Some(enc) { return transcode(mut vm, NO_SLOT, pending.line, state.encoding, enc, .Nil, false) }
+    encoded_value(mut vm.heap, pending.line, state.encoding)
 }
 
 priv fn stream_each(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
@@ -805,7 +825,11 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     }
     if name == "set_encoding_by_bom" { return encoding_by_bom(mut vm, id, args) }
     if name is "write" | "syswrite" | "putc" | "<<" { return stream_write(mut vm, id, name, args) }
-    if name is "puts" | "print" { let path: Vec<u64> = []; return stream_output(mut vm, recv, name, args, mut path) }
+    if name == "print" {
+        if stream_state(vm, id).is_none() { return problem(mut vm, "IOError", "closed stream") }
+        return print_args(mut vm, recv, name, args)
+    }
+    if name == "puts" { let path: Vec<u64> = []; return stream_output(mut vm, recv, name, args, mut path) }
     if name == "printf" { return format_output(mut vm, recv, name, args) }
     if name is "seek" | "pos=" | "rewind" { return stream_seek(mut vm, id, name, args) }
     if name == "truncate" { return stream_truncate(mut vm, id, arg) }

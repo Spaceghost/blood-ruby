@@ -67,6 +67,7 @@ priv struct Heap {
     ready_finalizers: Vec<Finalizer> = []
     parked: Map<u64, Suspension> = Map.new()
     saved_methods: Map<u64, Method> = Map.new()
+    records: Map<u64, (RecordMode, PendingRecord)> = Map.new()
     limit: u64 = 2048
     collections: u64 = 0
     allocations: u64 = 0
@@ -131,6 +132,7 @@ priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snaps
             h.cells[i].marked = false
             live += 1
         } else {
+            if h.records.len() != 0 { let _ = h.records.remove(i) }
             if h.parked.len() != 0 { let _ = h.parked.remove(i) }
             if h.saved_methods.len() != 0 { let _ = h.saved_methods.remove(i) }
             // Keep class IDs stable and prevent ObjectSpace from exposing

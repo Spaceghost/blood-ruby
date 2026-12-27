@@ -2,10 +2,35 @@ namespace blood_ruby
 
 priv fn arg_at(args: [Value], i: u64) -> Value { if i < args.len() { args[i] } else { .Nil } }
 
+priv fn global_value(vm: Vm, key: str) -> Value {
+    let .Some(sym) = vm.code.symbols.lookup(key) else { return .Nil }
+    vm.globals.lookup(global_slot(vm, sym)) ?? .Nil
+}
+
 priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
-    let stream = if class_of(vm, recv) == vm.io_class { recv }
+    if name != "print" { return print_elements(mut vm, recv, name, args) }
+    // print with no arguments writes the most recent input record.
+    // Both separators can be reassigned by an application's #to_s method.
+    let top = vm.roots.len()
+    let fields = global_value(vm, "$$,")
+    let suffix = global_value(vm, "$$\\")
+    let values: Vec<Value> = []
+    if args.is_empty() { values.push(global_value(vm, "$$_")) }
+    for arg in args {
+        if fields != .Nil && !values.is_empty() { values.push(fields) }
+        values.push(arg)
+    }
+    if suffix != .Nil { values.push(suffix) }
+    for value in values { vm.roots.push(value) }
+    let result = print_elements(mut vm, recv, name, values)
+    vm.roots.truncate(top)
+    result
+}
+
+priv fn print_elements(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let stream = if recv is .Object(id) && (vm.files.lookup(id).is_some() || class_of(vm, recv) == vm.io_class) { recv }
                  else { vm.globals.lookup(if name == "warn" { vm.stderr_id } else { vm.stdout_id }) ?? Value.Nil }
-    if stream != .Nil && class_of(vm, stream) != vm.io_class {
+    if stream != .Nil && (class_of(vm, stream) != vm.io_class || (stream is .Object(id) && (id == vm.stdin || vm.heap.cells[id].channel || vm.heap.cells[id].descriptor))) {
         let path: Vec<u64> = []
         return stream_output(mut vm, stream, name, args, mut path)
     }
@@ -78,6 +103,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     }
     if name == "initialize" && recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.io_class) {
         return initialize_descriptor(mut vm, vm.heap.cells[id].klass, args, recv)
+    }
+    if recv is .Object(id) && vm.heap.cells[id].channel {
+        if name == "__pipe_records" { return pipe_records(mut vm, id, args) }
+        if name == "__pipe_next_record" { return pipe_next_record(mut vm, id, first) }
     }
     if recv is .Object(id) && (input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) {
         return stream_method(mut vm, id, name, args, block)

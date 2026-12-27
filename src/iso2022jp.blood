@@ -5,11 +5,11 @@ priv enum JisMode { Roman, Double, Kana }
 
 priv fn iso2022_encoding(enc: Charset) -> bool { enc is .Iso2022Jp | .Cp50221 }
 
-priv fn conversion_table(mut tables: Vec<JapaneseTable>, enc: Charset) -> u64 {
-    if enc == .Iso2022Jp { return japanese_table(mut tables, .EucJp) }
-    if enc != .Cp50221 { return japanese_table(mut tables, enc) }
+priv fn conversion_table(mut tables: Vec<LegacyTable>, enc: Charset) -> u64 {
+    if enc == .Iso2022Jp { return legacy_table(mut tables, .EucJp) }
+    if enc != .Cp50221 { return legacy_table(mut tables, enc) }
     for i in 0..tables.len() { if tables[i].enc == enc { return i } }
-    let windows = japanese_table(mut tables, .Windows31J)
+    let windows = legacy_table(mut tables, .Windows31J)
     if windows == NO_SLOT { return NO_SLOT }
     // Use the EUC-JP layout. CP50221 chooses the first available JIS
     // position for duplicates instead of CP932's preferred extension rows.
@@ -23,7 +23,7 @@ priv fn conversion_table(mut tables: Vec<JapaneseTable>, enc: Charset) -> u64 {
             reverse[scalar.to_u64()] = (slot+1).to_u32()
         }
     }
-    tables.push(JapaneseTable { enc, forward, reverse })
+    tables.push(LegacyTable { enc, forward, reverse })
     tables.len()-1
 }
 
@@ -37,7 +37,7 @@ priv fn jis_row(c: u8, windows: bool, extensions: bool) -> bool {
 // transcoding. The two-byte JIS X 0208 rows also occur in our EUC-JP table.
 priv fn decode_iso2022jp(mut vm: Vm, input: [u8], table: u64, invalid: bool, undef: bool, replacement: str) -> str {
     let text = ""
-    let windows = vm.japanese[table].enc == .Cp50221
+    let windows = vm.codepages[table].enc == .Cp50221
     let name = if windows { "CP50221" } else { "ISO-2022-JP" }
     let jis = JisMode.Roman
     let extensions = false
@@ -76,7 +76,7 @@ priv fn decode_iso2022jp(mut vm: Vm, input: [u8], table: u64, invalid: bool, und
         } else if jis_row(c, windows, extensions) && i < input.len() && input[i] >= 33 && input[i] <= 126 {
             let slot = 94+(c.to_u64()-33)*94+input[i].to_u64()-33
             i += 1
-            let scalar = vm.japanese[table].forward[slot]
+            let scalar = vm.codepages[table].forward[slot]
             if scalar != 0 { text.push_scalar(scalar); continue }
             if !undef {
                 let _ = problem(mut vm, "Encoding::UndefinedConversionError", "undefined $name character")
@@ -104,7 +104,7 @@ priv fn iso2022_shift(mut bytes: Vec<u8>, mut jis: JisMode, to_jis: JisMode) {
     jis = to_jis
 }
 
-priv fn iso2022_char(table: JapaneseTable, mut bytes: Vec<u8>, mut jis: JisMode, c: u32) -> bool {
+priv fn iso2022_char(table: LegacyTable, mut bytes: Vec<u8>, mut jis: JisMode, c: u32) -> bool {
     if c < 128 {
         if c is 14 | 15 | 27 { return false }
         iso2022_shift(mut bytes, mut jis, .Roman)
@@ -128,15 +128,15 @@ priv fn iso2022_char(table: JapaneseTable, mut bytes: Vec<u8>, mut jis: JisMode,
 
 priv fn encode_iso2022jp(mut vm: Vm, mut bytes: Vec<u8>, text: str, table: u64, undef: bool, replacement: str) -> bool {
     let jis = JisMode.Roman
-    let name = if vm.japanese[table].enc == .Cp50221 { "CP50221" } else { "ISO-2022-JP" }
+    let name = if vm.codepages[table].enc == .Cp50221 { "CP50221" } else { "ISO-2022-JP" }
     for c in text.chars() {
-        if iso2022_char(vm.japanese[table], mut bytes, mut jis, c) { continue }
+        if iso2022_char(vm.codepages[table], mut bytes, mut jis, c) { continue }
         if !undef {
             let _ = problem(mut vm, "Encoding::UndefinedConversionError", "cannot represent character in $name")
             return false
         }
         for r in replacement.chars() {
-            if !iso2022_char(vm.japanese[table], mut bytes, mut jis, r) {
+            if !iso2022_char(vm.codepages[table], mut bytes, mut jis, r) {
                 let _ = problem(mut vm, "Encoding::UndefinedConversionError", "cannot encode replacement string")
                 return false
             }
