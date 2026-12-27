@@ -20,10 +20,10 @@ priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value n
         } else {
             let s = output_text(mut vm, arg, name == "p")
             if vm.signal.kind != .Normal { return .Nil }
-            written += s.len()
-            emit_output(mut vm, err, s)
+            written += emit_value(mut vm, err, arg, s, name == "p")
             if name == "p" || (name == "warn" && !s.ends_with("\n")) { emit_output(mut vm, err, "\n") }
         }
+        if vm.signal.kind != .Normal { return .Nil }
     }
     if name == "write" { return .Int(written.to_i64()) }
     if name != "p" || args.len() == 0 { return .Nil }
@@ -68,11 +68,22 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.dir_class && directory_name(name) {
         return directory_method(mut vm, id, name, args, block)
     }
+    if vm.pid > 0 && (name is "dup" | "clone" | "reopen") && recv is .Object(id) {
+        let fd = standard_fd(vm, id)
+        if fd >= 0 {
+            if name == "reopen" { return reopen_standard(mut vm, id, fd, args) }
+            if name == "dup" && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+            return duplicate_standard(mut vm, id, fd)
+        }
+    }
     if name == "initialize" && recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.io_class) {
         return initialize_descriptor(mut vm, vm.heap.cells[id].klass, args, recv)
     }
     if recv is .Object(id) && (input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) {
         return stream_method(mut vm, id, name, args, block)
+    }
+    if recv is .Object(id) && vm.heap.cells[id].klass == vm.status_class {
+        if status_method(mut vm, id, name, args) is .Some(v) { return v }
     }
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.stat_class {
         if stat_method(mut vm, id, name, args) is .Some(v) { return v }
@@ -95,6 +106,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.fiber_class {
         if fiber_method(mut vm, id, name, args) is .Some(value) { return value }
     }
+    if vm.status_class != NO_SLOT && (name is "spawn" | "system") { return kernel_spawn(mut vm, args, name == "system") }
     if name == "autoload" || name == "autoload?" {
         let owner = if recv is .Class(k) && vm.classes[k].name != "Kernel" { k }
                     else { lexical_scope(vm.frames[vm.frames.len()-1]) }
@@ -326,8 +338,14 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         let items = vm.heap.cells[i].items.clone()
         return array_value(mut vm.heap, items)
     }
-    if name == "loop" || (recv is .Int(_) && (name == "times" || name == "upto" || name == "downto" || name == "step")) ||
-       (recv is .Array(_) | .Hash(_) | .Range(_) && (enumerable_name(name) || name == "step")) {
+    if recv is .Range(i) && (name == "step" || name == "%") { return range_step(mut vm, i, name, args, block) }
+    if name == "step" && numeric(recv) { return numeric_step(mut vm, recv, args, block) }
+    if recv is .Object(i) && vm.heap.cells[i].klass == vm.sequence_class {
+        if !vm.heap.cells[i].sequence { return problem(mut vm, "ArgumentError", "uninitialized arithmetic sequence") }
+        if step_method(mut vm, i, name, args) is .Some(value) { return value }
+    }
+    if name == "loop" || (recv is .Int(_) && (name == "times" || name == "upto" || name == "downto")) ||
+       (recv is .Array(_) | .Hash(_) | .Range(_) && enumerable_name(name)) {
         return enumerate(mut vm, recv, name, args, block)
     }
     if name == "to_h" && (recv is .Range(_) || (recv is .Object(_) && object_is_a(vm, recv, vm.enumerable))) {

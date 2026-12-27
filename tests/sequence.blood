@@ -1,0 +1,36 @@
+namespace blood_ruby
+
+test "Arithmetic sequences share endpoints and iteration across Numeric and Range" {
+    check_ruby(r##"
+        s = 1.step(to: 10, by: 3)
+        p [s.class, s.inspect, s.begin, s.end, s.step, s.exclude_end?]
+        p [s.to_a, s.size, s.first, s.first(2), s.last, s.last(2)]
+        p [s.each {}.equal?(s), 1.step(3) {}]
+        t = (1..10).step(3)
+        p [s == t, s.eql?(t), s.hash == t.hash, {t => :yes}[s], s == (1...10).step(3)]
+        p [(1...10).step(3).to_a, (9..2).step(-2).to_a, ((2..10) % 3).to_a]
+        p [(1..).step(2).take(3), 1.step(by: -4).first(3)]
+        p [(..7).step(1).begin, (8..).step(1).end]
+        p [2.step.size, 2.step(10, -1).size, 42.step(Float::INFINITY, Float::INFINITY).size]
+        p [0.0.step(0.3,0.1).size,0.0.step(0.3,0.1).to_a]
+        "##, "[Enumerator::ArithmeticSequence, \"(1.step(to: 10, by: 3))\", 1, 10, 3, false]\n[[1, 4, 7, 10], 4, 1, [1, 4], 10, [7, 10]]\n[true, 1]\n[true, true, true, :yes, false]\n[[1, 4, 7], [9, 7, 5, 3], [2, 5, 8]]\n[[1, 3, 5], [1, -3, -7]]\n[nil, nil]\n[Infinity, 0, 1]\n[4, [0.0, 0.1, 0.2, 0.3]]\n")?
+}
+
+test "Numeric step crosses machine limits and keeps rational steps exact" {
+    check_ruby(r##"
+        max = 2**63
+        p [(-max...max).step.size, (-max..max-1).step.size]
+        p (max-2).step(max+2,2).to_a
+        p [Rational(1,3).step(2,Rational(1,3)).size, Rational(1,3).step(2,Rational(1,3)).to_a]
+        p (1..3).step(-1).last
+        p (0..0).step.to_a
+        p (0...0).step.to_a
+        [-> { 2.step(4, by: 0) }, -> { 1.step(4, to: 6) }, -> { 2.step(6, 2, by: 3) }, -> { 3.step.last }].each do |f|
+          begin
+            f.call
+          rescue => e
+            p [e.class, e.message]
+          end
+        end
+        "##, "[18446744073709551616, 18446744073709551616]\n[9223372036854775806, 9223372036854775808, 9223372036854775810]\n[6, [(1/3), (2/3), (1/1), (4/3), (5/3), (2/1)]]\nnil\n[0]\n[]\n[ArgumentError, \"step can't be 0\"]\n[ArgumentError, \"to is given twice\"]\n[ArgumentError, \"step is given twice\"]\n[RangeError, \"cannot get the last element of endless arithmetic sequence\"]\n")?
+}

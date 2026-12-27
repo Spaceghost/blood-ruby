@@ -365,6 +365,10 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
             }
             if hook == "included" || hook == "extended" || hook == "prepended" || hook == "inherited" { return .Nil }
         }
+        if vm.code.names[name] is "initialize_copy" | "initialize_clone" | "initialize_dup" {
+            let hook = vm.code.names[name].clone()
+            return init_copy(mut vm, recv, hook, args)
+        }
         if vm.code.names[name] == "initialize" {
             if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.regexp_class) {
                 return initialize_regexp(mut vm, recv, args)

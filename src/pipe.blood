@@ -44,7 +44,7 @@ priv fn io_pipe(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs 
 // endpoint after yielding since another thread could have closed it.
 priv fn pipe_wait(mut vm: Vm, id: u64, raw: i32, writing: bool) needs { RubyRuntime } fails { std.sys.IoError } {
     if vm.threads && vm.constants.lookup("Thread") is .Some(thread) {
-        let _ = send_named(mut vm, thread, "__wait_for_io", [])
+        let _ = send_named(mut vm, thread, "__wait_for_native_io", [])
         if vm.signal.kind != .Normal { fail std.sys.io_of(std.os.EINTR, "pipe") }
         let .Some(current) = stream_state(vm, id) else { fail std.sys.io_of(std.os.EBADF, "pipe") }
         if current.raw != raw || !current.pipe { fail std.sys.io_of(std.os.EBADF, "pipe") }
@@ -96,9 +96,9 @@ priv fn pipe_write(mut vm: Vm, id: u64, state: OpenStream, bytes: [u8]) -> u64
     needs { RubyRuntime } fails { std.sys.IoError } {
     let done: u64 = 0
     while done < bytes.len() {
-        let part = HostFiles.transmit(state.raw, bytes[done..])?
+        let part = HostFiles.transmit(stream_writer(state), bytes[done..])?
         if part is .Some(n) { done += n }
-        else { pipe_wait(mut vm, id, state.raw, true)? }
+        else { pipe_wait(mut vm, id, stream_writer(state), true)? }
     }
     done
 }
@@ -152,7 +152,7 @@ priv fn nonblocking_io(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value n
     let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     if !state.writable { return problem(mut vm, "IOError", "not opened for writing") }
     if !state.pipe || data.is_empty() { return write_stream_bytes(mut vm, id, data) }
-    let attempt = HostFiles.transmit(state.raw, data) catch {
+    let attempt = HostFiles.transmit(stream_writer(state), data) catch {
         std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
     }
     if attempt is .Some(size) { return .Int(size.to_i64()) }

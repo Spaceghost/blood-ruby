@@ -88,3 +88,59 @@ test "Freezing an object protects its singleton class in one direction" {
         end
         "##, "[false, false]\n[true, true]\n[FrozenError, true]\nfalse\n[false, true]\n1\n[FrozenError, true]\n")?
 }
+
+test "Clone and dup run copy hooks before restoring the requested frozen state" {
+    check_ruby(r##"
+        class Copy
+          attr_reader :events
+          def initialize
+            @events = []
+          end
+          def initialize_clone(other, **options)
+            @events = [[:clone, frozen?, options]]
+            super
+          end
+          def initialize_dup(other)
+            @events = [[:dup, frozen?]]
+            super
+          end
+          def initialize_copy(other)
+            super
+            @events << [:copy, frozen?, other.frozen?]
+            GC.start
+          end
+        end
+        x = Copy.new
+        def x.extra; 12 end
+        p x.clone(freeze: true).frozen?
+        x.freeze
+        [x.clone, x.clone(freeze: nil), x.clone(freeze: false), x.dup].each do |copy|
+          p [copy.events, copy.frozen?, copy.singleton_class.frozen?, copy.respond_to?(:extra)]
+        end
+        p [x.events, x.frozen?, x.singleton_class.frozen?]
+        "##, "true\n[[[:clone, false, {}], [:copy, false, true]], true, true, true]\n[[[:clone, false, {}], [:copy, false, true]], true, true, true]\n[[[:clone, false, {freeze: false}], [:copy, false, true]], false, false, true]\n[[[:dup, false], [:copy, false, true]], false, false, false]\n[[], true, true]\n")?
+}
+
+test "Clone freeze options apply to both the object and its singleton class" {
+    check_ruby(r##"
+        class Box
+          def self.box; 123 end
+        end
+        Box.freeze
+        p [Box.clone.frozen?, Box.dup.frozen?]
+        copy = Box.clone(freeze: false)
+        p [copy.frozen?, copy.singleton_class.frozen?, copy.box]
+        copy.const_set(:X, 7)
+        p [copy.const_get(:X), Box.const_defined?(:X)]
+        ["foo", [], {}, Object.new, Class.new, Module.new].each do |x|
+          p [x.clone(freeze: true).frozen?, x.freeze.clone(freeze: false).frozen?]
+        end
+        [-> { 3.clone(freeze: false) }, -> { Object.new.clone(freeze: 0) }, -> { "a".dup(freeze: true) }].each do |action|
+          begin
+            action.call
+          rescue => e
+            p [e.class, e.message]
+          end
+        end
+        "##, "[true, false]\n[false, false, 123]\n[7, false]\n[true, false]\n[true, false]\n[true, false]\n[true, false]\n[true, false]\n[true, false]\n[ArgumentError, \"can't unfreeze Integer\"]\n[ArgumentError, \"unexpected value for freeze: Integer\"]\n[ArgumentError, \"wrong number of arguments (given 1, expected 0)\"]\n")?
+}

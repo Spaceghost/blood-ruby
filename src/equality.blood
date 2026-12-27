@@ -12,7 +12,7 @@ priv fn ruby_equal(mut vm: Vm, left: Value, right: Value, strict: bool) -> bool 
         if left is .Object(id) && (vm.heap.cells[id].klass == vm.method_class || vm.heap.cells[id].klass == vm.unbound_class) {
             return same_method(vm, id, right)
         }
-        if left is .Object(id) && (vm.heap.cells[id].regexp || vm.heap.cells[id].matched) {
+        if left is .Object(id) && (vm.heap.cells[id].regexp || vm.heap.cells[id].matched || vm.heap.cells[id].sequence) {
             return value_equal(vm.heap, left, right, 0)
         }
         return false

@@ -1,0 +1,26 @@
+namespace blood_ruby
+
+test "Resetting IO encoding snapshots the defaults only when transcoding is active" {
+    check_ruby(r##"
+        external = Encoding.default_external
+        internal = Encoding.default_internal
+        File.write("test", "123")
+        ["r", "rb", "r+", "w", "w+"].each do |mode|
+          [Encoding::ISO_8859_2, nil, Encoding::ISO_8859_1].each do |dest|
+            Encoding.default_external = Encoding::UTF_8
+            Encoding.default_internal = nil
+            File.open("test", mode) do |io|
+              Encoding.default_external = Encoding::ISO_8859_1
+              Encoding.default_internal = dest
+              io.set_encoding(nil, nil)
+              first = [io.external_encoding&.name, io.internal_encoding&.name]
+              Encoding.default_external = Encoding::IBM437
+              Encoding.default_internal = Encoding::IBM866
+              p [mode, dest&.name, *first, io.external_encoding&.name, io.internal_encoding&.name]
+            end
+          end
+        end
+        Encoding.default_external = external
+        Encoding.default_internal = internal
+        "##, "[\"r\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"r\", nil, \"ISO-8859-1\", nil, \"IBM437\", nil]\n[\"r\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n[\"rb\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"rb\", nil, \"ISO-8859-1\", nil, \"IBM437\", nil]\n[\"rb\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n[\"r+\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"r+\", nil, nil, nil, nil, nil]\n[\"r+\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n[\"w\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"w\", nil, nil, nil, nil, nil]\n[\"w\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n[\"w+\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\", \"ISO-8859-1\", \"ISO-8859-2\"]\n[\"w+\", nil, nil, nil, nil, nil]\n[\"w+\", \"ISO-8859-1\", \"ISO-8859-1\", nil, \"ISO-8859-1\", nil]\n")?
+}

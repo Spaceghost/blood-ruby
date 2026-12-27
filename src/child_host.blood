@@ -1,0 +1,107 @@
+namespace blood_ruby
+
+// All descriptors in this request are chosen by the VM. Untrusted Ruby
+// integers cannot smuggle an unrelated host descriptor into a child.
+priv enum ChildFD {
+    Inherit,
+    Closed,
+    Pipe(i32),
+    Descriptor(i32),
+    Stream(u64),
+    Path { path: str, append: bool },
+    MergeOut,
+}
+
+priv struct ChildCommand {
+    program: str = ""
+    args: Vec<str> = []
+    env: Vec<str> = []
+    cwd: str = ""
+    missing: bool = false
+    close_others: bool = false
+    close_fds: Vec<i32> = []
+    input: ChildFD = .Inherit
+    output: ChildFD = .Inherit
+    error: ChildFD = .Inherit
+}
+
+priv fn child_redirect(mut actions: std.sys.SpawnActions, fd: i32, dest: ChildFD) -> i32
+    needs { std.sys.ProcSys, std.os.Libc, PosixFiles } fails { std.sys.IoError } {
+    match dest {
+        .Inherit => 0,
+        .Closed => PosixFiles.actions_close(mut actions, fd),
+        .Stream(_) => fail std.sys.io_of(std.os.EBADF, "redirect"),
+        .Descriptor(raw) => std.sys.ProcSys.actions_dup(mut actions, raw, fd),
+        .Pipe(raw) => {
+            // Only the parent's end stays nonblocking. Each end has a
+            // separate open file description and both start close-on-exec.
+            std.os.fcntl_nonblocking(raw, false) catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, "fcntl")
+            }
+            std.sys.ProcSys.actions_dup(mut actions, raw, fd)
+        },
+        .Path { path, append } => {
+            let flags: i32 = if fd == 0 { 0 } else if append { 1089 } else { 577 }
+            std.sys.ProcSys.actions_open(mut actions, fd, path, flags, 438)
+        },
+        .MergeOut => std.sys.ProcSys.actions_dup(mut actions, 1, fd),
+    }
+}
+
+priv fn launch_actions(mut actions: std.sys.SpawnActions, cmd: ChildCommand) -> i32
+    needs { std.sys.ProcSys, std.os.Libc, PosixFiles } fails { std.sys.IoError } {
+    if !cmd.cwd.is_empty() {
+        provide { Arena } {
+            let dir = std.ffi.CStr.from_str(cmd.cwd) catch { std.Malformed { .. } => fail std.sys.io_of(std.os.EINVAL, cmd.cwd) }
+            let code = PosixFiles.actions_dir(mut actions, dir)
+            if code != 0 { fail std.sys.io_of(code, cmd.cwd) }
+        }
+    }
+    let code = child_redirect(mut actions, 0, cmd.input)?
+    if code == 0 { code = child_redirect(mut actions, 1, cmd.output)? }
+    if code == 0 { code = child_redirect(mut actions, 2, cmd.error)? }
+    if code != 0 { fail std.sys.io_of(code, "redirect") }
+    for raw in cmd.close_fds {
+        let result = PosixFiles.actions_close(mut actions, raw)
+        if result != 0 { fail std.sys.io_of(result, "close_others") }
+    }
+    let pid = std.sys.SpawnPid { value: 0 }
+    code = std.sys.ProcSys.spawn_attrs(mut pid, cmd.program, .Some(actions), .None, cmd.args, cmd.env) catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, cmd.program)
+    }
+    // Linux ENOEXEC. Like execvp, run executable text files without
+    // a shebang through sh, keeping every argument a separate word.
+    if code == 8 {
+        let argv: Vec<str> = ["sh", cmd.program.clone()]
+        for i in 1..cmd.args.len() { argv.push(cmd.args[i].clone()) }
+        code = std.sys.ProcSys.spawn_attrs(mut pid, "/bin/sh", .Some(actions), .None, argv, cmd.env) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, cmd.program)
+        }
+    }
+    if code != 0 { fail std.sys.io_of(code, cmd.program) }
+    pid.value
+}
+
+priv fn launch_native(cmd: ChildCommand) -> i32 needs { std.sys.ProcSys, std.os.Libc, PosixFiles } fails { std.sys.IoError } {
+    if !(std.os.target() is .Linux) { fail std.sys.io_of(std.os.ENOSYS, cmd.program) }
+    if cmd.missing { fail std.sys.io_of(2, cmd.program) }
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let code = std.sys.ProcSys.actions_init(mut actions)
+    if code != 0 { fail std.sys.io_of(code, cmd.program) }
+    let result = try launch_actions(mut actions, cmd)
+    let _ = std.sys.ProcSys.actions_destroy(mut actions)
+    match result { .Ok(pid) => pid, .Err(err) => fail err }
+}
+
+priv fn wait_native(pid: i32, poll: bool) -> (i32,i32) needs { std.sys.ProcSys } fails { std.sys.IoError } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    loop {
+        let child = std.sys.ProcSys.wait(pid, mut status, if poll { 1 } else { 0 }) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                fail std.sys.io_of(code, "waitpid")
+            }
+        }
+        return (child, status.value)
+    }
+}

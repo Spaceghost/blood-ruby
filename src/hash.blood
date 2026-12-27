@@ -308,3 +308,13 @@ priv fn copy_pair(mut h: Heap, id: u64, pos: u64, dest: u64) {
     let code: Option<u64> = if h.cells[id].hashes.is_empty() { .None } else { .Some(stored_hash(h, id, pos)) }
     dict_store(mut h, dest, key, val, HashSlot { pos: NO_SLOT, code })
 }
+// Range literals and Range.new both establish comparability once, before
+// retaining the endpoints. Respect an application's own comparison hook.
+priv fn make_range(mut vm: Vm, k: u64, start: Value, finish: Value, exclusive: bool) -> Value needs { RubyRuntime } {
+    if start != .Nil && finish != .Nil && !(start is .Int(_) && finish is .Int(_)) {
+        let cmp = compare_receiver(mut vm, start, finish)
+        if vm.signal.kind != .Normal { return .Nil }
+        if cmp == .Nil { return problem(mut vm, "ArgumentError", "bad value for range") }
+    }
+    .Range(alloc(mut vm.heap, Cell { klass: k, items: [start, finish], flag: exclusive, frozen: k == 0 || k == 11 }))
+}

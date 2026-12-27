@@ -37,7 +37,15 @@ priv fn process_field(field: str, radix: u8) -> Option<i64> needs { std.sys.Fs }
     .None
 }
 
-priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { std.sys.Clock, std.sys.Fs } {
+priv fn process_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if vm.status_class != NO_SLOT {
+        if name == "kill" { return signal_children(mut vm, args) }
+        if name == "last_status" {
+            if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+            return child_status(vm)
+        }
+        if name is "wait" | "waitpid" | "wait2" | "waitpid2" | "waitall" { return process_wait(mut vm, name, args) }
+    }
     if std.os.target() is .Wasm && name != "clock_gettime" { return no_method(mut vm, .Class(k), name) }
     if name is "euid" | "egid" | "uid" | "gid" | "ppid" {
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }

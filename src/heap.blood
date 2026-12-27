@@ -50,6 +50,7 @@ priv struct Cell {
     marked: bool = false
     regexp: bool = false
     matched: bool = false
+    sequence: bool = false
     // A call-site **hash and a positional hash marked by ruby2_keywords
     // have different lifetimes. Only splatting promotes the latter.
     keywords: bool = false
@@ -185,6 +186,13 @@ priv fn equal_pair(h: Heap, a: Value, b: Value, depth: u64, mut path: Vec<(u64,u
     if a is .String(i) && b is .String(j) { return h.cells[i].octets == h.cells[j].octets && h.cells[i].text == h.cells[j].text &&
         (h.cells[i].encoding == h.cells[j].encoding || h.cells[i].text.is_ascii()) }
     if a is .Object(i) && b is .Object(j) {
+        if h.cells[i].sequence && h.cells[j].sequence {
+            if h.cells[i].flag != h.cells[j].flag { return false }
+            for n in 0..3 {
+                if !equal_pair(h, h.cells[i].items[n], h.cells[j].items[n], depth+1, mut path) { return false }
+            }
+            return true
+        }
         if h.cells[i].regexp && h.cells[j].regexp {
             // The /n marker does not distinguish patterns of the same encoding.
             return (h.cells[i].home & 23) == (h.cells[j].home & 23) &&
@@ -239,6 +247,15 @@ priv fn key_hash(h: Heap, key: Value) -> u64 {
         .Big(i) => std.hash.mix64(h.cells[i].large.to_u64_wrapping()),
         .Symbol(id) => std.hash.mix64(id),
         .Float(f) => std.hash.mix64(if f == 0.0 { 0 } else { f.to_bits() }),
+        .Object(i) if h.cells[i].sequence => {
+            let hash: u64 = if h.cells[i].flag { 1 } else { 0 }
+            for n in 0..3 {
+                let value = h.cells[i].items[n]
+                let token = if numeric(value) { Value.Float(floating(h, value)) } else { value }
+                hash = std.hash.mix64(hash ^ key_hash(h, token))
+            }
+            hash
+        },
         .Object(i) if h.cells[i].regexp => std.hash.mix64(std.hash.fnv1a(h.cells[i].text) ^ (h.cells[i].home & 23)),
         .Object(i) if h.cells[i].matched => {
             let hash = key_hash(h, h.cells[i].items[0]) ^ key_hash(h, h.cells[i].items[1])

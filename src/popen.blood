@@ -1,0 +1,217 @@
+namespace blood_ruby
+
+priv fn child_setup(mut vm: Vm, mut cmd: ChildCommand, arguments: [Value], outer: Value,
+                    overlay: Value, pipe: bool, shell: bool) -> bool needs { RubyRuntime } {
+    let top = vm.roots.len()
+    let ok = prepare_child(mut vm, mut cmd, arguments, outer, overlay, pipe, shell)
+    vm.roots.truncate(top)
+    ok
+}
+
+// Coercion can close a file, reassign its descriptor and trigger GC.
+// Keep the original Ruby arguments alive and resolve descriptors only after
+// the last callback. The remaining host operations never enter Ruby.
+priv fn child_descriptor(mut vm: Vm, target: ChildFD, writing: bool) -> ChildFD {
+    let .Stream(id) = target else { return target.clone() }
+    let fd = standard_fd(vm, id)
+    if fd >= 0 {
+        if !standard_closed(vm, id) { return .Descriptor(fd) }
+    } else if stream_state(vm, id) is .Some(stream) && stream.raw >= 0 {
+        if writing && stream.writer >= 0 { return .Descriptor(stream.writer) }
+        return .Descriptor(stream.raw)
+    }
+    let _ = problem(mut vm, "IOError", "closed stream")
+    .Inherit
+}
+
+priv fn prepare_child(mut vm: Vm, mut cmd: ChildCommand, arguments: [Value], outer: Value,
+                      overlay: Value, pipe: bool, shell: bool) -> bool needs { RubyRuntime } {
+    let env = overlay
+    let first: u64 = 0
+    let last = arguments.len()
+    if last > 0 && arguments[0] is .Hash(_) {
+        if env != .Nil {
+            let _ = problem(mut vm, "ArgumentError", "environment specified twice")
+            return false
+        }
+        env = arguments[0]
+        first += 1
+    }
+    let options = Value.Nil
+    if last > first && arguments[last-1] is .Hash(_) { last -= 1; options = arguments[last] }
+    if !command_args(mut vm, mut cmd, arguments[first..last], shell) { return false }
+    if !command_options(mut vm, mut cmd, options, pipe) || !command_options(mut vm, mut cmd, outer, pipe) { return false }
+    let clear = truth(pack_option(vm, options, "unsetenv_others")) || truth(pack_option(vm, outer, "unsetenv_others"))
+    if !command_environment(mut vm, mut cmd, env, clear) { return false }
+    cmd.input = child_descriptor(mut vm, cmd.input, false)
+    if vm.signal.kind != .Normal { return false }
+    cmd.output = child_descriptor(mut vm, cmd.output, true)
+    if vm.signal.kind != .Normal { return false }
+    cmd.error = child_descriptor(mut vm, cmd.error, true)
+    if vm.signal.kind != .Normal { return false }
+    // Include inherited descriptors as well as VM files. Ignore the
+    // directory descriptor that was closed when enumeration finished.
+    if cmd.close_others {
+        let entries = std.sys.Fs.list("/proc/self/fd") catch {
+            std.sys.IoError { kind, .. } => { let _ = file_problem(mut vm, kind, "/proc/self/fd"); return false }
+        }
+        for entry in entries {
+            let raw = std.num.parse_i64(entry.name) ?? -1
+            if raw > 2 && raw <= 2147483647 && (HostFiles.status(raw.to_i32(), 1, 0) ?? -1) == 0 {
+                cmd.close_fds.push(raw.to_i32())
+            }
+        }
+    }
+    true
+}
+
+priv fn discard_child_fd(fd: i32) needs { std.sys.Fs } {
+    if fd >= 0 { std.sys.Fs.close(std.os.from_raw(fd)) catch { std.sys.IoError { .. } => {} } }
+}
+
+// Close both copies of every endpoint on startup failure. A successful
+// spawn keeps just the parent's read and/or write endpoint(s).
+priv fn connect_child(mut cmd: ChildCommand, mut stream: OpenStream) needs { std.sys.Fs, HostFiles } fails { std.sys.IoError } {
+    let read: (i32,i32) = (-1,-1)
+    let write: (i32,i32) = (-1,-1)
+    if stream.readable {
+        read = HostFiles.pipe()?
+        cmd.output = .Pipe(read.1)
+    }
+    if stream.writable {
+        write = HostFiles.pipe() catch {
+            std.sys.IoError { kind, .. } => {
+                discard_child_fd(read.0)
+                discard_child_fd(read.1)
+                fail std.sys.io(kind, "pipe")
+            }
+        }
+        cmd.input = .Pipe(write.0)
+    }
+    let child = try HostFiles.launch(cmd)
+    discard_child_fd(read.1)
+    discard_child_fd(write.0)
+    match child {
+        .Err(error) => {
+            discard_child_fd(read.0)
+            discard_child_fd(write.1)
+            fail error
+        },
+        .Ok(pid) => {
+            stream.child = pid
+            stream.raw = if stream.readable { read.0 } else { write.1 }
+            if stream.readable && stream.writable { stream.writer = write.1 }
+        },
+    }
+}
+
+priv fn io_popen(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let n = args.len()
+    let options = if n > 0 && args[n-1] is .Hash(_) { n -= 1; args[n] } else { Value.Nil }
+    let start: u64 = if n > 0 && args[0] is .Hash(_) { 1 } else { 0 }
+    if n <= start || n-start > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
+    let env = if start == 1 { args[0] } else { Value.Nil }
+    let mode = if n-start == 2 { args[start+1] } else { Value.Nil }
+    let stream = OpenStream { disk: true, pipe: true, sync: true, encoding: vm.external }
+    if stream_flags(mut vm, mode, options, mut stream).is_none() { return .Nil }
+    stream.input = stream.readable
+    if stream.readable { stream.explicit_encoding = true }
+    let command = args[start]
+    let cmd = ChildCommand {}
+    let ok = false
+    if command is .Array(id) {
+        let items = vm.heap.cells[id].items.clone()
+        let top = vm.roots.len()
+        for item in items { vm.roots.push(item) }
+        ok = child_setup(mut vm, mut cmd, items, options, env, true, false)
+        vm.roots.truncate(top)
+    } else {
+        if command is .String(s) && vm.heap.cells[s].text == "-" {
+            return problem(mut vm, "NotImplementedError", "fork without exec is unavailable")
+        }
+        ok = child_setup(mut vm, mut cmd, [command], options, env, true, true)
+    }
+    if !ok { return .Nil }
+    if (stream.readable && !(cmd.output is .Inherit)) || (stream.writable && !(cmd.input is .Inherit)) {
+        return problem(mut vm, "ArgumentError", "file descriptor specified twice")
+    }
+    reap_closed(mut vm)
+    connect_child(mut cmd, mut stream) catch {
+        std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, cmd.program) }
+    }
+    vm.children.insert(stream.child, true)
+    let id = alloc(mut vm.heap, Cell { klass: k, channel: true, text: "<pipe>" })
+    vm.files.insert(id, stream)
+    vm.pipes.insert(id, InputBuffer {})
+    let result = Value.Object(id)
+    if block == .Nil { return result }
+    let top = vm.roots.len()
+    vm.roots.push(result)
+    let value = call_block(mut vm, block, [result])
+    let _ = close_stream(mut vm, id)
+    vm.roots.truncate(top)
+    value
+}
+
+priv fn close_duplex(mut vm: Vm, id: u64, stream: OpenStream, writing: bool) -> Value needs { std.sys.Fs } {
+    let state = stream
+    if state.owner != NO_SLOT { return problem(mut vm, "IOError", "cannot split a descriptor view") }
+    if writing {
+        discard_child_fd(state.writer)
+        state.writer = -1
+        state.writable = false
+    } else {
+        let _ = vm.descriptors.remove(state.raw)
+        discard_child_fd(state.raw)
+        state.raw = state.writer
+        state.writer = -1
+        state.readable = false
+        state.input = false
+    }
+    vm.files.insert(id, state)
+    .Nil
+}
+
+priv fn stream_writer(state: OpenStream) -> i32 {
+    if state.writer >= 0 { state.writer } else { state.raw }
+}
+
+priv fn close_process(mut vm: Vm, pid: i32) needs { HostFiles } {
+    if vm.children.contains(pid) && (try HostFiles.reap(pid, false)) is .Ok(result) {
+        let _ = remember_status(mut vm, result.0, result.1)
+    } else { let _ = remember_status(mut vm, 0, 0) }
+}
+
+priv fn abandon_stream(mut vm: Vm, id: u64) needs { std.sys.Fs, HostFiles } {
+    if vm.files.lookup(id) is .Some(state) && state.child > 0 && state.owner == NO_SLOT {
+        vm.pending_wait.push(state.child)
+        vm.files.insert(id, OpenStream { child: 0, ..state })
+    }
+    let _ = close_stream(mut vm, id)
+}
+
+priv fn kernel_spawn(mut vm: Vm, args: [Value], wait: bool) -> Value needs { RubyRuntime } {
+    let cmd = ChildCommand {}
+    let options = if !args.is_empty() && args[args.len()-1] is .Hash(_) { args[args.len()-1] } else { Value.Nil }
+    let strict = !wait || truth(pack_option(vm, options, "exception"))
+    reap_closed(mut vm)
+    if !child_setup(mut vm, mut cmd, args, .Nil, .Nil, false, true) { return .Nil }
+    let pid = HostFiles.launch(cmd) catch {
+        std.sys.IoError { kind, .. } => {
+            if wait { let _ = remember_status(mut vm, -1, 127*256) }
+            if strict { return file_problem(mut vm, kind, cmd.program) }
+            return .Nil
+        }
+    }
+    vm.children.insert(pid, true)
+    if !wait { return .Int(pid.to_i64()) }
+    let pair = wait_for_child(mut vm, pid, false) catch {
+        std.sys.IoError { kind, .. } => {
+            if vm.signal.kind != .Normal { return .Nil }
+            return file_problem(mut vm, kind, "waitpid")
+        }
+    }
+    let _ = remember_status(mut vm, pair.0, pair.1)
+    if pair.1 != 0 && strict { return problem(mut vm, "RuntimeError", "Command failed: ${cmd.program}") }
+    boolean(pair.1 == 0)
+}

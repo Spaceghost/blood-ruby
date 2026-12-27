@@ -15,6 +15,9 @@ priv struct FileMetadata {
 // Only the native command wires this layer. The browser and embedders
 // resolve all calls against their supplied Fs, with no libc authority.
 priv extern service PosixFiles {
+    fn actions_close(mut actions: std.sys.SpawnActions, fd: i32) -> i32 = "posix_spawn_file_actions_addclose"
+    fn actions_dir(mut actions: std.sys.SpawnActions, path: std.ffi.CStr) -> i32 = "posix_spawn_file_actions_addchdir_np"
+    fn dup2(source: i32, target: i32) -> i32 fails { std.os.Errno } = "dup2"
     fn pipe2(@ptr mut ends: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
@@ -24,9 +27,14 @@ priv extern service PosixFiles {
 }
 
 priv service HostFiles {
+    fn output(err: bool, data: [u8]) -> bool fails { std.sys.IoError }
+    fn signal(pid: i32, number: i32) fails { std.sys.IoError }
+    fn launch(cmd: ChildCommand) -> i32 fails { std.sys.IoError }
+    fn reap(pid: i32, poll: bool) -> (i32,i32) fails { std.sys.IoError }
     fn events(raw: i32, mask: i16) -> i16 fails { std.sys.IoError }
     fn unread(raw: i32) -> u64 fails { std.sys.IoError }
     fn status(raw: i32, command: i32, bits: i32) -> i32 fails { std.sys.IoError }
+    fn duplicate(raw: i32, target: i32) -> i32 fails { std.sys.IoError }
     fn nonblocking(raw: i32) fails { std.sys.IoError }
     fn pipe() -> (i32,i32) fails { std.sys.IoError }
     fn ready(raw: i32, writing: bool, ms: i32) -> bool fails { std.sys.IoError }
@@ -44,7 +52,33 @@ priv service HostFiles {
 
 priv bundle RubyRuntime = { std.sys.Fs, std.sys.Clock, HostFiles }
 
-pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles, std.sys.Stdio, std.sys.Process } {
+pub layer HostFiles.Live: HostFiles needs { std.os.Libc, std.sys.ProcSys, PosixFiles, std.sys.Stdio, std.sys.Process } {
+    fn output(err: bool, data: [u8]) -> bool fails { std.sys.IoError } {
+        let guard = std.sys.ignore_sigpipe_scoped() catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "sigpipe")
+        }
+        defer guard.restore()
+        let fd: i32 = if err { 2 } else { 1 }
+        let written: u64 = 0
+        while written < data.len() {
+            let n = std.os.Libc.write(fd, data[written..]) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EINTR { continue }
+                    fail std.sys.io_of(code, "write")
+                }
+            }
+            if n <= 0 { fail std.sys.io_of(std.os.EIO, "write") }
+            written += n.to_u64()
+        }
+        true
+    }
+    fn signal(pid: i32, number: i32) fails { std.sys.IoError } {
+        let _ = std.sys.ProcSys.send_signal(pid, number) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "kill")
+        }
+    }
+    fn launch(cmd: ChildCommand) -> i32 fails { std.sys.IoError } { launch_native(cmd)? }
+    fn reap(pid: i32, poll: bool) -> (i32,i32) fails { std.sys.IoError } { wait_native(pid, poll)? }
     fn events(raw: i32, mask: i16) -> i16 fails { std.sys.IoError } {
         let batch = std.os.poll_batch(raw, mask)
         let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0) catch {
@@ -68,6 +102,19 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles, std.sys.Std
     fn nonblocking(raw: i32) fails { std.sys.IoError } {
         std.os.fcntl_nonblocking(raw, true) catch {
             std.os.Errno { code } => fail std.sys.io_of(code, "fcntl")
+        }
+    }
+    fn duplicate(raw: i32, target: i32) -> i32 fails { std.sys.IoError } {
+        // Saved descriptors must survive until restoration but never leak
+        // into an exec. dup2 atomically replaces the inherited standard fd.
+        if target == -1 {
+            return std.os.Libc.fcntl(raw, 1030, 3) catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, "F_DUPFD_CLOEXEC")
+            }
+        }
+        if target < 0 || target > 2 { fail std.sys.io_of(std.os.EINVAL, "dup2") }
+        PosixFiles.dup2(raw, target) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "dup2")
         }
     }
     // Only scalar status flags. Never accept operations that create a
@@ -199,6 +246,11 @@ pub layer HostFiles.Memory: HostFiles {
     fn status(_raw: i32, _command: i32, _bits: i32) -> i32 fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOSYS, "fcntl")
     }
+    fn duplicate(_raw: i32, _target: i32) -> i32 fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "dup") }
+    fn output(_err: bool, _data: [u8]) -> bool fails { std.sys.IoError } { false }
+    fn signal(_pid: i32, _number: i32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "kill") }
+    fn launch(_cmd: ChildCommand) -> i32 fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "spawn") }
+    fn reap(_pid: i32, _poll: bool) -> (i32,i32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "waitpid") }
     fn pipe() -> (i32,i32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "pipe") }
     fn ready(_raw: i32, _writing: bool, _ms: i32) -> bool fails { std.sys.IoError } { false }
     fn receive(_raw: i32, _size: u64) -> Option<Vec<u8>> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "read") }

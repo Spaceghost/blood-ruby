@@ -73,7 +73,7 @@ priv fn allocate_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
     }
     let name = vm.classes[k].name
     if vm.classes[k].attached != .Nil || vm.classes[k].uninitialized ||
-       (name is "Binding" | "Method" | "UnboundMethod" | "Proc" | "Thread" | "Integer" | "Float" |
+       (name is "Binding" | "Method" | "UnboundMethod" | "Proc" | "Thread" | "Enumerator::ArithmeticSequence" | "Integer" | "Float" |
         "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass") {
         return problem(mut vm, "TypeError", "allocator undefined for $name")
     }
@@ -114,8 +114,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
         if args.len() < 2 || args.len() > 3 {
             return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 2..3)")
         }
-        let range = Cell { klass: k, items: [args[0], args[1]], flag: truth(arg_at(args, 2)) }
-        return .Range(alloc(mut vm.heap, range))
+        return make_range(mut vm, k, args[0], args[1], truth(arg_at(args, 2)))
     }
     if k == vm.stat_class { return file_query(mut vm, "stat", args) }
     if k == vm.struct_class { return new_struct(mut vm, args, block) }
@@ -143,7 +142,7 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
             if block == .Nil { return problem(mut vm, "ArgumentError", "expected a block") }
             return block
         },
-        "Binding" | "Method" | "UnboundMethod" | "Enumerator" | "MatchData" | "Integer" | "Float" | "Rational" | "Complex" | "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
+        "Binding" | "Method" | "UnboundMethod" | "Enumerator" | "Enumerator::ArithmeticSequence" | "MatchData" | "Integer" | "Float" | "Rational" | "Complex" | "Encoding" | "Symbol" | "NilClass" | "TrueClass" | "FalseClass" => {
             return no_method(mut vm, .Class(k), "new")
         },
         _ => (),
@@ -399,6 +398,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     }
     if vm.classes[k].name == "StringScanner" && name == "__match_bytes" { return scan_bytes(mut vm, args) }
     if vm.classes[k].name == "Socket" && (name is "__ip_bytes" | "__ip_text") { return socket_ip(mut vm, name, args) }
+    if vm.classes[k].name == "Signal" && (name is "signame" | "list") { return signal_info(mut vm, name, args) }
     if vm.classes[k].name == "Process" { return process_method(mut vm, k, name, args) }
     if k == vm.encoding_class { return encoding_class_method(mut vm, name, args) }
     if k == vm.dir_class { return dir_method(mut vm, k, name, args, block) }
@@ -409,6 +409,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         if vm.signal.kind != .Normal { return .Nil }
         return send_named(mut vm, .Class(k), name, args)
     }
+    if name == "popen" && vm.status_class != NO_SLOT && inherits(vm, k, vm.io_class) { return io_popen(mut vm, k, args, block) }
     if name == "pipe" && inherits(vm, k, vm.io_class) { return io_pipe(mut vm, k, args, block) }
     if (k == vm.file_class || k == vm.io_class) && name == "copy_stream" { return copy_stream(mut vm, args) }
     if (k == vm.file_class || k == vm.io_class) && (name is "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") {

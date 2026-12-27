@@ -97,6 +97,10 @@ priv struct Frame {
 priv struct Vm {
     executable: str = "blood-ruby"
     pid: i64 = 0
+    status_class: u64 = NO_SLOT
+    child_status: Value = .Nil
+    pending_wait: Vec<i32> = []
+    children: Map<i32, bool> = Map.new()
     heap: Heap = Heap {}
     features: Features = Features {}
     basic: u64 = 0
@@ -121,6 +125,7 @@ priv struct Vm {
     rational_class: u64 = 0
     complex_class: u64 = 0
     enum_class: u64 = 0
+    sequence_class: u64 = 0
     enumerable: u64 = 0
     method_class: u64 = 0
     unbound_class: u64 = 0
@@ -158,6 +163,8 @@ priv struct Vm {
     pipe_helpers: u64 = NO_SLOT
     io_wait: bool = false
     stdin: u64 = NO_SLOT
+    standard_out: u64 = NO_SLOT
+    standard_err: u64 = NO_SLOT
     argf_loaded: bool = false
     temporary: Map<u64, Temporary> = Map.new()
     comparisons: Vec<(u64,u64)> = []
@@ -288,6 +295,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.rational_class = create_class(mut vm, "Rational", NUMERIC_CLASS, false)
     vm.enum_class = create_class(mut vm, "Enumerator", 0, false)
     vm.classes[vm.enum_class].mixins.push(enumerable)
+    vm.sequence_class = create_class(mut vm, "Enumerator::ArithmeticSequence", vm.enum_class, false)
     vm.method_class = create_class(mut vm, "Method", 0, false)
     vm.unbound_class = create_class(mut vm, "UnboundMethod", 0, false)
     vm.struct_class = create_class(mut vm, "Struct", 0, false)
@@ -323,6 +331,16 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     // The playground exposes only the deterministic clocks backed by its fixed time.
     let process_api = if std.os.target() is .Wasm { "clock_gettime" } else { "clock_gettime pid ppid uid euid gid egid" }
     native_methods(mut vm, process_methods, process_api, .Public)
+    if !(std.os.target() is .Wasm) {
+        native_methods(mut vm, process_methods, "wait wait2 waitpid waitpid2 waitall last_status spawn kill", .Public)
+        vm.status_class = create_class(mut vm, "Process::Status", 0, false)
+        let status_owner = vm.status_class
+        native_methods(mut vm, status_owner, "== != pid to_i exited? exitstatus signaled? termsig stopped? stopsig coredump? success?", .Public)
+        vm.constants.insert("Process::WNOHANG", .Int(1))
+        let signals = create_class(mut vm, "Signal", 0, true)
+        let signal_methods = singleton_owner(mut vm, .Class(signals))
+        native_methods(mut vm, signal_methods, "signame list", .Public)
+    }
     vm.constants.insert("Process::CLOCK_REALTIME", .Int(0))
     vm.constants.insert("Process::CLOCK_MONOTONIC", .Int(1))
     vm.io_class = create_class(mut vm, "IO", 0, false)
@@ -375,6 +393,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.stderr_id = symbol_id(mut vm, "$$stderr")
     let stdout = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class, text: "<STDOUT>" }))
     let stderr = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class, text: "<STDERR>", flag: true }))
+    vm.standard_out = cell_id(stdout)
+    vm.standard_err = cell_id(stderr)
     vm.constants.insert("STDOUT", stdout)
     vm.constants.insert("STDERR", stderr)
     vm.globals.insert(vm.stdout_id, stdout)
@@ -548,16 +568,20 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     mark(mut work, vm.exception)
     mark(mut work, vm.signal.value)
     mark(mut work, vm.last_match)
+    mark(mut work, vm.child_status)
     if vm.stdin != NO_SLOT { mark(mut work, .Object(vm.stdin)) }
+    if vm.standard_out != NO_SLOT { mark(mut work, .Object(vm.standard_out)) }
+    if vm.standard_err != NO_SLOT { mark(mut work, .Object(vm.standard_err)) }
     vm.descriptors.for_each { _fd, owner => mark(mut work, .Object(owner)) }
     let objects = sweep(mut vm.heap, mut vm.classes, work, snapshot)
     if vm.files.len() > 0 || vm.temporary.len() > 0 {
         for i in 0..vm.heap.free.len() {
             let id = vm.heap.free[i]
             if vm.temporary.contains(id) { forget_temporary(mut vm, id) }
-            if vm.files.contains(id) { let _ = close_stream(mut vm, id) }
+            if vm.files.contains(id) { abandon_stream(mut vm, id) }
         }
     }
+    reap_closed(mut vm)
     if vm.matchers.len() > 32 { sweep_patterns(mut vm) }
     if vm.gc_measure || vm.gc_profile {
         let elapsed = monotonic_ns() - start

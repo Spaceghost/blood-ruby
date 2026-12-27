@@ -1,0 +1,184 @@
+namespace blood_ruby
+
+// Array arguments never pass through a shell. The single-string form
+// accepts shell syntax, while a simple program name plus words uses exec.
+priv fn command_string(mut vm: Vm, arg: Value) -> Option<str> needs { RubyRuntime } {
+    let .String(id) = implicit_string(mut vm, arg) else { return .None }
+    let text = vm.heap.cells[id].text
+    if text.contains("\0") {
+        let _ = problem(mut vm, "ArgumentError", "string contains null byte")
+        return .None
+    }
+    if vm.heap.cells[id].octets && !text.is_ascii() {
+        let _ = problem(mut vm, "ArgumentError", "process arguments must be valid UTF-8")
+        return .None
+    }
+    .Some(text.clone())
+}
+
+priv fn command_words(mut cmd: ChildCommand, text: str) {
+    let shell = false
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == ' ' || c == '\t' {
+            if start < i { cmd.args.push(text[start..i].clone()) }
+            start = i+1
+        } else if c is '\n' | '*' | '?' | '{' | '}' | '[' | ']' | '<' | '>' | '(' | ')' | '~' |
+                     '&' | '|' | '\\' | '$' | ';' | '\'' | '"' | 96 | '#' || (c == '=' && cmd.args.is_empty()) {
+            shell = true
+            break
+        }
+    }
+    if !shell && start < text.len() { cmd.args.push(text[start..].clone()) }
+    if !cmd.args.is_empty() && (cmd.args[0] is "." | ":" | "!" | "exec" | "export" | "eval" | "exit" | "if" |
+        "for" | "in" | "case" | "while" | "until" | "do" | "done" | "return" | "set" | "trap" | "unset" | "break" | "continue") {
+        shell = true
+    }
+    if shell {
+        cmd.program = "/bin/sh"
+        cmd.args = ["sh", "-c", text.clone()]
+    } else if !cmd.args.is_empty() {
+        cmd.program = cmd.args[0].clone()
+    }
+}
+
+// Use the interpreter's current ENV, including assignments since startup.
+// Per-child overrides and deletions never mutate the parent's environment.
+priv fn command_environment(mut vm: Vm, mut cmd: ChildCommand, overlay: Value, clear: bool) -> bool needs { RubyRuntime } {
+    let env: Map<str, str> = Map.new()
+    let sources = [if clear { Value.Nil } else { vm.constants.lookup("ENV") ?? .Nil }, overlay]
+    for source in sources {
+        let .Hash(id) = source else { continue }
+        let pairs = vm.heap.cells[id].items.clone()
+        let base = vm.roots.len()
+        for value in pairs { vm.roots.push(value) }
+        let i: u64 = 0
+        while i+1 < pairs.len() {
+            let .Some(name) = command_string(mut vm, pairs[i]) else { vm.roots.truncate(base); return false }
+            if name.contains("=") {
+                vm.roots.truncate(base)
+                let _ = problem(mut vm, "ArgumentError", "environment name contains '='")
+                return false
+            }
+            if pairs[i+1] == .Nil { let _ = env.remove(name) }
+            else {
+                let .Some(value) = command_string(mut vm, pairs[i+1]) else { vm.roots.truncate(base); return false }
+                env.insert(name, value)
+            }
+            i += 2
+        }
+        vm.roots.truncate(base)
+    }
+    for name in env.keys_view() {
+        if env.lookup(name) is .Some(value) { cmd.env.push("${name}=$value") }
+    }
+    // posix_spawnp uses the host's PATH. Resolve using the child's PATH
+    // when the Ruby program has changed it or requested a new environment.
+    if !cmd.program.contains("/") && !cmd.program.is_empty() {
+        let path = env.lookup("PATH") ?? "/bin:/usr/bin"
+        let first = ""
+        for dir in path.split(":") {
+            let entry = if dir.is_empty() { "." } else { dir.clone() }
+            let full = std.path.join(entry, cmd.program)
+            let target = if full.starts_with("/") || cmd.cwd.is_empty() { full.clone() } else { std.path.join(cmd.cwd, full) }
+            if !(std.sys.Fs.exists(target) ?? false) { continue }
+            if first.is_empty() { first = full.clone() }
+            if (HostFiles.stat(target, true) ?? .None) is .Some(info) && info.info.mode & 73 != 0 {
+                cmd.program = full
+                return true
+            }
+        }
+        if first.is_empty() {
+            cmd.missing = true
+            return true
+        }
+        cmd.program = first
+    }
+    true
+}
+
+priv fn command_fd(mut vm: Vm, value: Value, error: bool) -> ChildFD needs { RubyRuntime } {
+    if value == .Nil { return .Inherit }
+    if value is .Int(fd) && fd >= 0 && fd <= 2 { return .Descriptor(fd.to_i32()) }
+    if value is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.io_class) { return .Stream(id) }
+    let keys: Vec<str> = ["in", "out", "err"]
+    for i in 0..3 {
+        if value is .Symbol(s) && vm.code.names[s] == keys[i] { return .Descriptor(i.to_i32()) }
+    }
+    if value is .Symbol(s) && vm.code.names[s] == "close" { return .Closed }
+    if value is .Array(id) {
+        let items = vm.heap.cells[id].items
+        if error && items.len() == 2 && method_text(vm, items[0]) == "child" && method_text(vm, items[1]) == "out" { return .MergeOut }
+        if items.len() == 2 && items[0] is .String(i) && items[1] is .String(j) {
+            let mode = vm.heap.cells[j].text.clone()
+            if mode is "w" | "a" | "r" {
+                let .Some(file) = command_string(mut vm, .String(i)) else { return .Inherit }
+                return .Path { path: file, append: mode == "a" }
+            }
+        }
+    }
+    if value is .String(_) {
+        let .Some(file) = command_string(mut vm, value) else { return .Inherit }
+        return .Path { path: file, append: false }
+    }
+    let _ = problem(mut vm, "ArgumentError", "unsupported process redirection")
+    .Inherit
+}
+
+priv fn command_options(mut vm: Vm, mut cmd: ChildCommand, options: Value, pipe: bool) -> bool needs { RubyRuntime } {
+    let .Hash(id) = options else { return true }
+    let entries = vm.heap.cells[id].items.clone()
+    for entry in entries { vm.roots.push(entry) }
+    let i: u64 = 0
+    while i+1 < entries.len() {
+        let key = entries[i]
+        let name = method_text(vm, key)
+        let arg = entries[i+1]
+        i += 2
+        if pipe && (name is "mode" | "encoding" | "external_encoding" | "internal_encoding" | "binmode" | "textmode" | "flags") { continue }
+        if name is "unsetenv_others" | "exception" | "close_others" {
+            if !(arg is .True | .False | .Nil) {
+                let _ = problem(mut vm, "ArgumentError", "expected true or false as $name")
+                return false
+            }
+            if name == "close_others" { cmd.close_others = truth(arg) }
+            continue
+        }
+        if name == "chdir" {
+            let .Some(path) = path_text(mut vm, arg) else { return false }
+            cmd.cwd = path
+        } else if name == "in" || key == .Int(0) { cmd.input = command_fd(mut vm, arg, false) }
+        else if name == "out" || key == .Int(1) { cmd.output = command_fd(mut vm, arg, false) }
+        else if name == "err" || key == .Int(2) { cmd.error = command_fd(mut vm, arg, true) }
+        else {
+            let _ = problem(mut vm, "ArgumentError", "unsupported process option $name")
+            return false
+        }
+        if vm.signal.kind != .Normal { return false }
+    }
+    true
+}
+
+priv fn command_args(mut vm: Vm, mut cmd: ChildCommand, list: [Value], shell: bool) -> bool needs { RubyRuntime } {
+    if list.is_empty() { let _ = problem(mut vm, "ArgumentError", "wrong number of arguments"); return false }
+    if list[0] is .Array(a) {
+        if vm.heap.cells[a].items.len() != 2 { let _ = problem(mut vm, "ArgumentError", "wrong first argument"); return false }
+        let words = vm.heap.cells[a].items.clone()
+        for word in words { vm.roots.push(word) }
+        let .Some(program) = command_string(mut vm, words[0]) else { return false }
+        let .Some(name) = command_string(mut vm, words[1]) else { return false }
+        cmd.program = program
+        cmd.args.push(name)
+    } else {
+        let .Some(program) = command_string(mut vm, list[0]) else { return false }
+        if shell && list.len() == 1 { command_words(mut cmd, program) }
+        else { cmd.program = program.clone(); cmd.args.push(program) }
+    }
+    if cmd.program.is_empty() { cmd.missing = true }
+    for i in 1..list.len() {
+        let .Some(word) = command_string(mut vm, list[i]) else { return false }
+        cmd.args.push(word)
+    }
+    true
+}

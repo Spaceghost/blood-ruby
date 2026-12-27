@@ -133,7 +133,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     if std.os.target() is .Wasm {
         return playground()
     } else {
-        let result = provide { std.os.Libc, PosixFiles, HostFiles.Live } { native_drive(std.os.args(), environment_paths()) }
+        let result = provide { std.os.Libc, std.sys.ProcSys, PosixFiles, HostFiles.Live } { native_drive(std.os.args(), environment_paths()) }
         return write_result(result)
     }
 }

@@ -141,6 +141,12 @@ class Thread
       current.park(0.001)
     end
 
+    # Native callbacks cannot suspend their C stack with Fiber.yield.
+    # Run another ready worker or sleep briefly until it is time to poll.
+    def __wait_for_native_io
+      wait_for(__clock + 0.001)
+    end
+
     # Waiting for flock must leave the scheduler free to run the owner.
     def __wait_for_lock(file, flags)
       loop do

@@ -1,0 +1,205 @@
+namespace blood_ruby
+
+// A wait updates the calling thread only. Main keeps its slot when the
+// Thread library loads for the first time.
+priv fn child_status(vm: Vm) -> Value {
+    let thread = loading_thread(vm)
+    if thread == NO_SLOT { return vm.child_status }
+    let .Some(key) = vm.code.symbols.lookup("@__process_status") else { return .Nil }
+    get_field(vm, .Object(thread), key)
+}
+
+priv fn remember_status(mut vm: Vm, pid: i32, status: i32) -> Value {
+    let result = Value.Nil
+    if pid > 0 { let _ = vm.children.remove(pid) }
+    if pid != 0 {
+        let raw = Value.Int(status.to_i64())
+        let obj = Cell { klass: vm.status_class, items: [.Int(pid.to_i64()), raw], frozen: true }
+        result = .Object(alloc(mut vm.heap, obj))
+    }
+    let thread = loading_thread(vm)
+    if thread == NO_SLOT { vm.child_status = result }
+    else {
+        let key = symbol_id(mut vm, "@__process_status")
+        field_store(mut vm.heap.cells[thread].fields, key, result)
+    }
+    result
+}
+
+priv fn status_display(cell: Cell, inspect: bool) -> str {
+    let .Int(pid) = item_at(cell.items, 0) else { return "#<Process::Status: uninitialized>" }
+    let .Int(bits) = item_at(cell.items, 1) else { return "" }
+    let signal = bits & 127
+    let text = if signal == 0 { "pid $pid exit ${(bits >> 8) & 255}" }
+               else if signal == 127 { "pid $pid stopped ${(bits >> 8) & 255}" }
+               else { "pid $pid killed (signal $signal)" }
+    if inspect { "#<Process::Status: $text>" } else { text }
+}
+
+priv fn status_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Option<Value> {
+    let raw = item_at(vm.heap.cells[id].items, 1)
+    let .Int(bits) = raw else { return .None }
+    let signal = bits & 127
+    if name is "==" | "!=" {
+        if args.len() != 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }
+        let other = args[0]
+        if other is .Object(i) && vm.heap.cells[i].klass == vm.status_class { other = item_at(vm.heap.cells[i].items, 1) }
+        return .Some(boolean((other == raw) == (name == "==")))
+    }
+    if name is "to_s" | "inspect" {
+        let text = status_display(vm.heap.cells[id], name == "inspect")
+        return .Some(string_value(mut vm.heap, text))
+    }
+    let result: Value = match name {
+        "pid" => vm.heap.cells[id].items[0],
+        "to_i" => raw,
+        "exited?" => boolean(signal == 0),
+        "exitstatus" => if signal == 0 { .Int((bits >> 8) & 255) } else { .Nil },
+        "signaled?" => boolean(signal != 0 && signal != 127),
+        "termsig" => if signal != 0 && signal != 127 { .Int(signal) } else { .Nil },
+        "stopped?" => boolean(signal == 127),
+        "stopsig" => if signal == 127 { .Int((bits >> 8) & 255) } else { .Nil },
+        "coredump?" => boolean(bits & 128 != 0),
+        "success?" => if signal == 0 { boolean(bits & 65280 == 0) } else { .Nil },
+        _ => { return .None },
+    }
+    if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+    .Some(result)
+}
+
+// A cooperative Ruby thread may be responsible for sending input or a
+// signal to this child. Release the scheduler between nonblocking waits.
+priv fn wait_for_child(mut vm: Vm, pid: i32, poll: bool) -> (i32, i32) needs { RubyRuntime } fails { std.sys.IoError } {
+    if !poll && vm.threads && vm.constants.lookup("Thread") is .Some(thread) {
+        loop {
+            let result = HostFiles.reap(pid, true)?
+            if result.0 != 0 { return result }
+            let _ = send_named(mut vm, thread, "__wait_for_native_io", [])
+            if vm.signal.kind != .Normal { fail std.sys.io_of(std.os.EINTR, "waitpid") }
+        }
+    }
+    HostFiles.reap(pid, poll)?
+}
+
+priv fn process_wait(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let top = vm.roots.len()
+    let result = collect_children(mut vm, name, args)
+    vm.roots.truncate(top)
+    result
+}
+
+priv fn collect_children(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let all = name == "waitall"
+    if all && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if args.len() > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
+    let pid: i32 = -1
+    if !args.is_empty() {
+        let .Int(n) = implicit_int(mut vm, args[0]) else { return .Nil }
+        if n < -2147483648 || n > 2147483647 { return problem(mut vm, "RangeError", "pid out of range") }
+        pid = n.to_i32()
+    }
+    let poll = false
+    if args.len() > 1 && args[1] != .Nil {
+        let .Int(flags) = implicit_int(mut vm, args[1]) else { return .Nil }
+        if flags & -2 != 0 { return problem(mut vm, "Errno::EINVAL", "unsupported wait flags") }
+        poll = flags == 1
+    }
+    let found: Vec<Value> = []
+    if all { let _ = remember_status(mut vm, 0, 0) }
+    loop {
+        let pair = wait_for_child(mut vm, pid, poll) catch {
+            std.sys.IoError { kind, .. } => {
+                if vm.signal.kind != .Normal { return .Nil }
+                if kind is .Other { code: 10 } {
+                    if all { return array_value(mut vm.heap, found) }
+                    return problem(mut vm, "Errno::ECHILD", "No child processes")
+                }
+                return file_problem(mut vm, kind, "waitpid")
+            }
+        }
+        let status = remember_status(mut vm, pair.0, pair.1)
+        if pair.0 == 0 { return .Nil }
+        let result = Value.Int(pair.0.to_i64())
+        if !all && (name is "wait" | "waitpid") { return result }
+        let entry = array_value(mut vm.heap, [result, status])
+        if !all { return entry }
+        vm.roots.push(entry)
+        found.push(entry)
+    }
+}
+
+// GC closes abandoned pipes without blocking or changing $?. Keep the
+// PID until a nonblocking wait has reaped the child or another wait did.
+priv fn reap_closed(mut vm: Vm) needs { HostFiles } {
+    if vm.pending_wait.is_empty() { return }
+    let count: u64 = 0
+    for i in 0..vm.pending_wait.len() {
+        let pid = vm.pending_wait[i]
+        if !vm.children.contains(pid) { continue }
+        if (try HostFiles.reap(pid, true)) is .Ok(done) && done.0 == 0 {
+            vm.pending_wait[count] = pid
+            count += 1
+        } else { let _ = vm.children.remove(pid) }
+    }
+    vm.pending_wait.truncate(count)
+}
+
+// Linux signal numbers. Signal.list also exposes Ruby's aliases.
+priv fn signal_names() -> Vec<str> {
+    ["EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
+     "PIPE", "ALRM", "TERM", "", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ",
+     "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"]
+}
+
+priv fn signal_info(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let names = signal_names()
+    if name == "list" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let id = alloc(mut vm.heap, Cell {})
+        for i in 0..names.len() {
+            if names[i].is_empty() { continue }
+            let key = string_value(mut vm.heap, names[i].clone())
+            dict_put(mut vm.heap, id, key, .Int(i.to_i64()))
+        }
+        let aliases: Vec<(str, i64)> = [("IOT", 6), ("CLD", 17), ("POLL", 29)]
+        for alias in aliases {
+            let key = string_value(mut vm.heap, alias.0.clone())
+            dict_put(mut vm.heap, id, key, .Int(alias.1))
+        }
+        return .Hash(id)
+    }
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .Int(i) = implicit_int(mut vm, args[0]) else { return .Nil }
+    if i < 0 || i.to_u64() >= names.len() || names[i.to_u64()].is_empty() { return .Nil }
+    string_value(mut vm.heap, names[i.to_u64()].clone())
+}
+
+priv fn signal_children(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() < 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments") }
+    let number: i32 = -1
+    if args[0] is .Int(n) {
+        if n >= 0 && n < 65 { number = n.to_i32() }
+    } else {
+        let sig = method_text(vm, args[0])
+        if sig.starts_with("SIG") { sig = sig[3..].clone() }
+        if sig == "IOT" { sig = "ABRT" }
+        if sig == "CLD" { sig = "CHLD" }
+        if sig == "POLL" { sig = "IO" }
+        let names = signal_names()
+        for i in 0..names.len() {
+            if !sig.is_empty() && names[i] == sig { number = i.to_i32(); break }
+        }
+    }
+    if number < 0 { return problem(mut vm, "ArgumentError", "unsupported signal") }
+    for i in 1..args.len() {
+        let .Int(pid) = implicit_int(mut vm, args[i]) else { return .Nil }
+        // Like descriptor access, restrict process handles to live children.
+        if pid <= 0 || pid > 2147483647 || !vm.children.contains(pid.to_i32()) {
+            return problem(mut vm, "Errno::ESRCH", "No such process")
+        }
+        HostFiles.signal(pid.to_i32(), number) catch {
+            std.sys.IoError { .. } => { return problem(mut vm, "Errno::ESRCH", "No such process") }
+        }
+    }
+    .Int(args.len().to_i64()-1)
+}

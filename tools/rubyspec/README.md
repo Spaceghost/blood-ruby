@@ -64,6 +64,13 @@ jq -r 'select(.[0]=="blood-ruby") | .[1] as $path | .[2].examples[]? |
   outcomes and expectation counts for all 21 [control examples](control.rb).
   The controls include deliberate failures, an exception after a passing
   example, a missing mock call and version guards. They never count as specs.
+- Run `tools/rubyspec/check-context --offline` after installing the pinned
+  dependencies. This runs the same isolated reporter with three additional
+  checks for shared setup and teardown. MSpec calls `initialize_copy` to
+  discard cached hooks when it duplicates a shared context. Before 0.11
+  Blood Ruby could reuse the first parent's hooks for a later group and
+  inadvertently exercise the wrong arguments. The extra checks run separately
+  so that the upstream suite and comparison metadata stay stable.
 - Each file runs in a fresh child process with a fresh working directory and
   temporary home. The [supervisor](worker.rb) checks the exit status and event
   stream. Errors outside an example, incomplete reports, timeouts and signals

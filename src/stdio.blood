@@ -1,0 +1,58 @@
+namespace blood_ruby
+
+// Use the original handles. Reassigning $stdout or a constant cannot turn
+// an arbitrary object into a standard descriptor.
+priv fn standard_fd(vm: Vm, id: u64) -> i32 {
+    if id == vm.stdin { return 0 }
+    if id == vm.standard_out { return 1 }
+    if id == vm.standard_err { return 2 }
+    -1
+}
+
+priv fn standard_closed(vm: Vm, id: u64) -> bool {
+    if id == vm.stdin { return !vm.files.lookup(id).is_some() }
+    vm.heap.cells[id].extra == .True
+}
+
+priv fn duplicate_standard(mut vm: Vm, id: u64, fd: i32) -> Value needs { RubyRuntime } {
+    if standard_closed(vm, id) { return problem(mut vm, "IOError", "closed stream") }
+    let raw = HostFiles.duplicate(fd, -1) catch {
+        std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, "dup") }
+    }
+    pipe_endpoint(mut vm, vm.io_class, raw, fd == 0, vm.external, .None)
+}
+
+priv fn reopen_standard(mut vm: Vm, id: u64, fd: i32, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.is_empty() { return wrong_count(mut vm, 0, 1) }
+    let source = args[0]
+    let temporary = false
+    if !(source is .Object(obj) && inherits(vm, vm.heap.cells[obj].klass, vm.io_class)) {
+        source = open_stream(mut vm, vm.file_class, args, false)
+        if vm.signal.kind != .Normal { return .Nil }
+        temporary = true
+    } else if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .Object(src) = source else { return problem(mut vm, "TypeError", "expected a stream") }
+    let raw = standard_fd(vm, src)
+    if raw >= 0 {
+        if standard_closed(vm, src) { return problem(mut vm, "IOError", "closed stream") }
+    } else if stream_state(vm, src) is .Some(stream) {
+        raw = if fd != 0 && stream.writer >= 0 { stream.writer } else { stream.raw }
+    }
+    if raw < 0 {
+        if temporary { let _ = close_stream(mut vm, src) }
+        return problem(mut vm, "IOError", "closed stream")
+    }
+    let _ = HostFiles.duplicate(raw, fd) catch {
+        std.sys.IoError { kind, .. } => {
+            if temporary { let _ = close_stream(mut vm, src) }
+            return file_problem(mut vm, kind, "reopen")
+        }
+    }
+    if temporary { let _ = close_stream(mut vm, src) }
+    if fd == 0 {
+        vm.input = InputBuffer {}
+        vm.files.insert(id, OpenStream { input: true, autoclose: false, encoding: vm.external })
+    }
+    vm.heap.cells[id].extra = .Nil
+    .Object(id)
+}

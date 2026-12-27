@@ -1,0 +1,70 @@
+namespace blood_ruby
+
+// Ruby's initialize_clone and initialize_dup hooks run on the new object
+// while it is still mutable. Their default implementation calls the user
+// initialize_copy method, including when an override delegates with super.
+priv fn init_copy(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let count = args.len()
+    if name == "initialize_clone" && count > 0 && args[count-1] is .Hash(h) && vm.heap.cells[h].keywords { count -= 1 }
+    if count != 1 { return wrong_count(mut vm, count, 1) }
+    let src = args[0]
+    if name != "initialize_copy" && vm.code.symbols.lookup("initialize_copy") is .Some(hook) &&
+       find_method(vm, recv, hook) is .Some(m) {
+        return invoke_method(mut vm, m, recv, [src], .Nil)
+    }
+    if recv == src { return recv }
+    if value_frozen(vm, recv) { return frozen_write(mut vm, recv) }
+    if class_of(vm, recv) != class_of(vm, src) {
+        return problem(mut vm, "TypeError", "initialize_copy should take same class object")
+    }
+    recv
+}
+
+priv fn copy_object(mut vm: Vm, src: Value, cloning: bool, args: [Value]) -> Value needs { RubyRuntime } {
+    let freeze = Value.Nil
+    let count = args.len()
+    if cloning && count > 0 && args[count-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        count -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let key = vm.heap.cells[h].items[2*i]
+            if !(key is .Symbol(sym) && vm.code.names[sym] == "freeze") {
+                let label = show_value(vm, key, true)
+                return problem(mut vm, "ArgumentError", "unknown keyword: $label")
+            }
+            freeze = vm.heap.cells[h].items[2*i+1]
+        }
+    }
+    if count != 0 { return wrong_count(mut vm, count, 0) }
+    if !(freeze is .True | .False | .Nil) {
+        let type_name = class_name(vm, freeze)
+        return problem(mut vm, "ArgumentError", "unexpected value for freeze: $type_name")
+    }
+    let dst = duplicate(mut vm, src, cloning)
+    if vm.signal.kind != .Normal { return .Nil }
+    if dst == src {
+        if freeze == .False {
+            let type_name = class_name(vm, src)
+            return problem(mut vm, "ArgumentError", "can't unfreeze $type_name")
+        }
+        return dst
+    }
+    let locked = freeze == .True || (cloning && freeze == .Nil && value_frozen(vm, src)) ||
+                 (src is .Object(i) && data_layout(vm, vm.heap.cells[i].klass) != NO_SLOT)
+    if dst is .Class(k) { vm.classes[k].frozen = false }
+    else { vm.heap.cells[cell_id(dst)].frozen = false }
+    let top = vm.roots.len()
+    vm.roots.push(dst)
+    let name = if cloning { "initialize_clone" } else { "initialize_dup" }
+    if vm.code.symbols.lookup(name) is .Some(hook) && find_method(vm, dst, hook) is .Some(m) {
+        if freeze != .Nil {
+            let _ = invoke_method(mut vm, m, dst, [src, args[0]], .Nil)
+        } else { let _ = invoke_method(mut vm, m, dst, [src], .Nil) }
+    } else { let _ = init_copy(mut vm, dst, name, [src]) }
+    vm.roots.truncate(top)
+    if vm.signal.kind != .Normal { return .Nil }
+    if locked {
+        if dst is .Class(k) { vm.classes[k].frozen = true }
+        else { vm.heap.cells[cell_id(dst)].frozen = true }
+    }
+    dst
+}

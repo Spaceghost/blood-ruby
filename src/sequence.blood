@@ -1,0 +1,300 @@
+namespace blood_ruby
+
+// An ArithmeticSequence is lazy: preserve the receiver and both endpoints,
+// and calculate the size only when the caller asks or iteration starts.
+@derive(Copy)
+priv struct StepSpec {
+    first: Value
+    limit: Value = .Nil
+    by: Value = .Int(1)
+    exclusive: bool = false
+}
+
+priv fn step_float(s: StepSpec) -> bool {
+    s.first is .Float(_) || s.limit is .Float(_) || s.by is .Float(_)
+}
+
+priv fn step_zero(h: Heap, value: Value) -> bool {
+    if value is .Rational(i) { return h.cells[i].items[0] == .Int(0) }
+    value == .Int(0) || value == .Float(0.0)
+}
+
+priv fn numeric_step(mut vm: Vm, first: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let n = args.len()
+    let step = StepSpec { first }
+    if n > 0 && args[n-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        n -= 1
+        for i in 0..vm.heap.cells[h].items.len()/2 {
+            let key = vm.heap.cells[h].items[i*2]
+            let arg = vm.heap.cells[h].items[i*2+1]
+            if key is .Symbol(k) && vm.code.names[k] == "to" {
+                if n > 0 { return problem(mut vm, "ArgumentError", "to is given twice") }
+                step.limit = arg
+            } else if key is .Symbol(k) && vm.code.names[k] == "by" {
+                if n > 1 { return problem(mut vm, "ArgumentError", "step is given twice") }
+                step.by = arg
+            } else {
+                let text = show_value(vm, key, true)
+                return problem(mut vm, "ArgumentError", "unknown keyword: $text")
+            }
+        }
+    }
+    if n > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $n, expected 0..2)") }
+    if n > 0 { step.limit = args[0] }
+    if n == 2 { step.by = args[1] }
+    if step.by == .Nil { step.by = .Int(1) }
+    if step_zero(vm.heap, step.by) { return problem(mut vm, "ArgumentError", "step can't be 0") }
+    if block != .Nil { return each_step(mut vm, step, block) }
+    if !numeric(step.by) || (step.limit != .Nil && !numeric(step.limit)) {
+        return enumerator(mut vm, first, "step", [step.limit, step.by])
+    }
+    new_sequence(mut vm, step, .Nil, "step", args)
+}
+
+priv fn step_spec(vm: Vm, id: u64) -> StepSpec {
+    let items = vm.heap.cells[id].items
+    StepSpec { first: items[0], limit: items[1], by: items[2], exclusive: vm.heap.cells[id].flag }
+}
+
+// Measure the interval in step units. Account for roundoff at decimal
+// endpoints while bounding the allowance to half a step. Calculate each
+// element directly from its index, without accumulating rounding errors.
+priv fn float_steps(h: Heap, s: StepSpec) -> f64 {
+    let x = floating(h, s.first)
+    let d = floating(h, s.by)
+    let y = if s.limit != .Nil { floating(h, s.limit) }
+            else if d < 0.0 { -std.f64.INFINITY } else { std.f64.INFINITY }
+    if (d > 0.0 && x > y) || (d < 0.0 && x < y) || (s.exclusive && x == y) { return 0.0 }
+    if d.is_infinite() { return 1.0 }
+    let distance = (y-x)/d
+    if distance.is_nan() || distance < 0.0 { return 0.0 }
+    if distance.is_infinite() { return distance }
+    let ax = if x < 0.0 { -x } else { x }
+    let ay = if y < 0.0 { -y } else { y }
+    let unit = if d < 0.0 { -d } else { d }
+    let error = ((ax+ay)/unit + distance)*2.220446049250313e-16
+    if error > 0.5 { error = 0.5 }
+    if s.exclusive {
+        // Compare the actual floating point endpoint. A quotient very
+        // close to an integer can still yield a point just below the end.
+        let i = distance.floor()
+        let candidate = x+i*d
+        if (d > 0.0 && candidate < y) || (d < 0.0 && candidate > y) { return i+1.0 }
+        return i
+    }
+    (distance+error).floor()+1.0
+}
+
+priv fn step_count(mut vm: Vm, s: StepSpec) -> Value needs { RubyRuntime } {
+    if s.first == .Nil { return problem(mut vm, "TypeError", "nil can't be coerced into Integer") }
+    if !numeric(s.by) || (s.limit != .Nil && !numeric(s.limit)) {
+        return problem(mut vm, "ArgumentError", "comparison failed")
+    }
+    if step_float(s) {
+        let n = float_steps(vm.heap, s)
+        if n.is_infinite() { return .Float(n) }
+        if n >= 9223372036854775808.0 {
+            let ratio = to_ratio(mut vm, .Float(n))
+            if ratio is .Rational(id) { return vm.heap.cells[id].items[0] }
+            return ratio
+        }
+        return .Int(n.to_i64())
+    }
+    if s.limit == .Nil { return .Float(std.f64.INFINITY) }
+    if s.first is .Int(x) && s.limit is .Int(y) && s.by is .Int(d) {
+        let n = integer_iter(x, y, d, s.exclusive).count
+        if n <= std.i64.MAX.to_u64() { return .Int(n.to_i64()) }
+    }
+    let delta = operator_value(mut vm, .Sub, s.limit, s.first)
+    if vm.signal.kind != .Normal { return .Nil }
+    let ratio = operator_value(mut vm, .Div, delta, s.by)
+    if vm.signal.kind != .Normal { return .Nil }
+    let count = if ratio is .Rational(_) { ratio_round(mut vm, ratio, "floor", 0) } else { ratio }
+    if compare_values(vm.heap, count, .Int(0), 0) < 0 { return .Int(0) }
+    if s.exclusive {
+        let span = operator_value(mut vm, .Mul, count, s.by)
+        if compare_values(vm.heap, delta, span, 0) == 0 { return count }
+    }
+    operator_value(mut vm, .Add, count, .Int(1))
+}
+
+priv fn step_at(mut vm: Vm, s: StepSpec, index: Value) -> Value needs { RubyRuntime } {
+    if step_float(s) {
+        let x = floating(vm.heap, s.first)
+        let d = floating(vm.heap, s.by)
+        if index == .Int(0) { return .Float(x) }
+        let point = x + floating(vm.heap, index)*d
+        if !s.exclusive && s.limit != .Nil {
+            let y = floating(vm.heap, s.limit)
+            if (d > 0.0 && point > y) || (d < 0.0 && point < y) { point = y }
+        }
+        return .Float(point)
+    }
+    if index == .Int(0) { return s.first }
+    let delta = operator_value(mut vm, .Mul, index, s.by)
+    operator_value(mut vm, .Add, s.first, delta)
+}
+
+priv fn each_step(mut vm: Vm, s: StepSpec, block: Value) -> Value needs { RubyRuntime } {
+    if s.first == .Nil { return problem(mut vm, "ArgumentError", "#step iteration for beginless ranges is meaningless") }
+    let total = step_count(mut vm, s)
+    if vm.signal.kind != .Normal { return .Nil }
+    let top = vm.roots.len()
+    vm.roots.push(total)
+    let i = Value.Int(0)
+    vm.roots.push(i)
+    while total is .Float(_) || compare_values(vm.heap, i, total, 0) < 0 {
+        let item = step_at(mut vm, s, i)
+        if vm.signal.kind != .Normal { break }
+        let _ = call_block(mut vm, block, [item])
+        if vm.signal.kind != .Normal { break }
+        i = operator_value(mut vm, .Add, i, .Int(1))
+        vm.roots[top+1] = i
+        if vm.signal.kind != .Normal { break }
+    }
+    vm.roots.truncate(top)
+    s.first
+}
+
+priv fn step_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Option<Value> needs { RubyRuntime } {
+    if !(name is "begin" | "end" | "step" | "exclude_end?" | "size" | "last") { return .None }
+    let s = step_spec(vm, id)
+    if !args.is_empty() && !(name == "last" && args.len() == 1) { return .Some(wrong_count(mut vm, args.len(), 0)) }
+    match name {
+        "begin" => .Some(s.first),
+        "end" => .Some(s.limit),
+        "step" => .Some(s.by),
+        "exclude_end?" => .Some(boolean(s.exclusive)),
+        "size" => .Some(step_count(mut vm, s)),
+        _ => {
+            if s.limit == .Nil { return .Some(problem(mut vm, "RangeError", "cannot get the last element of endless arithmetic sequence")) }
+            let count = step_count(mut vm, s)
+            if vm.signal.kind != .Normal { return .Some(.Nil) }
+            if args.is_empty() {
+                if count == .Int(0) { return .Some(.Nil) }
+                let last = operator_value(mut vm, .Sub, count, .Int(1))
+                return .Some(step_at(mut vm, s, last))
+            }
+            let .Int(n) = implicit_int(mut vm, args[0]) else { return .Some(.Nil) }
+            if n < 0 { return .Some(problem(mut vm, "ArgumentError", "negative array size")) }
+            if count is .Int(size) && size < n { n = size }
+            let values: Vec<Value> = []
+            for i in 0..n.to_u64() {
+                let at = operator_value(mut vm, .Sub, count, .Int(n-i.to_i64()))
+                values.push(step_at(mut vm, s, at))
+                if vm.signal.kind != .Normal { return .Some(.Nil) }
+            }
+            .Some(array_value(mut vm.heap, values))
+        },
+    }
+}
+priv fn new_sequence(mut vm: Vm, s: StepSpec, range: Value, name: str, args: [Value]) -> Value {
+    let stored = array_value(mut vm.heap, args.to_vec())
+    .Object(alloc(mut vm.heap, Cell { klass: vm.sequence_class, text: name.clone(),
+        items: [s.first, s.limit, s.by, range], extra: stored, sequence: true, flag: s.exclusive }))
+}
+
+priv fn sequence_display(vm: Vm, id: u64) -> str {
+    let range = vm.heap.cells[id].items[3]
+    let source = if range == .Nil { show_value(vm, vm.heap.cells[id].items[0], true) }
+                 else { "(${show_value(vm, range, true)})" }
+    let parts: Vec<str> = []
+    for arg in vm.heap.cells[cell_id(vm.heap.cells[id].extra)].items {
+        if arg is .Hash(h) && vm.heap.cells[h].keywords {
+            for i in 0..vm.heap.cells[h].items.len()/2 {
+                let key = method_text(vm, vm.heap.cells[h].items[i*2])
+                let value = show_value(vm, vm.heap.cells[h].items[i*2+1], false)
+                parts.push("$key: $value")
+            }
+        } else { parts.push(show_value(vm, arg, true)) }
+    }
+    let suffix = ""
+    for part in parts {
+        if suffix.is_empty() { suffix.push("(") } else { suffix.push(", ") }
+        suffix.push(part)
+    }
+    if !suffix.is_empty() { suffix.push(")") }
+    "($source.${vm.heap.cells[id].text}$suffix)"
+}
+
+priv fn range_step(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+    let first = vm.heap.cells[id].items[0]
+    let limit = vm.heap.cells[id].items[1]
+    let by = if args.is_empty() { Value.Int(1) } else { args[0] }
+    let range = Value.Range(id)
+    if first == .Nil && (!numeric(limit) || !numeric(by)) {
+        return problem(mut vm, "ArgumentError", "#step for non-numeric beginless ranges is meaningless")
+    }
+    if !(numeric(first) || first == .Nil) || !(numeric(limit) || limit == .Nil) {
+        if block == .Nil { return enumerator(mut vm, range, "step", args) }
+        if first is .String(_) && limit is .String(_) && by is .Int(n) && n > 0 {
+            return enumerate(mut vm, range, "step", args, block)
+        }
+        if first is .String(_) && !(by is .String(_) | .Int(_)) {
+            return problem(mut vm, "TypeError", "invalid step for String")
+        }
+        if limit != .Nil && step_zero(vm.heap, by) { return range }
+        let top = vm.roots.len()
+        let _ = step_objects(mut vm, StepSpec { first, limit, by, exclusive: vm.heap.cells[id].flag }, block)
+        vm.roots.truncate(top)
+        return range
+    }
+    if !numeric(by) {
+        if block == .Nil { return enumerator(mut vm, range, "step", args) }
+        if !responds(vm, by, "coerce") { return problem(mut vm, "TypeError", "step can't be coerced into Integer") }
+        let pair = send_named(mut vm, by, "coerce", [first])
+        if vm.signal.kind != .Normal { return .Nil }
+        if pair is .Array(i) && vm.heap.cells[i].items.len() == 2 {
+            by = vm.heap.cells[i].items[1]
+            vm.roots.push(by)
+        }
+        if !numeric(by) { return problem(mut vm, "TypeError", "step can't be coerced into Integer") }
+    }
+    if step_zero(vm.heap, by) { return problem(mut vm, "ArgumentError", "step can't be 0") }
+    let step = StepSpec { first, limit, by, exclusive: vm.heap.cells[id].flag }
+    if block == .Nil { return new_sequence(mut vm, step, range, name, args) }
+    let _ = each_step(mut vm, step, block)
+    range
+}
+// Ruby 3.4 supports custom increments. Determine the direction with the
+// first addition, then keep one lookahead rooted across the user's block.
+priv fn step_objects(mut vm: Vm, s: StepSpec, block: Value) -> Value needs { RubyRuntime } {
+    let open = s.limit == .Nil
+    let current = s.first
+    let direction = if open { -1 } else { order_values(mut vm, current, s.limit, .Nil) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let top = vm.roots.len()
+    vm.roots.push(current)
+    vm.roots.push(.Nil)
+    let first = true
+    loop {
+        if !open {
+            let side = if first { direction } else { order_values(mut vm, current, s.limit, .Nil) }
+            if vm.signal.kind != .Normal { return .Nil }
+            if side == 0 {
+                if !s.exclusive { let _ = call_block(mut vm, block, [current]) }
+                break
+            }
+            if side != direction { break }
+        }
+        let next = if current is .String(i) && s.by is .Int(n) {
+            if n <= 0 { return problem(mut vm, "ArgumentError", "step must be positive") }
+            let text = vm.heap.cells[i].text.clone()
+            for _ in 0..n.to_u64() { text = string_successor(text) }
+            string_value(mut vm.heap, text)
+        } else if current is .String(i) && s.by is .String(j) {
+            concat_bytes(mut vm, i, j, false)
+        } else { send_named(mut vm, current, "+", [s.by]) }
+        if vm.signal.kind != .Normal { return .Nil }
+        vm.roots[top+1] = next
+        if !open && first && order_values(mut vm, current, next, .Nil) != direction { break }
+        if vm.signal.kind != .Normal { return .Nil }
+        let _ = call_block(mut vm, block, [current])
+        if vm.signal.kind != .Normal { return .Nil }
+        current = next
+        vm.roots[top] = next
+        first = false
+    }
+    .Nil
+}

@@ -14,6 +14,8 @@ priv struct OpenStream {
     detect_bom: bool = false
     exclusive: bool = false
     raw: i32 = -1
+    writer: i32 = -1
+    child: i32 = 0
     owner: u64 = NO_SLOT
     autoclose: bool = true
     position: u64 = 0
@@ -45,7 +47,7 @@ priv fn stream_class(vm: Vm, k: u64) -> bool {
     k == vm.file_class || (vm.stringio_class != NO_SLOT && inherits(vm, k, vm.stringio_class))
 }
 
-priv fn close_stream(mut vm: Vm, id: u64) -> Value needs { std.sys.Fs } {
+priv fn close_stream(mut vm: Vm, id: u64) -> Value needs { std.sys.Fs, HostFiles } {
     if vm.files.remove(id) is .Some(stream) && stream.disk {
         // Closing removes ownership of the handle. The encoding queries
         // remain available, including when the underlying fd is recycled.
@@ -58,13 +60,15 @@ priv fn close_stream(mut vm: Vm, id: u64) -> Value needs { std.sys.Fs } {
             return close_stream(mut vm, stream.owner)
         }
         if stream.pipe { let _ = vm.pipes.remove(id) }
+        if stream.writer >= 0 { discard_child_fd(stream.writer) }
         let _ = vm.descriptors.remove(stream.raw)
         std.sys.Fs.close(std.os.from_raw(stream.raw)) catch {
             std.sys.IoError { kind, .. } => {
                 let path = vm.heap.cells[id].text.clone()
-                if vm.signal.kind == .Normal { return file_problem(mut vm, kind, path) }
+                if vm.signal.kind == .Normal { let _ = file_problem(mut vm, kind, path) }
             }
         }
+        if stream.child > 0 { close_process(mut vm, stream.child) }
     }
     .Nil
 }
@@ -78,7 +82,7 @@ priv fn close_streams(mut vm: Vm) needs { std.sys.Fs, HostFiles } {
     }
     if vm.files.len() == 0 { return }
     for i in 0..vm.heap.cells.len() {
-        let _ = close_stream(mut vm, i)
+        abandon_stream(mut vm, i)
         if vm.files.len() == 0 { break }
     }
 }
@@ -771,6 +775,12 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         if vm.heap.cells[id].flag { return .Nil }
         return string_value(mut vm.heap, vm.heap.cells[id].text.clone())
     }
+    if name == "pid" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        let .Some(s) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+        if s.child > 0 { return .Int(s.child.to_i64()) }
+        return .Nil
+    }
     if name == "flock" { return file_lock(mut vm, id, args) }
     if wait_name(name) { return wait_method(mut vm, id, name, args) }
     if name is "read_nonblock" | "write_nonblock" { return nonblocking_io(mut vm, id, name, args) }
@@ -828,6 +838,7 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             return value
         },
         "close" | "close_read" | "close_write" => {
+            if state.writer >= 0 { return close_duplex(mut vm, id, state, name == "close_write") }
             if disk && state.readable && state.writable { return problem(mut vm, "IOError", "closing non-duplex IO") }
             if name == "close_read" && !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
             if name == "close_write" && !state.writable { return problem(mut vm, "IOError", "not opened for writing") }
@@ -843,16 +854,15 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                 if args.is_empty() || (args.len() > 2 && !(args.len() == 3 && args[2] is .Hash(_))) {
                     return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..2)")
                 }
-                state.encoding = if arg == .Nil && !state.readable { .Utf8 } else { vm.external }
+                state.encoding = vm.external
                 let target = arg_at(args, 1)
                 if arg == .Nil && target != .Nil && !(target is .Hash(_)) {
                     return problem(mut vm, "TypeError", "no implicit conversion of nil into String")
                 }
                 if !configure_stream(mut vm, mut state, arg, if target is .Hash(_) { .Nil } else { target }) { return .Nil }
-                if arg == .Nil && (state.writable || state.encoding == .Binary) {
-                    state.explicit_encoding = false
-                    state.internal = .None
-                }
+                // A nonbinary default transcode snapshots both encodings
+                // even on writable files and when the two encodings match.
+                if arg == .Nil && state.encoding == .Binary { state.explicit_encoding = false }
                 if state.readable && disk && !state.binary && !ascii_compatible(state.encoding) && state.internal is .None {
                     return problem(mut vm, "ArgumentError", "ASCII incompatible encoding needs binmode")
                 }

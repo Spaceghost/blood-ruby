@@ -17,8 +17,14 @@ priv fn buffered_count(vm: Vm, id: u64, state: OpenStream) -> u64 {
 
 priv fn descriptor_events(mut vm: Vm, id: u64, state: OpenStream, wanted: i16) -> Value needs { HostFiles } {
     let raw = if id == vm.stdin { 0 } else { state.raw }
-    let mask = HostFiles.events(raw, wanted) catch {
+    let mask = HostFiles.events(raw, if state.writer >= 0 { wanted & -5 } else { wanted }) catch {
         std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    }
+    if state.writer >= 0 && wanted & 4 != 0 {
+        let event = HostFiles.events(state.writer, 4) catch {
+            std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+        }
+        mask = (mask & -5) | (event & 4)
     }
     if wanted & 1 != 0 && buffered_count(vm, id, state) != 0 { mask = mask | 1 }
     .Int(mask.to_i64())

@@ -94,6 +94,8 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
         .Class(k) => vm.classes[k].name.clone(),
         .Proc(_) => "#<Proc>",
         .Object(i) => {
+            if inspect && vm.heap.cells[i].sequence { return sequence_display(vm, i) }
+            if vm.heap.cells[i].klass == vm.status_class { return status_display(vm.heap.cells[i], inspect) }
             if vm.heap.cells[i].klass == vm.encoding_class {
                 let name = vm.heap.cells[i].text
                 if inspect && vm.heap.cells[i].encoding == .Binary { return "#<Encoding:BINARY (ASCII-8BIT)>" }
@@ -189,8 +191,33 @@ priv fn output_text(mut vm: Vm, v: Value, inspect: bool) -> str needs { RubyRunt
     show_value(vm, v, inspect)
 }
 
-priv fn emit_output(mut vm: Vm, err: bool, s: str) {
-    if err { vm.errors.push(s) } else { vm.output.push(s) }
+// Native output must reach the reader before the VM exits. Captured
+// output stays in the VM for embedded programs, tests and the browser.
+priv fn emit_data(mut vm: Vm, err: bool, data: [u8], text: str) needs { HostFiles } {
+    if vm.signal.kind != .Normal { return }
+    let streamed = HostFiles.output(err, data) catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = file_problem(mut vm, kind, if err { "<STDERR>" } else { "<STDOUT>" })
+            return
+        }
+    }
+    if !streamed {
+        if err { vm.errors.push(text) } else { vm.output.push(text) }
+    }
+}
+
+priv fn emit_output(mut vm: Vm, err: bool, s: str) needs { HostFiles } {
+    emit_data(mut vm, err, std.bytes.of_str(s), s)
+}
+
+priv fn emit_value(mut vm: Vm, err: bool, value: Value, text: str, inspect: bool) -> u64 needs { HostFiles } {
+    if !inspect && value is .String(i) && vm.heap.cells[i].octets {
+        let data = string_bytes(vm.heap.cells[i])
+        emit_data(mut vm, err, data, text)
+        return data.len()
+    }
+    emit_output(mut vm, err, text)
+    text.len()
 }
 
 priv fn puts_value(mut vm: Vm, v: Value, err: bool, mut path: Vec<u64>) needs { RubyRuntime } {
@@ -211,7 +238,7 @@ priv fn puts_value(mut vm: Vm, v: Value, err: bool, mut path: Vec<u64>) needs { 
     }
     let s = output_text(mut vm, v, false)
     if vm.signal.kind != .Normal { return }
-    emit_output(mut vm, err, s)
+    let _ = emit_value(mut vm, err, v, s, false)
     if !s.ends_with("\n") { emit_output(mut vm, err, "\n") }
 }
 
