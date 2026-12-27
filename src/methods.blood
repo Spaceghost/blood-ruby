@@ -65,8 +65,19 @@ priv fn define_singleton(mut vm: Vm, obj: Value, name: u64, fun: u64, lexical: u
 }
 
 priv fn install_method(mut vm: Vm, k: u64, name: u64, method: Method) needs { RubyRuntime } {
+    // A call to define_method or attr_reader on another class does
+    // not inherit the caller's private default.
+    let visibility = Visibility.Public
+    if !vm.frames.is_empty() {
+        let f = vm.frames[vm.frames.len()-1]
+        if f.owner == k && f.receiver == .Class(k) { visibility = f.visibility }
+    }
+    install_definition(mut vm, k, name, method, visibility)
+}
+
+priv fn install_definition(mut vm: Vm, k: u64, name: u64, method: Method, requested: Visibility) needs { RubyRuntime } {
     if class_locked(mut vm, k) { return }
-    let visibility = if vm.frames.is_empty() { Visibility.Public } else { vm.frames[vm.frames.len() - 1].visibility }
+    let visibility = requested
     if visibility == .ModuleFunction {
         let owner = singleton_owner(mut vm, .Class(k))
         if class_locked(mut vm, owner) { return }

@@ -152,3 +152,77 @@ test "removing a builtin exposes its parent but undef blocks it and aliases reta
         p "abc".size
         "##, "[9]\n[:override, 3]\n[:parent, 3]\n[Object, false, 4]\nfalse\n:missing\n9\n[false, false, false, 3]\n:missing\n:already_gone\n3\n")?
 }
+test "top-level method visibility follows private and public even through eval" {
+    check_ruby(r##"
+        def helper(x)
+          x + 1
+        end
+        def self.exposed
+          18
+        end
+        p [Object.private_method_defined?(:helper), Object.method_defined?(:helper), Object.new.respond_to?(:helper), respond_to?(:helper,true)]
+        p [helper(2), self.helper(3), self.exposed]
+        begin
+          Object.new.helper(2)
+        rescue NoMethodError
+          p :private
+        end
+        class Foo
+          def normal
+            helper(1)
+          end
+        end
+        p Foo.new.normal
+        eval("def later; 5; end")
+        p [later, Object.private_method_defined?(:later)]
+        public
+        def added
+          3
+        end
+        p [Object.new.added, Object.public_method_defined?(:added)]
+        private
+        def lost
+          :private
+        end
+        p [lost,Object.private_method_defined?(:lost)]
+        "##, "[true, false, false, true]\n[3, 4, 18]\n:private\n2\n[5, true]\n[3, true]\n[:private, true]\n")?
+}
+test "method visibility respects inherited builtins, blocks and explicit receivers" {
+    check_ruby(r##"
+        def call(x)
+          [:other, x]
+        end
+        def render(f)
+          f.call(3)
+        end
+        f = ->(n) { n * n }
+        p [render(f), f.call(3), f.method(:call).call(3), call(3)]
+        p [f.public_send(:call, 4), f.send(:call, 5)]
+        class Proc
+          def call(x)
+            [:wrapped, x]
+          end
+        end
+        p render(f)
+        class Proc
+          remove_method :call
+        end
+        p render(f) rescue p :private
+        p f.send(:call, 2)
+        1.times { def in_block; 7; end }
+        p [in_block, Object.private_method_defined?(:in_block)]
+        class Demo
+          private
+          def secret
+            :ok
+          end
+          define_method(:via_block) { :also }
+          define_singleton_method(:hello) { 123 }
+        end
+        p [Demo.hello, Demo.private_method_defined?(:via_block),Demo.private_method_defined?(:secret)]
+        Demo.define_method(:fresh) { :ok }
+        p Demo.new.fresh
+        Demo.class_eval("def from_text; 42; end")
+        p Demo.new.from_text
+        "##, "[9, 9, 9, [:other, 3]]\n[16, 25]\n[:wrapped, 3]\n:private\n[:other, 2]\n[7, true]\n[123, true, true]\n:ok\n42\n")?
+}

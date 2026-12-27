@@ -640,7 +640,9 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
             .Define => {
                 let name = vm.code.functions[y].name
                 if z == 0 {
-                    install_method(mut vm, vm.frames[fi].owner, name, Method { owner: vm.frames[fi].owner, lexical: vm.frames[fi].lexical, refinements: vm.frames[fi].refinements, id: y })
+                    let f = vm.frames[fi]
+                    let method = Method { owner: f.owner, lexical: f.lexical, refinements: f.refinements, id: y }
+                    install_definition(mut vm, f.owner, name, method, f.visibility)
                 } else {
                     let obj = if z == 1 { vm.frames[fi].receiver } else { vm.regs[x] }
                     define_singleton(mut vm, obj, name, y, lexical_scope(vm.frames[fi]))
@@ -915,7 +917,7 @@ priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> O
     let vm = new_vm(prog, args)
     install_paths(mut vm, paths)
     let main_obj = Value.Object(alloc(mut vm.heap, Cell { flag: true }))
-    let start = Frame { fun: vm.code.entry, receiver: main_obj }
+    let start = Frame { fun: vm.code.entry, receiver: main_obj, visibility: .Private }
     if vm.signal.kind == .Normal && push_frame(mut vm, start, 0, 0) {
         report_warnings(mut vm, start.fun)
         if paths.options.eager_gems { let _ = require_gem_api(mut vm) }

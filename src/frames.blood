@@ -123,6 +123,7 @@ priv fn make_proc(mut vm: Vm, fi: u64, fun: u64) -> Value {
     let env = capture_frame(mut vm, fi)
     let cell = Cell {
         klass: frame.owner, meta: fun, home: frame.home, refinements: frame.refinements,
+        visibility: frame.visibility,
         items: [env, frame.receiver, frame.given, .Symbol(frame.called)],
     }
     if frame.lexical != NO_SLOT && frame.lexical != frame.owner { cell.items.push(.Class(frame.lexical)) }
@@ -289,7 +290,7 @@ priv fn proc_frame(vm: Vm, id: u64, given: Value, dest: u64) -> Frame {
         fun, dest, outer: vm.heap.cells[id].items[0], refinements: vm.heap.cells[id].refinements,
         receiver: vm.heap.cells[id].items[1], given: passed,
         owner: vm.heap.cells[id].klass, lexical: proc_scope(vm, id), home: vm.heap.cells[id].home,
-        lambda: vm.heap.cells[id].flag, block: .Proc(id),
+        lambda: vm.heap.cells[id].flag, block: .Proc(id), visibility: vm.heap.cells[id].visibility,
         called: if vm.heap.cells[id].items[3] is .Symbol(sym) { sym } else { 0 },
     }
 }

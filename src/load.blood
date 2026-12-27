@@ -357,7 +357,7 @@ end
         let _ = attach_module(mut vm, owner, "extend_object", receiver)
         if vm.signal.kind != .Normal { return .Nil }
     }
-    let frame = Frame { fun, receiver, owner, visibility: if owner == 0 { Visibility.Public } else { Visibility.Private } }
+    let frame = Frame { fun, receiver, owner, visibility: .Private }
     let _ = call_frame(mut vm, frame, [])
     if !reload {
         let _ = vm.features.loading.remove(file)
@@ -477,7 +477,7 @@ priv fn eval_library(mut vm: Vm, file: str, source: str) needs { RubyRuntime } {
     }
     report_warnings(mut vm, fn_id)
     if vm.signal.kind != .Normal { return }
-    let frame = Frame { fun: fn_id, receiver: vm.frames[0].receiver }
+    let frame = Frame { fun: fn_id, receiver: vm.frames[0].receiver, visibility: .Private }
     let _ = call_frame(mut vm, frame, [])
 }
 // Report only values the interpreter actually provides. There is no
