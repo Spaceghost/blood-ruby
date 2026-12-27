@@ -124,6 +124,10 @@ priv fn format_value(vm: Vm, v: Value, inspect: bool, mut path: Vec<u64>) -> str
                 }
                 return format_value(vm, group, false, mut path)
             }
+            if inspect && inherits(vm, vm.heap.cells[i].klass, vm.io_class) {
+                let label = stream_label(vm, i)
+                return "#<${class_name(vm, v)}:$label>"
+            }
             if inherits(vm, vm.heap.cells[i].klass, vm.exception_class) {
                 if inspect { return "#<${class_name(vm, v)}: ${vm.heap.cells[i].text}>" }
                 return vm.heap.cells[i].text.clone()

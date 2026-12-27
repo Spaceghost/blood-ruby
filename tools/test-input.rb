@@ -13,7 +13,7 @@ checks = 0
 Dir.mktmpdir("blood-ruby-input-") do |dir|
   compare = lambda do |code, data = "", args = []|
     outputs = [[RbConfig.ruby, "--disable-gems"], [engine]].map do |cmd|
-      out, err, status = Open3.capture3(*cmd, "-e", code, *args, chdir: dir,
+      out, err, status = Open3.capture3("timeout", "--kill-after=2s", "20s", *cmd, "-e", code, *args, chdir: dir,
                                        stdin_data: data.b, binmode: true)
       abort "#{cmd.first} failed on #{code}\n#{err}" unless status.success?
       out
@@ -42,6 +42,239 @@ Dir.mktmpdir("blood-ruby-input-") do |dir|
                "\0\xFF\n".b * 32769)
   compare.call('File.open("first", "rb") { |f| f.read(1); p [IO.copy_stream(f, "out", 5, 2), f.pos, f.closed?, File.read("out")] }')
   compare.call('File.open("first", "rb") { |f| p [IO.copy_stream(f, "out", 7), f.pos, f.closed?, File.read("out")] }')
+  compare.call(<<~'RUBY')
+    IO.pipe do |r, w|
+      require "io/nonblock"
+      r.nonblock = false
+      w.nonblock = false
+      p [r.read_nonblock(1, exception: false), r.nonblock?]
+      p [w.write_nonblock("x"), w.nonblock?, r.read(1)]
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    result = IO.pipe do |r,w|
+      p [r.class, w.class, r.external_encoding, r.internal_encoding, w.external_encoding, w.sync]
+      w.write("Hi\nthere\n")
+      w.close
+      p r.gets
+      p r.read(2)
+      p r.read
+      p [r.eof?,r.read(1)]
+      [r,w]
+    end
+    p result.map(&:closed?)
+  RUBY
+  compare.call(<<~'RUBY')
+    r,w = IO.pipe
+    r.close
+    begin
+      w.write("boom")
+    rescue => e
+      p e.class
+    end
+    w.close
+    IO.pipe do |a,b|
+      p [a.fileno>2,b.fileno>2,a.stat.pipe?,b.stat.pipe?]
+      begin
+        a.rewind
+      rescue => e
+        p e.class
+      end
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    IO.pipe do |r,w|
+      t = Thread.new do
+        w.write("ab"*200000)
+        w.close
+      end
+      p r.read == "ab"*200000
+      t.join
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    r,w = IO.pipe
+    t = Thread.new { r.gets }
+    w.puts "hello"
+    p t.value
+    r.close
+    w.close
+  RUBY
+  compare.call(<<~'RUBY')
+    r,w=IO.pipe
+    t=Thread.new do
+      Thread.pass until Thread.main.status == "sleep"
+      w.write("x")
+    end
+    p IO.select([r], [], [], 0.2) == [[r], [], []]
+    p r.gets(1)
+    t.join
+    w.close
+    r.close
+  RUBY
+  compare.call(<<~'RUBY')
+    r,w=IO.pipe
+    t=Thread.new { p r.wait_readable(0.5)==r; p r.gets }
+    Thread.pass
+    w.puts("ruby")
+    w.close
+    t.join
+    r.close
+  RUBY
+  compare.call(<<~'RUBY')
+    IO.pipe do |r,w|
+      begin
+        r.read_nonblock(1)
+      rescue IO::WaitReadable => e
+        p e.is_a?(Errno::EAGAIN)
+      end
+      data = "f" * 16384
+      size = 0
+      loop do
+        n = w.write_nonblock(data, exception:false)
+        break if n == :wait_writable
+        size += n
+      end
+      p size > 0
+      w.close
+      p r.read.bytesize == size
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    File.binwrite("inp", "caf\xe9\n")
+    Encoding.default_internal = Encoding::UTF_8
+    f = File.open("inp","r:ISO-8859-1")
+    p [f.external_encoding.name, f.internal_encoding&.name, f.gets.bytes]
+    f.rewind
+    p [f.read(1).encoding.name, f.getc.encoding.name]
+    f.rewind
+    p f.read.bytes
+    f.rewind
+    f.set_encoding(Encoding::ISO_8859_1, "-")
+    p [f.internal_encoding&.name, f.gets.bytes]
+    f.rewind
+    f.set_encoding("ISO-8859-1:UTF-8")
+    p [f.internal_encoding&.name, f.gets.bytes]
+    f.close
+    IO.pipe("ISO-8859-1", "UTF-8") do |r,w|
+      w.binmode
+      w.write("caf\xe9".b)
+      w.close
+      p r.read.bytes
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    {"UTF-8" => "efbbbf", "UTF-16LE" => "fffe", "UTF-16BE" => "feff",
+     "UTF-32LE" => "fffe0000", "UTF-32BE" => "0000feff"}.each do |label, prefix|
+      File.binwrite("bom", [prefix].pack("H*") + "test")
+      File.open("bom", "rb") do |file|
+        p [label, file.set_encoding_by_bom.name, file.pos, file.read.b]
+      end
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    fd=IO.sysopen("f","w+")
+    GC.start
+    f=IO.new(fd, autoclose: false)
+    p [f.class, f.fileno == fd, f.autoclose?, f.write("abcdef")]
+    f.flush
+    f.close
+    GC.start
+    IO.open(fd) do |other|
+      other.rewind
+      p [other.autoclose?, other.read, other.pos]
+    end
+    begin
+      IO.new(fd)
+    rescue => e
+      p e.class
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    f=File.open("f","w+")
+    f.write("test")
+    f.flush
+    fd = f.fileno
+    f.autoclose = false
+    p f.autoclose?
+    f.close
+    GC.start
+    File.for_fd(fd).tap do |io|
+      io.rewind
+      p [io.read, io.autoclose?]
+      io.close
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    r,w=IO.pipe
+    id=r.fileno
+    r.autoclose=false
+    r.close
+    w.puts "ruby"
+    w.close
+    IO.open(id) { |q| p q.read }
+  RUBY
+  compare.call(<<~'RUBY')
+    class Stream < IO
+      attr_reader :custom
+      def initialize(fd)
+        @custom = :yes
+        super(fd)
+      end
+    end
+    fd=IO.sysopen("f","w+")
+    Stream.open(fd) do |stream|
+      p [stream.custom,stream.is_a?(IO),stream.write("ok")]
+      stream.rewind
+      p stream.read
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    p IO.respond_to?(:select)
+    def IO.select(*args); :user; end
+    IO.pipe do |r,w|
+      p IO.select(nil, nil, nil, 0)
+    end
+  RUBY
+  compare.call(<<~'RUBY')
+    require "io/wait"
+    r,w=IO.pipe
+    class IO
+      class << self
+        undef select
+      end
+      undef wait
+    end
+    begin; p IO.select([],[],[],0); rescue Exception => e; p e.class; end
+    begin; p r.wait(0); rescue Exception => e; p e.class; end
+  RUBY
+  compare.call(<<~'RUBY')
+    r,w=IO.pipe
+    def w.desc; :w; end
+    t=Thread.new {w.write("x"*200000);w.close}
+    p [w.desc,r.read.bytesize];t.join
+  RUBY
+  compare.call(<<~'RUBY')
+    IO.pipe do |r, w|
+      p r.inspect == "#<IO:fd #{r.fileno}>"
+      w.close
+      p w.inspect
+    end
+    p IO.select([], [STDOUT], nil, 0)
+  RUBY
+  compare.call(<<~'RUBY')
+    opts = Object.new
+    def opts.to_hash
+      GC.start
+      { mode: "w+", encoding: "UTF-8", autoclose: true }
+    end
+    fd = IO.sysopen("with_opts", "w+")
+    IO.open(fd, **opts) do |io|
+      io.write("ready")
+      io.rewind
+      p [io.external_encoding.name, io.read]
+    end
+  RUBY
   attempt = 'File.open("first") { |f| p [f.flock(File::LOCK_SH | File::LOCK_NB), f.flock(File::LOCK_UN)] }'
   File.open(File.join(dir, "first")) do |lock|
     lock.flock(File::LOCK_EX)
@@ -50,5 +283,28 @@ Dir.mktmpdir("blood-ruby-input-") do |dir|
     compare.call(attempt)
   end
   compare.call(attempt)
+
+  # A stream bound to a closed owner must never operate on a recycled
+  # descriptor. This is a VM ownership rule, independent of CRuby behavior.
+  stale = <<~'RUBY'
+    fd = IO.sysopen("old", "w+")
+    f = IO.new(fd)
+    old = IO.new(fd, autoclose: false)
+    f.close
+    GC.start
+    File.open("new", "w+") do |active|
+      begin
+        old.write("wrong")
+        raise "stale descriptor reused"
+      rescue IOError, Errno::EBADF
+      end
+      old.close
+      active.write("right")
+      active.rewind
+      p active.read
+    end
+  RUBY
+  out, err, status = Open3.capture3("timeout", "10s", engine, "-e", stale, chdir: dir)
+  abort "stale descriptor check failed: #{err}" unless status.success? && out == %Q{"right"\n}
 end
-puts "#{checks} native pipe, file list, copying and lock comparisons passed"
+puts "#{checks} native comparisons and the stale descriptor check passed"

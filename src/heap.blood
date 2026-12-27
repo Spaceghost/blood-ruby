@@ -43,6 +43,8 @@ priv struct Cell {
     home: u64 = 0
     refinements: u64 = 0
     refined_proc: bool = false
+    channel: bool = false
+    descriptor: bool = false
     flag: bool = false
     frozen: bool = false
     marked: bool = false

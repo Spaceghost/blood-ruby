@@ -34,6 +34,8 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
         if parent != .Nil && parent_id != vm.classes[id].parent {
             return problem(mut vm, "TypeError", "superclass mismatch for $name")
         }
+        // Install lazy IO methods before a reopened class can override them.
+        if id == vm.io_class && !vm.io_wait { ensure_io_wait(mut vm) }
         cls = id
     } else {
         cls = create_class(mut vm, name, parent_id, ins.z & 1 != 0)
@@ -269,6 +271,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 if !vm.threads && thread_name(vm.code.names[y]) { ensure_threads(mut vm) }
                 let recv = vm.regs[x]
                 let v = get_constant(mut vm, f, ins, recv)
+                if !vm.io_wait && v == .Class(vm.io_class) { ensure_io_wait(mut vm) }
                 vm.regs[x] = v
             },
             .SetConst => {
@@ -315,10 +318,12 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .HashMerge => {
                 let source = vm.regs[base + y]
                 if source == .Nil { continue }
-                let .Hash(other) = source else {
-                    let _ = problem(mut vm, "TypeError", "expected a Hash after **")
-                    continue
-                }
+                let converted = if source is .Hash(_) { source } else { implicit_conversion(mut vm, source, "to_hash", "Hash") }
+                let .Hash(other) = converted else { continue }
+                // A key's hash/eql? can reenter Ruby and run GC. A
+                // conversion result need not be held by its receiver.
+                let top = vm.roots.len()
+                vm.roots.push(converted)
                 let id = cell_id(vm.regs[x])
                 let i: u64 = 0
                 while i < vm.heap.cells[other].items.len() {
@@ -328,6 +333,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     if vm.signal.kind != .Normal { break }
                     i += 2
                 }
+                vm.roots.truncate(top)
             },
             .Hash => {
                 let id = alloc(mut vm.heap, Cell { keywords: z != 0 })

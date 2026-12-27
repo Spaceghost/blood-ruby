@@ -9,14 +9,14 @@ priv struct InputBuffer {
 }
 
 @derive(Eq, Copy)
-priv enum InputMode { Full, Partial, Char }
+priv enum InputMode { Full, Partial, Char, Nonblock }
 
 priv fn input_bytes(mut buf: InputBuffer, state: OpenStream, limit: u64, mode: InputMode) -> Vec<u8>
     needs { HostFiles } fails { std.sys.IoError } {
     let offset = state.position-buf.start
     while !buf.ended && buf.bytes.len()-offset < limit {
         if buf.bytes.len() > offset {
-            if mode == .Partial { break }
+            if mode is .Partial | .Nonblock { break }
             if mode == .Char && encoded_span(buf.bytes, offset, state.encoding) > 0 { break }
         }
         if offset > 0 {
@@ -24,6 +24,7 @@ priv fn input_bytes(mut buf: InputBuffer, state: OpenStream, limit: u64, mode: I
             offset = 0
             buf.start = state.position
         }
+        if mode == .Nonblock && !HostFiles.ready(0, false, 0)? { fail std.sys.io(.WouldBlock, "stdin") }
         let chunk = HostFiles.input()?
         if chunk.is_empty() { buf.ended = true; break }
         for c in chunk { buf.bytes.push(c) }
@@ -34,5 +35,5 @@ priv fn input_bytes(mut buf: InputBuffer, state: OpenStream, limit: u64, mode: I
 }
 
 priv fn input_method(vm: Vm, id: u64, name: str) -> bool {
-    id == vm.stdin && stream_name(name, true) && !(name is "path" | "to_path" | "lstat" | "chmod" | "flock" | "truncate" | "stat" | "size")
+    (id == vm.stdin || vm.heap.cells[id].channel || vm.heap.cells[id].descriptor) && stream_name(name, true) && !(name is "path" | "to_path" | "lstat" | "chmod" | "flock" | "truncate" | "size") && (id != vm.stdin || name != "stat")
 }

@@ -68,6 +68,9 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.dir_class && directory_name(name) {
         return directory_method(mut vm, id, name, args, block)
     }
+    if name == "initialize" && recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.io_class) {
+        return initialize_descriptor(mut vm, vm.heap.cells[id].klass, args, recv)
+    }
     if recv is .Object(id) && (input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) {
         return stream_method(mut vm, id, name, args, block)
     }

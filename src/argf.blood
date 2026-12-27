@@ -251,13 +251,19 @@ ARGF = Class.new do
     unless exception.equal?(true) || exception.equal?(false)
       raise ArgumentError, "expected true or false"
     end
-    if advance && @io.respond_to?(:read_nonblock)
-      return @io.read_nonblock(length, buffer, exception: exception)
+    unless advance
+      return nil unless exception
+      raise EOFError, "end of file reached"
     end
-    readpartial(length, buffer)
-  rescue EOFError
-    raise if exception
-    nil
+    begin
+      part = @io.read_nonblock(length, buffer, exception: exception)
+      return part unless part.nil?
+    rescue EOFError
+    end
+    finish
+    return buffer || +"" unless @argv.empty?
+    return nil unless exception
+    raise EOFError, "end of file reached"
   end
 
   private

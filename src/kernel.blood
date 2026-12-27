@@ -97,7 +97,6 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
        (name is "write" | "close" | "closed?" | "fileno" | "to_io" | "tty?" | "isatty" | "reopen" | "flush") { return true }
     if (name is "first" | "take" | "drop" | "member?" | "include?") && object_is_a(vm, obj, vm.enumerable) { return true }
     if obj == .Class(7) && name == "all_symbols" { return true }
-    if obj == .Class(vm.file_class) && name == "for_fd" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
     if obj is .Class(k) && (name is "compile" | "escape" | "quote" | "last_match" | "union") &&
        inherits(vm, k, vm.regexp_class) { return true }
@@ -109,7 +108,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if obj == .Class(vm.kernel) && kernel_functions().split_whitespace().contains(name) { return true }
     if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }
     if obj is .Class(k) && (k == vm.file_class || vm.classes[k].name == "FileTest") && file_test(name) { return true }
-    if (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && (name is "copy_stream" | "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") { return true }
+    if (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && (name is "sysopen" | "for_fd" | "open" | "select" | "pipe" | "copy_stream" | "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") { return true }
     if obj == .Class(vm.file_class) && (name is "fnmatch" | "fnmatch?" | "join" | "basename" | "dirname" | "expand_path" | "realpath" | "realdirpath" |
         "unlink" | "delete" | "rename" | "stat" | "lstat" | "ftype" |
         "extname" | "split" | "path" | "symlink" | "readlink" | "link" | "absolute_path" | "absolute_path?" | "umask" | "chmod") { return true }

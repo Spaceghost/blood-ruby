@@ -99,6 +99,9 @@ priv fn init_file_constants(mut vm: Vm) {
     for flag in flags { vm.constants.insert("File::Constants::${flag.0}", .Int(flag.1)) }
     let null_file = Value.String(alloc(mut vm.heap, Cell { text: "/dev/null", frozen: true, encoding: .Ascii }))
     vm.constants.insert("File::Constants::NULL", null_file)
+    vm.constants.insert("IO::READABLE", .Int(1))
+    vm.constants.insert("IO::PRIORITY", .Int(2))
+    vm.constants.insert("IO::WRITABLE", .Int(4))
     vm.constants.insert("IO::SEEK_SET", .Int(0))
     vm.constants.insert("IO::SEEK_CUR", .Int(1))
     vm.constants.insert("IO::SEEK_END", .Int(2))

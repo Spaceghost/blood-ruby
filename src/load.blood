@@ -209,6 +209,44 @@ priv fn load_feature(mut vm: Vm, feature: str, options: LoadOptions) -> Value ne
         return .False
     }
     if !reload && !relative && (feature == "fiber" || feature == "fiber.rb") { return .False }
+    if !reload && !relative && (feature is "io/wait" | "io/wait.rb") {
+        ensure_io_wait(mut vm)
+        return require_embedded(mut vm, "io/wait.rb", "")
+    }
+    if !reload && !relative && (feature is "io/nonblock" | "io/nonblock.rb") {
+        return require_embedded(mut vm, "io/nonblock.rb", r##"
+class IO
+  def nonblock(mode = true)
+    old = nonblock?
+    begin
+      self.nonblock = mode
+      yield self
+    ensure
+      self.nonblock = old unless closed?
+    end
+  end
+end
+"##)
+    }
+    if !reload && !relative && (feature is "fcntl" | "fcntl.rb") {
+        return require_embedded(mut vm, "fcntl.rb", r##"
+module Fcntl
+  F_GETFD = 1
+  F_SETFD = 2
+  F_GETFL = 3
+  F_SETFL = 4
+  FD_CLOEXEC = 1
+  O_RDONLY = File::RDONLY
+  O_WRONLY = File::WRONLY
+  O_RDWR = File::RDWR
+  O_APPEND = File::APPEND
+  O_CREAT = File::CREAT
+  O_TRUNC = File::TRUNC
+  O_EXCL = File::EXCL
+  O_NONBLOCK = File::NONBLOCK
+end
+"##)
+    }
     if !reload && !relative && (feature is "blood_ruby/concurrent_map" | "blood_ruby/concurrent_map.rb") {
         return require_concurrent_map(mut vm)
     }

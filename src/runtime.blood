@@ -149,6 +149,12 @@ priv struct Vm {
     zlib_class: u64 = NO_SLOT
     files: Map<u64, OpenStream> = Map.new()
     input: InputBuffer = InputBuffer {}
+    pipes: Map<u64, InputBuffer> = Map.new()
+    // IO.sysopen returns an Integer. Its hidden owner must survive a
+    // collection even before the first IO object wraps the descriptor.
+    descriptors: Map<i32, u64> = Map.new()
+    pipe_helpers: u64 = NO_SLOT
+    io_wait: bool = false
     stdin: u64 = NO_SLOT
     argf_loaded: bool = false
     temporary: Map<u64, Temporary> = Map.new()
@@ -355,6 +361,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
         vm.constants.insert("Errno::${item.0}::Errno", .Int(item.1))
     }
     vm.constants.insert("Errno::EWOULDBLOCK", vm.constants.lookup("Errno::EAGAIN") ?? .Nil)
+    init_wait_errors(mut vm)
     vm.stdin = alloc(mut vm.heap, Cell { klass: vm.io_class, text: "<STDIN>" })
     vm.files.insert(vm.stdin, OpenStream { input: true, autoclose: false, encoding: vm.external })
     vm.constants.insert("STDIN", .Object(vm.stdin))
@@ -364,8 +371,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.globals.insert(line, .Int(0))
     vm.stdout_id = symbol_id(mut vm, "$$stdout")
     vm.stderr_id = symbol_id(mut vm, "$$stderr")
-    let stdout = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class }))
-    let stderr = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class, flag: true }))
+    let stdout = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class, text: "<STDOUT>" }))
+    let stderr = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class, text: "<STDERR>", flag: true }))
     vm.constants.insert("STDOUT", stdout)
     vm.constants.insert("STDERR", stderr)
     vm.globals.insert(vm.stdout_id, stdout)
@@ -455,10 +462,20 @@ priv fn find_method(vm: Vm, recv: Value, name: u64) -> Option<Method> {
     }
     let obj = cell_id(recv)
     if obj != NO_SLOT && vm.heap.cells[obj].singleton != NO_SLOT {
-        return lookup_method(vm, vm.heap.cells[obj].singleton, name, false)
+        let explicit = lookup_method(vm, vm.heap.cells[obj].singleton, name, false)
+        // An eigenclass inherits the native IO operations too. Keep its
+        // overrides ahead of the cooperative transfers used by workers.
+        if explicit.is_some() || !vm.heap.cells[obj].channel || !vm.threads || vm.pipe_helpers == NO_SLOT {
+            return explicit
+        }
+        return vm.classes[vm.pipe_helpers].methods.lookup(name)
     }
     if recv is .Class(k) {
         if lookup_method(vm, k, name, true) is .Some(m) { return .Some(m) }
+    }
+    if vm.pipe_helpers != NO_SLOT && vm.threads && obj != NO_SLOT && vm.heap.cells[obj].channel {
+        if lookup_method(vm, class_of(vm, recv), name, false) is .Some(m) { return .Some(m) }
+        return vm.classes[vm.pipe_helpers].methods.lookup(name)
     }
     lookup_method(vm, class_of(vm, recv), name, false)
 }
@@ -530,6 +547,7 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     mark(mut work, vm.signal.value)
     mark(mut work, vm.last_match)
     if vm.stdin != NO_SLOT { mark(mut work, .Object(vm.stdin)) }
+    vm.descriptors.for_each { _fd, owner => mark(mut work, .Object(owner)) }
     let objects = sweep(mut vm.heap, mut vm.classes, work, snapshot)
     if vm.files.len() > 0 || vm.temporary.len() > 0 {
         for i in 0..vm.heap.free.len() {

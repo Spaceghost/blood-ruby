@@ -160,6 +160,8 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
     let init = symbol_id(mut vm, "initialize")
     if lookup_method(vm, k, init, false) is .Some(m) {
         let _ = invoke_method(mut vm, m, obj, args, block)
+    } else if inherits(vm, k, vm.io_class) {
+        return initialize_descriptor(mut vm, k, args, obj)
     } else if vm.stringio_class != NO_SLOT && inherits(vm, k, vm.stringio_class) {
         return initialize_stream(mut vm, k, args, false, obj)
     } else if inherits(vm, k, vm.regexp_class) {
@@ -231,10 +233,16 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if k == vm.dir_class && (name == "new" || name == "open") {
         return open_directory(mut vm, k, args, if name == "open" { block } else { .Nil })
     }
-    if k == vm.file_class && name == "for_fd" {
-        if args.is_empty() { return wrong_count(mut vm, 0, 1) }
-        if !(args[0] is .Int(_)) { return problem(mut vm, "TypeError", "expected a file descriptor") }
-        return open_stream(mut vm, k, args, true)
+    if (name is "sysopen" | "for_fd" | "new" | "open") && inherits(vm, k, vm.io_class) {
+        if name == "sysopen" { return system_open(mut vm, args) }
+        if name == "for_fd" { return initialize_descriptor(mut vm, k, args, .Nil) }
+        if k != vm.file_class {
+            if block != .Nil && name == "new" {
+                ruby_warning(mut vm, "warning: IO::new() does not take block; use IO::open() instead")
+                if vm.signal.kind != .Normal { return .Nil }
+            }
+            return stream_constructor(mut vm, k, args, if name == "open" { block } else { .Nil }, true)
+        }
     }
     if stream_class(vm, k) && (name == "new" || name == "open") {
         return stream_constructor(mut vm, k, args, if name == "open" { block } else { .Nil }, true)
@@ -395,6 +403,13 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if k == vm.encoding_class { return encoding_class_method(mut vm, name, args) }
     if k == vm.dir_class { return dir_method(mut vm, k, name, args, block) }
     if vm.classes[k].name == "FileTest" && file_test(name) { return file_query(mut vm, name, args) }
+    if name == "select" && inherits(vm, k, vm.io_class) {
+        if vm.io_wait { return no_method(mut vm, .Class(k), name) }
+        ensure_io_wait(mut vm)
+        if vm.signal.kind != .Normal { return .Nil }
+        return send_named(mut vm, .Class(k), name, args)
+    }
+    if name == "pipe" && inherits(vm, k, vm.io_class) { return io_pipe(mut vm, k, args, block) }
     if (k == vm.file_class || k == vm.io_class) && name == "copy_stream" { return copy_stream(mut vm, args) }
     if (k == vm.file_class || k == vm.io_class) && (name is "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") {
         return file_transfer(mut vm, k, name, args, block)

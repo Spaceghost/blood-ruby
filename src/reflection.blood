@@ -98,11 +98,12 @@ priv fn native_names(owner: str, private_names: bool) -> str {
 
 priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
     if name.is_empty() || name.contains(" ") { return .None }
+    if owner == vm.io_class && name == "inspect" { return .Some(.Public) }
     if (owner == vm.io_class || owner == vm.stringio_class) && stream_name(name, owner == vm.io_class) {
         return .Some(.Public)
     }
     if (vm.classes[owner].attached == .Class(vm.io_class) || vm.classes[owner].attached == .Class(vm.file_class)) &&
-       (name is "read" | "binread" | "readlines" | "foreach" | "copy_stream" | "write" | "binwrite") { return .Some(.Public) }
+       (name is "sysopen" | "for_fd" | "open" | "select" | "pipe" | "read" | "binread" | "readlines" | "foreach" | "copy_stream" | "write" | "binwrite") { return .Some(.Public) }
     if vm.classes[owner].attached == .Class(vm.dir_class) && (name is "mkdir" | "delete" | "unlink" |
        "rmdir" | "entries" | "children" | "foreach" | "each_child" | "pwd" | "getwd" | "chdir" | "open" | "glob" | "[]") {
         return .Some(.Public)

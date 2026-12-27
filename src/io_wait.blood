@@ -1,0 +1,176 @@
+namespace blood_ruby
+
+priv fn wait_name(name: str) -> bool {
+    name is "__event_mask" | "nread" | "ready?" | "wait_readable" | "wait_writable" | "wait" |
+        "nonblock?" | "nonblock=" | "close_on_exec?" | "close_on_exec=" | "fcntl"
+}
+
+priv fn buffered_count(vm: Vm, id: u64, state: OpenStream) -> u64 {
+    if id == vm.stdin { return vm.input.bytes.len()-(state.position-vm.input.start) }
+    let owner = if state.owner == NO_SLOT { id } else { state.owner }
+    if vm.pipes.lookup(owner) is .Some(buf) {
+        let stop = buf.start + buf.bytes.len()
+        if stop > state.position { return stop-state.position }
+    }
+    0
+}
+
+priv fn descriptor_events(mut vm: Vm, id: u64, state: OpenStream, wanted: i16) -> Value needs { HostFiles } {
+    let raw = if id == vm.stdin { 0 } else { state.raw }
+    let mask = HostFiles.events(raw, wanted) catch {
+        std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    }
+    if wanted & 1 != 0 && buffered_count(vm, id, state) != 0 { mask = mask | 1 }
+    .Int(mask.to_i64())
+}
+
+priv fn wait_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name is "wait" | "wait_readable" | "wait_writable" {
+        if vm.io_wait { return no_method(mut vm, .Object(id), name) }
+        ensure_io_wait(mut vm)
+        if vm.signal.kind != .Normal { return .Nil }
+        return send_named(mut vm, .Object(id), name, args)
+    }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+    let raw = if id == vm.stdin { 0 } else { state.raw }
+    if name == "__event_mask" {
+        let .Int(mask) = arg_at(args, 0) else { return problem(mut vm, "TypeError", "expected event mask") }
+        return descriptor_events(mut vm, id, state, (mask & 7).to_i16())
+    }
+    if name is "nread" | "ready?" {
+        if !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        if name == "ready?" {
+            let .Int(mask) = descriptor_events(mut vm, id, state, 1) else { return .Nil }
+            return boolean(mask != 0)
+        }
+        let n = buffered_count(vm, id, state)
+        if n > 0 { return .Int(n.to_i64()) }
+        if state.disk && !state.pipe {
+            let size = stream_size(vm, id, state) catch { std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) } }
+            return if size > state.position { .Int((size-state.position).to_i64()) } else { .Int(0) }
+        }
+        let count = HostFiles.unread(raw) ?? 0
+        return .Int(count.to_i64())
+    }
+    if name == "fcntl" {
+        if args.len() < 1 || args.len() > 2 { return wrong_count(mut vm, args.len(), 1) }
+        let .Int(cmd) = implicit_int(mut vm, args[0]) else { return .Nil }
+        let bits = arg_at(args, 1)
+        if cmd < 1 || cmd > 4 || ((cmd & 1) == 0 && id == vm.stdin) { return problem(mut vm, "Errno::EINVAL", "Invalid argument") }
+        let result = HostFiles.status(raw, cmd.to_i32(), int_or(bits, 0).to_i32()) catch {
+            std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+        }
+        return .Int(result.to_i64())
+    }
+    let nonblock = name is "nonblock?" | "nonblock="
+    let query = name.ends_with("?")
+    let n: u64 = if query { 0 } else { 1 }
+    if args.len() != n { return wrong_count(mut vm, args.len(), n) }
+    let get: i32 = if nonblock { 3 } else { 1 }
+    let bit = if nonblock { std.os.O_NONBLOCK } else { std.os.FD_CLOEXEC }
+    let bits = HostFiles.status(raw, get, 0) catch {
+        std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    }
+    if query { return boolean(bits & bit != 0) }
+    if id == vm.stdin { return problem(mut vm, "IOError", "cannot change inherited descriptor flags") }
+    let changed = if truth(args[0]) { bits | bit } else { bits & ~bit }
+    let _ = HostFiles.status(raw, get+1, changed) catch {
+        std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    }
+    args[0]
+}
+
+// Poll only handles owned by the VM. Keeping the wait in Ruby lets a worker
+// park while a sibling reads the other end, closes a pipe or raises.
+priv fn ensure_io_wait(mut vm: Vm) needs { RubyRuntime } {
+    if vm.io_wait { return }
+    vm.io_wait = true
+    eval_library(mut vm, "<internal:io/wait>", r##"
+class IO
+  def self.select(read, write = nil, error = nil, timeout = nil)
+    if !timeout.nil?
+      raise TypeError, "can't convert into time interval" unless timeout.is_a?(Numeric)
+      raise ArgumentError, "time interval must not be negative" if timeout < 0
+      raise RangeError, "NaN out of Time range" if timeout != timeout
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout.to_f
+    end
+    targets = []
+    [read, write, error].each_with_index do |list, index|
+      next if list.nil?
+      raise TypeError, "expected Array" unless list.is_a?(Array)
+      flag = [READABLE, WRITABLE, PRIORITY][index]
+      list.each do |obj|
+        io = IO.try_convert(obj)
+        raise TypeError, "no implicit conversion into IO" unless io
+        targets << [obj, io, index, flag]
+      end
+    end
+    while true
+      found = [[], [], []]
+      matched = false
+      targets.each do |obj, io, index, flag|
+        raise IOError, "closed stream" if io.closed?
+        mask = if io.equal?(STDOUT) || io.equal?(STDERR)
+          flag & WRITABLE
+        else
+          io.__event_mask(flag)
+        end
+        if mask != 0
+          matched = true
+          found[index] << obj
+        end
+      end
+      return found if matched
+      delay = 0.001
+      if deadline
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return nil if remaining <= 0
+        delay = remaining if remaining < delay
+      end
+      Thread.current.park(delay)
+    end
+  end
+
+  def wait_readable(timeout = nil)
+    IO.select([self], nil, nil, timeout) && self
+  end
+
+  def wait_writable(timeout = nil)
+    IO.select(nil, [self], nil, timeout) && self
+  end
+
+  def wait(*args)
+    events = 0
+    timeout = nil
+    numeric = args.length == 2 && !args[0].is_a?(Symbol) && !args[1].is_a?(Symbol)
+    if numeric
+      events, timeout = args
+      raise ArgumentError, "Events must be positive integer!" unless events.is_a?(Integer) && events > 0
+    else
+      seen = false
+      args.each do |arg|
+        case arg
+        when :readable, :read, :r then events |= READABLE
+        when :writable, :write, :w then events |= WRITABLE
+        when :read_write, :readable_writable, :rw then events |= READABLE | WRITABLE
+        when Symbol then raise ArgumentError, "unsupported mode: #{arg}"
+        else
+          raise ArgumentError, "timeout given more than once" if seen
+          timeout = arg
+          seen = true
+        end
+      end
+      events = READABLE if events == 0
+    end
+    raise IOError, "closed stream" if closed?
+    ready = IO.select((events & READABLE) == 0 ? nil : [self],
+                      (events & WRITABLE) == 0 ? nil : [self],
+                      (events & PRIORITY) == 0 ? nil : [self], timeout)
+    return nil unless ready
+    return self unless numeric
+    (ready[0].empty? ? 0 : READABLE) | (ready[1].empty? ? 0 : WRITABLE) | (ready[2].empty? ? 0 : PRIORITY)
+  end
+end
+"##)
+}

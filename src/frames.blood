@@ -369,6 +369,9 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
             if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.regexp_class) {
                 return initialize_regexp(mut vm, recv, args)
             }
+            if recv is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.io_class) {
+                return initialize_descriptor(mut vm, vm.heap.cells[i].klass, args, recv)
+            }
             if recv is .Object(i) && vm.stringio_class != NO_SLOT && inherits(vm, vm.heap.cells[i].klass, vm.stringio_class) {
                 return initialize_stream(mut vm, vm.heap.cells[i].klass, args, false, recv)
             }

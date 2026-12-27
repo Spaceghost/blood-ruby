@@ -14,6 +14,7 @@ priv fn ensure_threads(mut vm: Vm) needs { RubyRuntime } {
     if vm.threads { return }
     vm.threads = true
     eval_library(mut vm, "<internal:thread>", thread_source())
+    if vm.signal.kind == .Normal { ensure_io_wait(mut vm) }
 }
 
 // A backwards branch gives busy Ruby loops a scheduling point. A worker
@@ -134,6 +135,10 @@ class Thread
         n -= 1
       end
       false
+    end
+
+    def __wait_for_io
+      current.park(0.001)
     end
 
     # Waiting for flock must leave the scheduler free to run the owner.

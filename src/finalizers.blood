@@ -23,7 +23,7 @@ priv fn same_finalizer(vm: Vm, a: Value, b: Value) -> bool {
     false
 }
 
-priv fn finalizer_warn(mut vm: Vm, message: str) needs { RubyRuntime } {
+priv fn ruby_warning(mut vm: Vm, message: str) needs { RubyRuntime } {
     if vm.code.symbols.lookup("$$VERBOSE") is .Some(sym) && vm.globals.lookup(sym) == .Some(.Nil) { return }
     let value = string_value(mut vm.heap, message.clone())
     let top = vm.roots.len()
@@ -67,7 +67,7 @@ priv fn finalizer_method(mut vm: Vm, name: str, args: [Value], block: Value) -> 
     if !installed { vm.heap.finalizers.push(Finalizer { target, callback: action }) }
     if (action is .Proc(p) && vm.heap.cells[p].callback == .Ruby && vm.heap.cells[p].items[1] == target) ||
        (action is .Object(m) && vm.heap.cells[m].klass == vm.method_class && vm.heap.cells[m].extra == target) {
-        finalizer_warn(mut vm, "warning: finalizer references object to be finalized")
+        ruby_warning(mut vm, "warning: finalizer references object to be finalized")
     }
     .Array(alloc(mut vm.heap, Cell { items: [.Int(0), action], frozen: true }))
 }
@@ -115,7 +115,7 @@ priv fn run_finalizers(mut vm: Vm, exit: bool) needs { RubyRuntime } {
             let error = vm.signal.value
             let message = show_value(vm, error, false)
             vm.signal = Signal {}
-            finalizer_warn(mut vm, "warning: Exception in finalizer: $message")
+            ruby_warning(mut vm, "warning: Exception in finalizer: $message")
         }
         if exit { queue_finalizers(mut vm.heap, true) }
         i += 1

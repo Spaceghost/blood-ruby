@@ -15,6 +15,7 @@ priv struct FileMetadata {
 // Only the native command wires this layer. The browser and embedders
 // resolve all calls against their supplied Fs, with no libc authority.
 priv extern service PosixFiles {
+    fn pipe2(@ptr mut ends: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
     fn umask(mode: u32) -> u32 = "umask"
@@ -23,6 +24,14 @@ priv extern service PosixFiles {
 }
 
 priv service HostFiles {
+    fn events(raw: i32, mask: i16) -> i16 fails { std.sys.IoError }
+    fn unread(raw: i32) -> u64 fails { std.sys.IoError }
+    fn status(raw: i32, command: i32, bits: i32) -> i32 fails { std.sys.IoError }
+    fn nonblocking(raw: i32) fails { std.sys.IoError }
+    fn pipe() -> (i32,i32) fails { std.sys.IoError }
+    fn ready(raw: i32, writing: bool, ms: i32) -> bool fails { std.sys.IoError }
+    fn receive(raw: i32, size: u64) -> Option<Vec<u8>> fails { std.sys.IoError }
+    fn transmit(raw: i32, data: [u8]) -> Option<u64> fails { std.sys.IoError }
     fn input() -> Vec<u8> fails { std.sys.IoError }
     fn chdir(path: str) fails { std.sys.IoError }
     fn chmod(path: str, descriptor: Option<i32>, mode: u32) fails { std.sys.IoError }
@@ -35,7 +44,83 @@ priv service HostFiles {
 
 priv bundle RubyRuntime = { std.sys.Fs, std.sys.Clock, HostFiles }
 
-pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles, std.sys.Stdio } {
+pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles, std.sys.Stdio, std.sys.Process } {
+    fn events(raw: i32, mask: i16) -> i16 fails { std.sys.IoError } {
+        let batch = std.os.poll_batch(raw, mask)
+        let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { return 0 }
+                fail std.sys.io_of(code, "poll")
+            }
+        }
+        let ready = batch.items[0].revents
+        if ready & 32 != 0 { fail std.sys.io_of(std.os.EBADF, "poll") }
+        if ready & (std.os.POLLERR | std.os.POLLHUP) != 0 { ready = ready | 5 }
+        ready & mask
+    }
+    fn unread(raw: i32) -> u64 fails { std.sys.IoError } {
+        let fd = std.os.from_raw(raw)
+        let result = try std.os.bytes_readable(fd)
+        let _ = std.os.into_raw(fd)
+        let .Ok(size) = result else { return 0 }
+        size
+    }
+    fn nonblocking(raw: i32) fails { std.sys.IoError } {
+        std.os.fcntl_nonblocking(raw, true) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "fcntl")
+        }
+    }
+    // Only scalar status flags. Never accept operations that create a
+    // descriptor, transfer ownership, or interpret an argument as a pointer.
+    fn status(raw: i32, command: i32, bits: i32) -> i32 fails { std.sys.IoError } {
+        if command < 1 || command > 4 { fail std.sys.io_of(std.os.EINVAL, "fcntl") }
+        std.os.Libc.fcntl(raw, command, bits) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "fcntl")
+        }
+    }
+    fn pipe() -> (i32,i32) fails { std.sys.IoError } {
+        if !(std.os.target() is .Linux) { fail std.sys.io_of(std.os.ENOSYS, "pipe") }
+        let ends: Vec<i32> = [-1,-1]
+        let _ = PosixFiles.pipe2(mut ends, std.os.O_NONBLOCK | std.os.O_CLOEXEC) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "pipe")
+        }
+        (ends[0], ends[1])
+    }
+
+    fn ready(raw: i32, writing: bool, ms: i32) -> bool fails { std.sys.IoError } {
+        let events = if writing { std.os.POLLOUT } else { std.os.POLLIN }
+        let count = std.os.term_poll(raw, events, ms)
+        if count < 0 && count != -std.os.EINTR { fail std.sys.io_of(-count, "poll") }
+        count > 0
+    }
+
+    fn receive(raw: i32, size: u64) -> Option<Vec<u8>> fails { std.sys.IoError } {
+        let bytes: Vec<u8> = Vec.filled(std.num.min(65536, size), 0)
+        let n = std.os.Libc.read(raw, mut bytes) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EAGAIN || code == std.os.EINTR { return .None }
+                fail std.sys.io_of(code, "read")
+            }
+        }
+        bytes.truncate(n.to_u64())
+        .Some(bytes)
+    }
+
+    fn transmit(raw: i32, data: [u8]) -> Option<u64> fails { std.sys.IoError } {
+        // A closed reader must become Errno::EPIPE without killing the VM.
+        let guard = std.sys.ignore_sigpipe_scoped() catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "sigpipe")
+        }
+        defer guard.restore()
+        let n = std.os.Libc.write(raw, data) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EAGAIN || code == std.os.EINTR { return .None }
+                fail std.sys.io_of(code, "write")
+            }
+        }
+        .Some(n.to_u64())
+    }
+
     fn input() -> Vec<u8> fails { std.sys.IoError } {
         let data = std.bytes.Bytes.new()
         let _ = std.sys.Stdio.read_in(mut data)?
@@ -108,6 +193,16 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles, std.sys.Std
 }
 
 pub layer HostFiles.Memory: HostFiles {
+    fn events(_raw: i32, mask: i16) -> i16 fails { std.sys.IoError } { mask & 5 }
+    fn unread(_raw: i32) -> u64 fails { std.sys.IoError } { 0 }
+    fn nonblocking(_raw: i32) fails { std.sys.IoError } {}
+    fn status(_raw: i32, _command: i32, _bits: i32) -> i32 fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOSYS, "fcntl")
+    }
+    fn pipe() -> (i32,i32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "pipe") }
+    fn ready(_raw: i32, _writing: bool, _ms: i32) -> bool fails { std.sys.IoError } { false }
+    fn receive(_raw: i32, _size: u64) -> Option<Vec<u8>> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "read") }
+    fn transmit(_raw: i32, _data: [u8]) -> Option<u64> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "write") }
     fn input() -> Vec<u8> fails { std.sys.IoError } { [] }
     fn chdir(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn chmod(path: str, _descriptor: Option<i32>, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }

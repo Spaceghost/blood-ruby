@@ -1,0 +1,240 @@
+namespace blood_ruby
+
+// Keep a real nonblocking descriptor behind each endpoint. Numeric arguments
+// may wrap a descriptor the VM already owns, never grant access to a host fd.
+priv fn pipe_endpoint(mut vm: Vm, k: u64, raw: i32, read: bool, enc: Charset, internal: Option<Charset>) -> Value {
+    let id = alloc(mut vm.heap, Cell { klass: k, channel: true, text: "<pipe>" })
+    let stream = OpenStream { disk: true, input: read, pipe: true, raw,
+        readable: read, writable: !read, encoding: enc, internal, sync: !read, explicit_encoding: read }
+    vm.files.insert(id, stream)
+    vm.pipes.insert(id, InputBuffer {})
+    .Object(id)
+}
+
+priv fn io_pipe(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    let n = args.len()
+    let opts = Value.Nil
+    if n > 0 && args[n-1] is .Hash(h) && vm.heap.cells[h].keywords { n -= 1; opts = args[n] }
+    if n > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $n, expected 0..2)") }
+    let external = if n > 0 { args[0] } else { pack_option(vm, opts, "external_encoding") }
+    let target = if n > 1 { args[1] } else { pack_option(vm, opts, "internal_encoding") }
+    if external == .Nil { external = pack_option(vm, opts, "encoding") }
+    let settings = OpenStream { encoding: vm.external, disk: true }
+    if !configure_stream(mut vm, mut settings, external, target) { return .Nil }
+    let enc = settings.encoding
+    let internal = settings.internal
+    ensure_io_wait(mut vm)
+    if vm.pipe_helpers == NO_SLOT { init_pipe_helpers(mut vm) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let ends = HostFiles.pipe() catch { std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, "pipe") } }
+    let r = pipe_endpoint(mut vm, k, ends.0, true, enc, internal)
+    let w = pipe_endpoint(mut vm, k, ends.1, false, .Utf8, .None)
+    if block == .Nil { return array_value(mut vm.heap, [r,w]) }
+    let base = vm.roots.len()
+    vm.roots.push(r)
+    vm.roots.push(w)
+    let result = call_block(mut vm, block, [r,w])
+    let _ = close_stream(mut vm, cell_id(r))
+    let _ = close_stream(mut vm, cell_id(w))
+    vm.roots.truncate(base)
+    result
+}
+
+// Run another Ruby thread before polling again. Always revalidate the
+// endpoint after yielding since another thread could have closed it.
+priv fn pipe_wait(mut vm: Vm, id: u64, raw: i32, writing: bool) needs { RubyRuntime } fails { std.sys.IoError } {
+    if vm.threads && vm.constants.lookup("Thread") is .Some(thread) {
+        let _ = send_named(mut vm, thread, "__wait_for_io", [])
+        if vm.signal.kind != .Normal { fail std.sys.io_of(std.os.EINTR, "pipe") }
+        let .Some(current) = stream_state(vm, id) else { fail std.sys.io_of(std.os.EBADF, "pipe") }
+        if current.raw != raw || !current.pipe { fail std.sys.io_of(std.os.EBADF, "pipe") }
+        return
+    }
+    let _ = HostFiles.ready(raw, writing, -1)?
+}
+
+priv fn pipe_read(mut vm: Vm, id: u64, state: OpenStream, limit: u64, mode: InputMode) -> Vec<u8>
+    needs { RubyRuntime } fails { std.sys.IoError } {
+    let owner = if state.owner == NO_SLOT { id } else { state.owner }
+    loop {
+        let .Some(buf) = vm.pipes.remove(owner) else { fail std.sys.io_of(std.os.EBADF, "pipe") }
+        if state.position < buf.start || state.position-buf.start > buf.bytes.len() {
+            vm.pipes.insert(owner, buf)
+            fail std.sys.io_of(std.os.EIO, "read")
+        }
+        let offset = state.position - buf.start
+        let total = buf.bytes.len()-offset
+        if buf.ended || total >= limit || (total > 0 && ((mode is .Partial | .Nonblock) ||
+            (mode == .Char && encoded_span(buf.bytes, offset, state.encoding) > 0))) {
+            let result = buf.bytes[offset..offset+std.num.min(limit, total)].to_vec()
+            vm.pipes.insert(owner, buf)
+            return result
+        }
+        if offset > 0 {
+            buf.bytes = buf.bytes[offset..].to_vec()
+            buf.start = state.position
+        }
+        let chunk = HostFiles.receive(state.raw, 16384) catch {
+            std.sys.IoError { kind, .. } => {
+                vm.pipes.insert(owner, buf)
+                fail std.sys.io(kind, "pipe")
+            }
+        }
+        if chunk is .Some(data) {
+            if data.is_empty() { buf.ended = true }
+            for byte in data { buf.bytes.push(byte) }
+            vm.pipes.insert(owner, buf)
+        } else {
+            vm.pipes.insert(owner, buf)
+            if mode == .Nonblock { fail std.sys.io(.WouldBlock, "pipe") }
+            pipe_wait(mut vm, id, state.raw, false)?
+        }
+    }
+}
+
+priv fn pipe_write(mut vm: Vm, id: u64, state: OpenStream, bytes: [u8]) -> u64
+    needs { RubyRuntime } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len() {
+        let part = HostFiles.transmit(state.raw, bytes[done..])?
+        if part is .Some(n) { done += n }
+        else { pipe_wait(mut vm, id, state.raw, true)? }
+    }
+    done
+}
+// Ruby exposes both a module usable in rescue clauses and the errno class.
+priv fn init_wait_errors(mut vm: Vm) {
+    let .Some(.Class(again)) = vm.constants.lookup("Errno::EAGAIN") else { return }
+    for suffix in ["Readable", "Writable"] {
+        let .Some(.Class(mod)) = vm.constants.lookup("IO::Wait$suffix") else { continue }
+        let error = create_class(mut vm, "IO::EAGAINWait$suffix", again, false)
+        vm.classes[error].mixins.push(mod)
+    }
+    rebuild_chains(mut vm)
+}
+
+priv fn io_would_block(mut vm: Vm, write: bool, exception: bool) -> Value {
+    if !exception {
+        let name = if write { "wait_writable" } else { "wait_readable" }
+        return .Symbol(symbol_id(mut vm, name))
+    }
+    let klass = if write { "IO::EAGAINWaitWritable" } else { "IO::EAGAINWaitReadable" }
+    problem(mut vm, klass, "Resource temporarily unavailable")
+}
+
+priv fn nonblocking_io(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    let n = args.len()
+    let exception = true
+    if n > 0 && args[n-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        n -= 1
+        let options = vm.heap.cells[h].items
+        for i in 0..options.len()/2 {
+            let key = method_text(vm, options[2*i])
+            if key != "exception" { return problem(mut vm, "ArgumentError", "unknown keyword: :$key") }
+            let opt = options[2*i+1]
+            if !(opt is .True | .False) { return problem(mut vm, "ArgumentError", "expected true or false") }
+            exception = opt == .True
+        }
+    }
+    if name != "syswrite" && stream_state(vm, id) is .Some(state) && state.disk {
+        HostFiles.nonblocking(state.raw) catch {
+            std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+        }
+    }
+    if name == "read_nonblock" {
+        if n < 1 || n > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $n, expected 1..2)") }
+        return stream_read_options(mut vm, id, name, args[0..n], exception)
+    }
+    if n != 1 { return wrong_count(mut vm, n, 1) }
+    let data = if args[0] is .String(s) { string_bytes(vm.heap.cells[s]) }
+               else { std.bytes.of_str(output_text(mut vm, args[0], false)) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+    if !state.writable { return problem(mut vm, "IOError", "not opened for writing") }
+    if !state.pipe || data.is_empty() { return write_stream_bytes(mut vm, id, data) }
+    let attempt = HostFiles.transmit(state.raw, data) catch {
+        std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+    }
+    if attempt is .Some(size) { return .Int(size.to_i64()) }
+    io_would_block(mut vm, true, exception)
+}
+// In cooperative threads, keep all partial transfer state in a Ruby frame.
+// A worker can yield and resume here without retaining a native stack frame.
+// Direct and single-threaded transfers keep using the built-in IO methods.
+priv fn init_pipe_helpers(mut vm: Vm) needs { RubyRuntime } {
+    eval_library(mut vm, "<internal:io/pipe>", r##"
+module IO::PipeTransfers
+  def write(*parts)
+    written = 0
+    i = 0
+    while i < parts.length
+      part = parts[i]
+      i += 1
+      text = part.is_a?(String) ? part : part.to_s
+      offset = 0
+      while true do
+        n = write_nonblock(offset == 0 ? text : text.byteslice(offset..), exception: false)
+        if n == :wait_writable
+          Thread.__wait_for_io
+        else
+          offset += n
+          break if offset == text.bytesize
+        end
+      end
+      written += offset
+    end
+    written
+  end
+
+  def <<(part)
+    write(part)
+    self
+  end
+
+  def readpartial(length, buffer = nil)
+    while true do
+      result = read_nonblock(length, buffer, exception: false)
+      raise EOFError, "end of file reached" if result.nil?
+      return result unless result == :wait_readable
+      Thread.__wait_for_io
+    end
+  end
+
+  def read(length = nil, buffer = nil)
+    unless length.nil?
+      length = Integer.try_convert(length)
+      raise TypeError, "no implicit conversion into Integer" if length.nil?
+      raise ArgumentError, "negative length" if length < 0
+    end
+    if buffer
+      buffer = String.try_convert(buffer) || raise(TypeError, "no implicit conversion into String")
+      raise FrozenError, "can't modify frozen String" if buffer.frozen?
+    end
+    data = +"".b
+    while true do
+      amount = length ? length - data.bytesize : 16384
+      fragment = read_nonblock(amount, exception: false)
+      if fragment == :wait_readable
+        Thread.__wait_for_io
+      elsif fragment.nil?
+        break
+      else
+        data << fragment
+        break if length && data.bytesize >= length
+      end
+    end
+    if length.nil?
+      data.force_encoding(external_encoding)
+      data = data.encode(internal_encoding) if internal_encoding
+    end
+    if buffer
+      data.force_encoding(buffer.encoding) if length
+      buffer.replace(data)
+    end
+    return nil if length && length > 0 && data.empty?
+    buffer || data
+  end
+end
+"##)
+    if vm.constants.remove("IO::PipeTransfers") is .Some(.Class(k)) { vm.pipe_helpers = k }
+}

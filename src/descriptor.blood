@@ -1,0 +1,60 @@
+namespace blood_ruby
+
+// Keep an unwrapped file live across GC. Only descriptors acquired from the
+// VM's own host are eligible to be wrapped, including for IO subclasses.
+priv fn system_open(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() < 1 || args.len() > 3 {
+        return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 1..3)")
+    }
+    let file = vm.file_class
+    let .Object(id) = open_stream(mut vm, file, args, false) else { return .Nil }
+    let .Some(state) = vm.files.lookup(id) else { return problem(mut vm, "IOError", "closed stream") }
+    if !state.disk {
+        let _ = close_stream(mut vm, id)
+        return problem(mut vm, "IOError", "no descriptor for embedded file")
+    }
+    vm.descriptors.insert(state.raw, id)
+    .Int(state.raw.to_i64())
+}
+
+// Turning autoclose off must keep the descriptor alive after the wrapper
+// closes or is collected. Move ownership and any buffered pipe data once.
+// Existing views continue to share the same logical position.
+priv fn detach_descriptor(mut vm: Vm, id: u64, stream: OpenStream) -> u64 {
+    let base = alloc(mut vm.heap, Cell {})
+    vm.files.insert(base, OpenStream { autoclose: true, ..stream })
+    vm.descriptors.insert(stream.raw, base)
+    if vm.pipes.remove(id) is .Some(buf) { vm.pipes.insert(base, buf) }
+    let views: Vec<u64> = [id]
+    vm.files.for_each { key, view =>
+        if view.owner == id { views.push(key) }
+    }
+    for key in views {
+        if vm.files.lookup(key) is .Some(view) {
+            vm.heap.cells[key].extra = .Object(base)
+            vm.files.insert(key, OpenStream { owner: base, ..view })
+        }
+    }
+    base
+}
+
+priv fn initialize_descriptor(mut vm: Vm, k: u64, args: [Value], existing: Value) -> Value needs { RubyRuntime } {
+    let n = args.len()
+    let options = if n > 0 && args[n-1] is .Hash(h) && vm.heap.cells[h].keywords { n -= 1; args[n] } else { Value.Nil }
+    if n < 1 || n > 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $n, expected 1..2)") }
+    let .Int(fd) = slice_index(mut vm, args[0]) else { return .Nil }
+    let mode = if n > 1 { args[1] } else { Value.Nil }
+    wrap_descriptor(mut vm, k, fd, mode, options, existing)
+}
+priv fn stream_label(vm: Vm, id: u64) -> str {
+    let path = vm.heap.cells[id].text
+    if vm.heap.cells[id].klass == vm.io_class && !vm.heap.cells[id].channel &&
+       !vm.heap.cells[id].descriptor && id != vm.stdin {
+        return if vm.heap.cells[id].extra == .True { "$path (closed)" } else { path.clone() }
+    }
+    let anonymous = vm.heap.cells[id].channel || vm.heap.cells[id].flag
+    if stream_state(vm, id) is .Some(file) {
+        return if anonymous { "fd ${file.raw}" } else { path.clone() }
+    }
+    if anonymous || path.is_empty() { "(closed)" } else { "$path (closed)" }
+}
