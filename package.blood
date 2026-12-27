@@ -1,6 +1,6 @@
 Package {
     name: "blood_ruby"
-    version: "0.10.0"
+    version: "0.11.0"
     entry: "blood_ruby.main"
     // Only the native command provides these effects. The browser uses MemFs.
     ffi: Ffi { symbols: ["chdir", "chmod", "umask", "getentropy", "sysconf", "pipe2", "dup2",
