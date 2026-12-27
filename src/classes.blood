@@ -452,6 +452,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         return string_value(mut vm.heap, vm.executable.clone())
     }
+    if name == "__invoke" && vm.classes[k].name == "BloodRuby::SQLite" { return sqlite_invoke(mut vm, args) }
     if vm.classes[k].name == "BloodRuby::Inflector" { return inflector_method(mut vm, k, name, args) }
     if name == "__decode_yaml" && vm.classes[k].name == "Psych" { return decode_yaml(mut vm, args) }
     if vm.classes[k].name == "JSON" { return json_method(mut vm, k, name, args) }

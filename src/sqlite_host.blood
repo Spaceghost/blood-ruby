@@ -1,0 +1,63 @@
+namespace blood_ruby
+
+// Private host ABI. The VM holds one entry per open object, independently
+// of any Ruby instance variables. No integer supplied by a Ruby program is
+// ever interpreted as a native reference.
+@derive(Copy)
+priv struct SqlHandle {
+    handle: u64
+    resource: i32
+}
+
+@derive(Copy)
+@repr(C)
+priv struct SqlRequest {
+    handle: u64 = 0
+    integer: i64 = 0
+    number: f64 = 0.0
+    resource: i32 = 0
+    kind: i32 = 5
+    index: i32 = 0
+}
+
+@derive(Copy)
+@repr(C)
+priv struct SqlResult {
+    handle: u64 = 0
+    integer: i64 = 0
+    number: f64 = 0.0
+    data: u64 = 0
+    size: u64 = 0
+    kind: i32 = 5
+    status: i32 = -1
+    offset: i32 = -1
+    owned: i32 = 0
+}
+
+priv struct SqlResponse {
+    result: SqlResult = SqlResult {}
+    bytes: Vec<u8> = []
+}
+
+priv fn sqlite_native(op: str, request: SqlRequest, move input: Vec<u8>) -> SqlResponse needs { PosixFiles } {
+    if !input.is_empty() { input.push(0) }
+    let result = SqlResult {}
+    PosixFiles.sqlite(request, op, input, mut result)
+    let bytes: Vec<u8> = Vec.filled(result.size, 0)
+    if result.size > 0 || result.owned != 0 {
+        PosixFiles.sqlite_copy(result, mut bytes[0..result.size])
+    }
+    result.data = 0
+    result.owned = 0
+    SqlResponse { result, bytes }
+}
+
+priv fn sqlite_release(mut vm: Vm, id: u64) needs { HostFiles } {
+    if vm.sqlite.remove(id) is .Some(slot) { HostFiles.sqlite_drop(slot) }
+}
+
+priv fn sqlite_shutdown(mut vm: Vm) needs { HostFiles } {
+    if vm.sqlite.is_empty() { return }
+    vm.sqlite.for_each { _id, slot => HostFiles.sqlite_drop(slot) }
+    vm.sqlite.clear()
+}

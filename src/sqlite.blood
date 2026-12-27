@@ -1,0 +1,170 @@
+namespace blood_ruby
+
+// Only replace the missing extension required by a supported, active gem.
+// A Ruby implementation earlier in $LOAD_PATH has already had precedence.
+priv fn sqlite_wrapper(features: Features) -> bool {
+    let .Some(variant) = features.catalog.active.lookup("sqlite3") else { return false }
+    for root in features.catalog.roots {
+        if root.name != "sqlite3" || root.variant != variant || root.version != "2.5.0" { continue }
+        for dir in root.paths {
+            if features.loading.contains(std.path.join(dir, "sqlite3.rb")) { return true }
+        }
+    }
+    false
+}
+
+priv fn require_sqlite(mut vm: Vm) -> Value needs { RubyRuntime } {
+    if HostFiles.sqlite("version", SqlRequest {}, []).result.status != 0 {
+        return problem(mut vm, "LoadError", "sqlite3 requires the system libsqlite3.so.0")
+    }
+    if vm.constants.lookup("BloodRuby").is_none() { let _ = create_class(mut vm, "BloodRuby", 0, true) }
+    if vm.constants.lookup("BloodRuby::SQLite").is_none() {
+        let k = create_class(mut vm, "BloodRuby::SQLite", 0, true)
+        let owner = singleton_owner(mut vm, .Class(k))
+        native_methods(mut vm, owner, "__invoke", .Public)
+    }
+    require_embedded(mut vm, "sqlite3/sqlite3_native.rb", sqlite_library())
+}
+
+priv fn sqlite_error(mut vm: Vm, response: SqlResponse, sql: Value) -> Value {
+    let code = response.result.status.to_i64()
+    if code < 0 { return problem(mut vm, "LoadError", "SQLite is unavailable") }
+    let names: Vec<str> = [
+        "Exception", "SQLException", "InternalException", "PermissionException", "AbortException", "BusyException",
+        "LockedException", "MemoryException", "ReadOnlyException", "InterruptException", "IOException", "CorruptException",
+        "NotFoundException", "FullException", "CantOpenException", "ProtocolException", "EmptyException", "SchemaChangedException",
+        "TooBigException", "ConstraintException", "MismatchException", "MisuseException", "UnsupportedException",
+        "AuthorizationException", "FormatException", "RangeException", "NotADatabaseException",
+    ]
+    let n = code.to_u64() & 255
+    let name = if n < names.len() { names[n] } else { "Exception" }
+    let text = std.text.from_utf8_slice(response.bytes) ?? "SQLite error $code"
+    let _ = problem(mut vm, "SQLite3::$name", text)
+    let error = vm.signal.value
+    let key = symbol_id(mut vm, "@code")
+    let _ = set_field(mut vm, error, key, .Int(code))
+    if sql is .String(_) {
+        let source = symbol_id(mut vm, "@sql")
+        let offset = symbol_id(mut vm, "@sql_offset")
+        let _ = set_field(mut vm, error, source, sql)
+        let _ = set_field(mut vm, error, offset, .Int(response.result.offset.to_i64()))
+    }
+    .Nil
+}
+
+priv fn sqlite_value(mut h: Heap, response: SqlResponse, freeze: bool) -> Value {
+    match response.result.kind {
+        1 => .Int(response.result.integer),
+        2 => .Float(response.result.number),
+        3 | 4 => {
+            let enc: Charset = if response.result.kind == 4 { .Binary } else { .Utf8 }
+            let value = encoded_value(mut h, response.bytes, enc)
+            if freeze && value is .String(id) { h.cells[id].frozen = true }
+            value
+        },
+        _ => .Nil,
+    }
+}
+
+// A row is copied before stepping the statement again. This is one VM call
+// per row, including typed values, without conversion through SQL literals.
+priv fn sqlite_row(mut vm: Vm, request: SqlRequest, count: i64, text: bool) -> Value needs { HostFiles } {
+    let row: Vec<Value> = Vec.with_capacity(count.to_u64())
+    for i in 0..count.to_u64() {
+        let column = SqlRequest { handle: request.handle, resource: 2, index: i.to_i32() }
+        let value = HostFiles.sqlite(if text { "column_text" } else { "column" }, column, [])
+        if value.result.status != 0 { return sqlite_error(mut vm, value, .Nil) }
+        row.push(sqlite_value(mut vm.heap, value, !text))
+    }
+    array_value(mut vm.heap, row)
+}
+
+priv fn sqlite_invoke(mut vm: Vm, args: [Value]) -> Value needs { HostFiles } {
+    if args.len() < 2 || args.len() > 5 { return wrong_count(mut vm, args.len(), 2) }
+    let op = method_text(vm, args[1])
+    let value = if args.len() > 2 { args[2] } else { Value.Nil }
+    let index = if args.len() > 3 { int_or(args[3], 0) } else { 0 }
+    if index < -2147483648 || index > 2147483647 { return problem(mut vm, "RangeError", "integer out of range") }
+    let request = SqlRequest { index: index.to_i32() }
+    let id = if args[0] is .Object(obj) { obj } else { NO_SLOT }
+    if op == "closed" { return boolean(!vm.sqlite.contains(id)) }
+    if op == "close" {
+        sqlite_release(mut vm, id)
+        return args[0]
+    }
+    if op is "open" | "prepare" {
+        if id == NO_SLOT || vm.sqlite.contains(id) || !(value is .String(_)) {
+            return problem(mut vm, "ArgumentError", "invalid SQLite target or source")
+        }
+        if op == "prepare" {
+            let db = if args.len() == 5 && args[4] is .Object(owner) { owner } else { NO_SLOT }
+            let .Some(slot) = vm.sqlite.lookup(db) else { return problem(mut vm, "ArgumentError", "prepare called on a closed database") }
+            if slot.resource != 1 { return problem(mut vm, "TypeError", "expected a database") }
+            request.handle = slot.handle
+            request.resource = 1
+        }
+    } else if !(op is "version" | "libversion" | "threadsafe") {
+        let .Some(slot) = vm.sqlite.lookup(id) else {
+            let what = if class_name(vm, args[0]) == "SQLite3::Statement" { "statement" } else { "database" }
+            return problem(mut vm, "SQLite3::Exception", "cannot use a closed $what")
+        }
+        request.handle = slot.handle
+        request.resource = slot.resource
+    }
+    let input: Vec<u8> = []
+    match value {
+        .Nil => {},
+        .String(s) => {
+            request.kind = if vm.heap.cells[s].encoding == .Binary { 4 } else { 3 }
+            input = string_bytes(vm.heap.cells[s])
+            if op != "bind" && input.contains(0) { return problem(mut vm, "ArgumentError", "string contains null byte") }
+        },
+        .Int(i) => { request.kind = 1; request.integer = i },
+        .Float(f) => { request.kind = 2; request.number = f },
+        .Big(_) => return problem(mut vm, "RangeError", "integer too big to convert to long long"),
+        _ => return problem(mut vm, "RuntimeError", "can't prepare ${class_name(vm, value)}"),
+    }
+    let response = HostFiles.sqlite(op, request, input)
+    if response.result.status != 0 {
+        return sqlite_error(mut vm, response, if op == "prepare" { value } else { .Nil })
+    }
+    if response.result.handle != 0 {
+        vm.sqlite.insert(id, SqlHandle { handle: response.result.handle, resource: if op == "open" { 1 } else { 2 } })
+    }
+    if (op is "step" | "text_step") && response.result.kind == 1 {
+        return sqlite_row(mut vm, request, response.result.integer, op == "text_step")
+    }
+    sqlite_value(mut vm.heap, response, false)
+}
+test "the sqlite3 extension is confined to the supported gem and the native host" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        let paths = SearchPaths { gems: ["home"] }
+        for version in ["2.5.0", "2.5.1"] {
+            let dir = "sqlite3-$version"
+            std.sys.Fs.make_dir_all("home/specifications")?
+            std.sys.Fs.make_dir_all("home/gems/$dir/lib")?
+            std.sys.write_text("home/specifications/$dir.gemspec", "# encoding: UTF-8\n# stub: sqlite3 $version ruby lib\n")?
+            std.sys.write_text("home/gems/$dir/lib/sqlite3.rb", "require 'sqlite3/sqlite3_native'")?
+        }
+        let run = drive(["-e", r##"
+            gem "sqlite3", "2.5.0"
+            begin
+              require "sqlite3"
+            rescue LoadError
+              p defined?(BloodRuby::SQLite)
+            end
+        "##], paths)
+        assert run.status == 0
+        assert run.out == "nil\n"
+        let newer = drive(["-e", r##"
+            gem "sqlite3", "2.5.1"
+            begin
+              require "sqlite3"
+            rescue LoadError => e
+              puts e.path
+            end
+        "##], paths)
+        assert newer.status == 0
+        assert newer.out == "sqlite3/sqlite3_native\n"
+    }
+}

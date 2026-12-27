@@ -949,6 +949,7 @@ priv fn run_program(move prog: Program, args: Vec<str>, paths: SearchPaths) -> O
         vm.roots.truncate(top)
     }
     if vm.signal.kind != .Exit { run_finalizers(mut vm, true) }
+    sqlite_shutdown(mut vm)
     close_streams(mut vm)
     let status: u8 = 0
     let sig = vm.signal

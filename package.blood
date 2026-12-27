@@ -5,6 +5,8 @@ Package {
     // Only the native command provides these effects. The browser uses MemFs.
     ffi: Ffi { symbols: ["chdir", "chmod", "umask", "getentropy", "getrusage", "sysconf", "pipe2", "dup2",
         "posix_spawn_file_actions_addchdir_np", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy",
-        "posix_spawn_file_actions_addclose", "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addopen", "posix_spawnp", "waitpid", "kill"] }
+        "posix_spawn_file_actions_addclose", "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addopen", "posix_spawnp", "waitpid", "kill",
+        "br_sqlite", "br_sqlite_copy", "br_sqlite_drop"],
+        linux: Link { c_sources: ["src/sqlite_bridge.c"], libs: ["dl", "pthread"] } }
     deps: [Dep { name: "regex", source: .Blood }, Dep { name: "tar", source: .Blood }, Dep { name: "yaml", source: .Blood }]
 }

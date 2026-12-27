@@ -15,6 +15,9 @@ priv struct FileMetadata {
 // Only the native command wires this layer. The browser and embedders
 // resolve all calls against their supplied Fs, with no libc authority.
 priv extern service PosixFiles {
+    fn sqlite(request: SqlRequest, op: [u8], input: [u8], mut result: SqlResult) = "br_sqlite"
+    fn sqlite_copy(result: SqlResult, mut bytes: [u8]) = "br_sqlite_copy"
+    fn sqlite_drop(handle: u64, resource: i32) = "br_sqlite_drop"
     fn actions_close(mut actions: std.sys.SpawnActions, fd: i32) -> i32 = "posix_spawn_file_actions_addclose"
     fn actions_dir(mut actions: std.sys.SpawnActions, path: std.ffi.CStr) -> i32 = "posix_spawn_file_actions_addchdir_np"
     fn dup2(source: i32, target: i32) -> i32 fails { std.os.Errno } = "dup2"
@@ -28,6 +31,8 @@ priv extern service PosixFiles {
 }
 
 priv service HostFiles {
+    fn sqlite(op: str, request: SqlRequest, move input: Vec<u8>) -> SqlResponse
+    fn sqlite_drop(slot: SqlHandle)
     fn output(err: bool, data: [u8]) -> bool fails { std.sys.IoError }
     fn signal(pid: i32, number: i32) fails { std.sys.IoError }
     fn launch(cmd: ChildCommand) -> i32 fails { std.sys.IoError }
@@ -175,6 +180,10 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, std.sys.ProcSys, PosixF
         let _ = std.sys.Stdio.read_in(mut data)?
         data.view_of().to_vec()
     }
+    fn sqlite(op: str, request: SqlRequest, move input: Vec<u8>) -> SqlResponse {
+        sqlite_native(op, request, input)
+    }
+    fn sqlite_drop(slot: SqlHandle) { PosixFiles.sqlite_drop(slot.handle, slot.resource) }
     fn cpu_times() -> Vec<f64> {
         let times: Vec<f64> = []
         if !(std.os.target() is .Linux) { return times }
@@ -256,6 +265,8 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, std.sys.ProcSys, PosixF
 }
 
 pub layer HostFiles.Memory: HostFiles {
+    fn sqlite(_op: str, _request: SqlRequest, move _input: Vec<u8>) -> SqlResponse { SqlResponse {} }
+    fn sqlite_drop(_slot: SqlHandle) {}
     fn events(_raw: i32, mask: i16) -> i16 fails { std.sys.IoError } { mask & 5 }
     fn unread(_raw: i32) -> u64 fails { std.sys.IoError } { 0 }
     fn nonblocking(_raw: i32) fails { std.sys.IoError } {}

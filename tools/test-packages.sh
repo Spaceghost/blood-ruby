@@ -85,6 +85,39 @@ if [[ ${1:-} == --online ]]; then
     "$exe" gem install bloodshot -v "$version"
     "$exe" -S bloodshot-rb --demo > "$tmp/remote"
     cmp "$tmp/reference" "$tmp/remote"
+    "$exe" gem install sqlite3 -v 2.5.0
+    offline "$PWD/tools/rails/sqlite.rb" > "$tmp/sqlite"
+    BLOOD_RUBY_SQLITE=0 offline -e '
+      begin
+        require "sqlite3"
+        raise "SQLite bridge unexpectedly enabled"
+      rescue LoadError => e
+        raise unless e.path == "sqlite3/sqlite3_native"
+      end
+    '
+    (
+      # Unreachable databases and partially read statements must release
+      # their handles even if the application never calls close.
+      ulimit -n 48
+      offline -rsqlite3 -e '
+        def leave(path, i)
+          db = SQLite3::Database.new(path)
+          db.execute("CREATE TABLE IF NOT EXISTS t(id INTEGER)")
+          stmt = db.prepare("SELECT ?")
+          stmt.bind_param(1, i)
+          raise unless stmt.step == [i]
+          db.close if i.odd?
+          nil
+        end
+        fds = Dir.children("/proc/self/fd").size
+        128.times do |i|
+          leave(ARGV.first, i)
+          GC.start if i % 8 == 0
+        end
+        GC.start
+        raise "SQLite handles leaked" if Dir.children("/proc/self/fd").size > fds
+      ' "$tmp/lifetime.db"
+    )
     "$exe" gem install bigdecimal -v 4.1.4
     offline -rbigdecimal/util -e '
       raise unless BigDecimal::VERSION == "4.1.4"

@@ -178,6 +178,7 @@ priv struct Vm {
     zlib_class: u64 = NO_SLOT
     hash_visits: Vec<HashVisit> = []
     files: Map<u64, OpenStream> = Map.new()
+    sqlite: Map<u64, SqlHandle> = Map.new()
     input: InputBuffer = InputBuffer {}
     pipes: Map<u64, InputBuffer> = Map.new()
     // IO.sysopen returns an Integer. Its hidden owner must survive a
@@ -646,9 +647,10 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     if vm.standard_err != NO_SLOT { mark(mut work, .Object(vm.standard_err)) }
     vm.descriptors.for_each { _fd, owner => mark(mut work, .Object(owner)) }
     let objects = sweep(mut vm.heap, mut vm.classes, work, snapshot)
-    if vm.files.len() > 0 || vm.temporary.len() > 0 {
+    if vm.files.len() > 0 || vm.temporary.len() > 0 || vm.sqlite.len() > 0 {
         for i in 0..vm.heap.free.len() {
             let id = vm.heap.free[i]
+            if vm.sqlite.len() > 0 { sqlite_release(mut vm, id) }
             if vm.temporary.contains(id) { forget_temporary(mut vm, id) }
             if vm.files.contains(id) { abandon_stream(mut vm, id) }
         }

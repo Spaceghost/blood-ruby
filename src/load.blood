@@ -292,6 +292,8 @@ end
     let .Some(file) = found else {
         if vm.signal.kind != .Normal { return .Nil }
         if !relative && !reload && listed_feature(vm, feature) { return .False }
+        if !reload && !relative && feature == "sqlite3/sqlite3_native" && sqlite_wrapper(vm.features) &&
+           env_string(mut vm, "BLOOD_RUBY_SQLITE") != .Some("0") { return require_sqlite(mut vm) }
         if !reload && !relative && (feature is "etc" | "etc.rb" | "etc.so") && std.os.target() is .Linux {
             return require_etc(mut vm)
         }

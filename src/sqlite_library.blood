@@ -1,0 +1,207 @@
+namespace blood_ruby
+
+priv fn sqlite_library() -> str {
+    r##"
+# frozen_string_literal: true
+# The gem supplies its public interface, transactions, pragmas, parameter
+# expansion, result sets and errors. These are its native entry points.
+module SQLite3
+  Native = ::BloodRuby::SQLite
+  SQLITE_VERSION = Native.__invoke(nil, :version).freeze
+  SQLITE_VERSION_NUMBER = Native.__invoke(nil, :libversion)
+  SQLITE_LOADED_VERSION = SQLITE_VERSION
+  SQLITE_PACKAGED_LIBRARIES = false
+  SQLITE_PRECOMPILED_LIBRARIES = false
+  def self.libversion
+    SQLITE_VERSION_NUMBER
+  end
+  def self.threadsafe
+    Native.__invoke(nil, :threadsafe)
+  end
+  def self.sqlcipher?
+    false
+  end
+
+  class Blob < String
+  end
+
+  module Constants
+    module Open
+      READONLY = 1
+      READWRITE = 2
+      CREATE = 4
+      DELETEONCLOSE = 8
+      EXCLUSIVE = 16
+      AUTOPROXY = 32
+      URI = 64
+      MEMORY = 128
+      MAIN_DB = 256
+      TEMP_DB = 512
+      TRANSIENT_DB = 1024
+      MAIN_JOURNAL = 2048
+      TEMP_JOURNAL = 4096
+      SUBJOURNAL = 8192
+      MASTER_JOURNAL = 16384
+      SUPER_JOURNAL = 16384
+      NOMUTEX = 32768
+      FULLMUTEX = 65536
+      SHAREDCACHE = 131072
+      PRIVATECACHE = 262144
+      WAL = 524288
+    end
+  end
+
+  class Database
+    def close
+      Native.__invoke(self, :close)
+    end
+    def closed?
+      Native.__invoke(self, :closed)
+    end
+    def busy_timeout=(milliseconds)
+      Native.__invoke(self, :busy_timeout, nil, Integer(milliseconds))
+      self
+    end
+    def extended_result_codes=(enabled)
+      Native.__invoke(self, :extended_result_codes, nil, enabled ? 1 : 0)
+      self
+    end
+    def changes
+      Native.__invoke(self, :changes)
+    end
+    def total_changes
+      Native.__invoke(self, :total_changes)
+    end
+    def last_insert_row_id
+      Native.__invoke(self, :last_insert_row_id)
+    end
+    def transaction_active?
+      Native.__invoke(self, :transaction_active) != 0
+    end
+    def errcode
+      Native.__invoke(self, :errcode)
+    end
+    def errmsg
+      Native.__invoke(self, :errmsg)
+    end
+    def complete?(sql)
+      Native.__invoke(self, :complete, sql) != 0
+    end
+    def interrupt
+      Native.__invoke(self, :interrupt)
+      self
+    end
+    def enable_load_extension(enabled)
+      raise NotImplementedError, "SQLite extension loading is unavailable" if enabled
+      self
+    end
+
+    private
+    def open_v2(file, flags, vfs)
+      raise NotImplementedError, "custom SQLite VFS is unavailable" if vfs
+      Native.__invoke(self, :open, file, Integer(flags))
+    end
+    def open16(file)
+      open_v2(file.encode("UTF-8"), Constants::Open::READWRITE | Constants::Open::CREATE, nil)
+    end
+    def db_filename(schema)
+      Native.__invoke(self, :db_filename, schema)
+    end
+    def disable_quirk_mode
+      Native.__invoke(self, :strict)
+    end
+
+    # Like sqlite3_exec, return rows of strings and NULL, across statements.
+    def exec_batch(sql, hashes)
+      rows = []
+      until sql.empty?
+        prepare(sql) do |statement|
+          unless statement.closed?
+            columns = statement.columns.map(&:b) if hashes
+            while (row = Native.__invoke(statement, :text_step))
+              rows << (hashes ? columns.zip(row).to_h : row)
+            end
+          end
+          sql = statement.remainder
+        end
+      end
+      rows
+    end
+  end
+
+  class Statement
+    def closed?
+      Native.__invoke(self, :closed)
+    end
+    def close
+      must_be_open!
+      Native.__invoke(self, :close)
+    end
+    def done?
+      @done
+    end
+    def step
+      must_be_open!
+      return nil if @done
+      row = Native.__invoke(self, :step)
+      @done = true if row.nil?
+      row
+    end
+    def reset!
+      Native.__invoke(self, :reset)
+      @done = false
+      self
+    end
+    def clear_bindings!
+      Native.__invoke(self, :clear_bindings)
+      @done = false
+      self
+    end
+    def bind_parameter_count
+      Native.__invoke(self, :bind_parameter_count)
+    end
+    def bind_param(key, value)
+      if key.is_a?(String) || key.is_a?(Symbol)
+        name = key.to_s
+        name = ":" + name unless name.start_with?(":")
+        key = Native.__invoke(self, :bind_parameter_index, name)
+      else
+        key = Integer(key)
+      end
+      raise SQLite3::Exception, "no such bind parameter" if key == 0
+      value = value.b if value.is_a?(SQLite3::Blob)
+      Native.__invoke(self, :bind, value, key)
+      self
+    end
+    def column_count
+      Native.__invoke(self, :column_count)
+    end
+    def column_name(index)
+      Native.__invoke(self, :column_name, nil, Integer(index))&.freeze
+    end
+    def column_decltype(index)
+      Native.__invoke(self, :column_decltype, nil, Integer(index))
+    end
+    def database_name(index)
+      Native.__invoke(self, :database_name, nil, Integer(index))
+    end
+    def memused
+      Native.__invoke(self, :memused)
+    end
+    def sql
+      Native.__invoke(self, :sql)
+    end
+    def expanded_sql
+      Native.__invoke(self, :expanded_sql)
+    end
+
+    private
+    def prepare(db, sql)
+      @done = false
+      offset = Native.__invoke(self, :prepare, sql, 0, db)
+      sql.byteslice(offset, sql.bytesize - offset)
+    end
+  end
+end
+"##
+}
