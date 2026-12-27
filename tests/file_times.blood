@@ -1,0 +1,34 @@
+namespace blood_ruby
+
+test "File times agree across paths, descriptors and snapshots after unlink" {
+    check_ruby(r##"
+        file = "br-time-test"
+        File.write(file, "abc")
+        begin
+          s = File.stat(file)
+          f = File.open(file)
+          path = Object.new
+          def path.to_path; "br-time-test"; end
+          io = Object.new
+          io.define_singleton_method(:to_io) { f }
+          [:mtime, :ctime, :atime].each do |m|
+            t = s.public_send(m)
+            p [m, t.class, File.respond_to?(m), s.respond_to?(m), f.respond_to?(m), IO.method_defined?(m)]
+            p [File.public_send(m, path), File.public_send(m, f), File.public_send(m, io), f.public_send(m), f.stat.public_send(m)].all? { |x| x == t }
+            begin f.public_send(m, 42); rescue => e; p e.class; end
+            begin s.public_send(m, true); rescue => e; p e.class; end
+          end
+          before = f.mtime
+          File.unlink(file)
+          GC.start
+          p [f.mtime == before, File.mtime(f) == before, s.mtime == before]
+          f.close
+          begin f.mtime; rescue => e; p e.class; end
+          begin File.mtime(f); rescue => e; p e.class; end
+          begin File.ctime(file); rescue => e; p e.class; end
+          begin File.mtime; rescue => e; p e.class; end
+        ensure
+          File.delete(file) if File.exist?(file)
+        end
+        "##, "[:mtime, Time, true, true, true, false]\ntrue\nArgumentError\nArgumentError\n[:ctime, Time, true, true, true, false]\ntrue\nArgumentError\nArgumentError\n[:atime, Time, true, true, true, false]\ntrue\nArgumentError\nArgumentError\n[true, true, true]\nIOError\nIOError\nErrno::ENOENT\nArgumentError\n")?
+}

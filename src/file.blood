@@ -21,7 +21,7 @@ priv fn file_problem(mut vm: Vm, kind: std.sys.IoKind, path: str) -> Value {
 priv fn file_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     if name == "fnmatch" || name == "fnmatch?" { return file_fnmatch(mut vm, args) }
     if name is "unlink" | "delete" | "rename" | "readlink" | "symlink" | "link" { return file_mutation(mut vm, name, args) }
-    if file_test(name) || (name is "stat" | "lstat" | "ftype") { return file_query(mut vm, name, args) }
+    if stat_time(name) || file_test(name) || (name is "stat" | "lstat" | "ftype") { return file_query(mut vm, name, args) }
     if name == "join" {
         let path: Vec<u64> = []
         let result = join_parts(mut vm, args, mut path)
@@ -36,6 +36,7 @@ priv fn file_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs
         }
         return problem(mut vm, "NotImplementedError", "File.umask is unavailable")
     }
+    if name is "utime" | "lutime" { return file_utime(mut vm, name, args) }
     if name == "chmod" {
         if args.is_empty() { return wrong_count(mut vm, 0, 1) }
         let .Int(mode) = implicit_int(mut vm, args[0]) else { return .Nil }

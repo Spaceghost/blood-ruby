@@ -8,7 +8,7 @@ priv struct FileMetadata {
     uid: i64 = 0
     gid: i64 = 0
     blocks: i64 = 0
-    accessed: i64 = 0
+    times: Option<(std.os.Timespec, std.os.Timespec, std.os.Timespec)> = .None
     rdev: i64 = 0
 }
 
@@ -57,6 +57,8 @@ priv service HostFiles {
     fn sysconf(key: i32) -> Option<i64>
     fn entropy(n: u64) -> Vec<u8> fails { std.sys.IoError }
     fn stat(path: str, follow: bool) -> Option<FileMetadata> fails { std.sys.IoError }
+    fn fstat(raw: i32) -> Option<FileMetadata> fails { std.sys.IoError }
+    fn utime(path: str, times: std.os.FileTimes, follow: bool) fails { std.sys.IoError }
     fn remove(path: str, dir: bool) -> bool fails { std.sys.IoError }
 }
 
@@ -250,12 +252,23 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, std.sys.ProcSys, PosixF
         } catch {
             std.os.Errno { code } => fail std.sys.io_of(code, path),
         }
-        let at = std.sys.stat_atime(raw)
-        .Some(FileMetadata {
-            info: std.sys.stat_meta(raw), uid: std.sys.stat_uid(raw).to_i64(), gid: std.sys.stat_gid(raw).to_i64(),
-            blocks: std.sys.stat_blocks(raw), rdev: std.sys.stat_rdev(raw).to_i64(),
-            accessed: at.sec.wrapping_mul(1000000000).wrapping_add(at.nsec),
-        })
+        .Some(native_metadata(raw))
+    }
+
+    fn utime(path: str, times: std.os.FileTimes, follow: bool) fails { std.sys.IoError } {
+        std.os.utimens(path, times, if follow { 0 } else { std.os.AT_SYMLINK_NOFOLLOW }) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path),
+        }
+    }
+
+    fn fstat(raw: i32) -> Option<FileMetadata> fails { std.sys.IoError } {
+        let fd = std.os.from_raw(raw)
+        let result = try fd.fstat()
+        let _ = std.os.into_raw(fd)
+        match result {
+            .Ok(info) => .Some(native_metadata(info)),
+            .Err(e) => fail std.sys.io_of(e.code, "fstat"),
+        }
     }
 
     fn remove(path: str, dir: bool) -> bool fails { std.sys.IoError } {
@@ -294,8 +307,18 @@ pub layer HostFiles.Memory: HostFiles {
     fn cpu_times() -> Vec<f64> { [] }
     fn sysconf(_key: i32) -> Option<i64> { .None }
     fn entropy(_n: u64) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "getentropy") }
+    fn utime(path: str, _times: std.os.FileTimes, _follow: bool) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
+    fn fstat(_raw: i32) -> Option<FileMetadata> fails { std.sys.IoError } { .None }
     fn stat(_path: str, _follow: bool) -> Option<FileMetadata> fails { std.sys.IoError } { .None }
     fn remove(_path: str, _dir: bool) -> bool fails { std.sys.IoError } { false }
+}
+
+priv fn native_metadata(raw: std.sys.CStat) -> FileMetadata {
+    FileMetadata {
+        info: std.sys.stat_meta(raw), uid: std.sys.stat_uid(raw).to_i64(), gid: std.sys.stat_gid(raw).to_i64(),
+        blocks: std.sys.stat_blocks(raw), rdev: std.sys.stat_rdev(raw).to_i64(),
+        times: .Some((std.sys.stat_mtime(raw), std.sys.stat_ctime(raw), std.sys.stat_atime(raw))),
+    }
 }
 
 priv fn path_stat(path: str, follow: bool) -> FileMetadata needs { std.sys.Fs, HostFiles } fails { std.sys.IoError } {
@@ -321,6 +344,47 @@ priv fn file_test(name: str) -> bool {
         "readable_real?" | "writable_real?" | "executable_real?" | "exist?" | "identical?"
 }
 
+priv fn file_stamp(mut vm: Vm, value: Value) -> Option<std.os.Timespec> needs { RubyRuntime } {
+    if value is .Int(sec) { return .Some(std.os.Timespec { sec, nsec: 0 }) }
+    ensure_time(mut vm)
+    if vm.signal.kind != .Normal { return .None }
+    let time = vm.constants.lookup("Time") ?? .Nil
+    let stamp = send_named(mut vm, time, "at", [value])
+    if vm.signal.kind != .Normal { return .None }
+    vm.roots.push(stamp)
+    let seconds = send_named(mut vm, stamp, "to_i", [])
+    let nanos: Value = if vm.signal.kind == .Normal { send_named(mut vm, stamp, "nsec", []) } else { .Nil }
+    let _ = vm.roots.pop() ?? Value.Nil
+    if vm.signal.kind != .Normal { return .None }
+    if seconds is .Int(sec) && nanos is .Int(nsec) && nsec >= 0 && nsec < 1000000000 {
+        return .Some(std.os.Timespec { sec, nsec })
+    }
+    let _ = problem(mut vm, "RangeError", "time out of range")
+    .None
+}
+
+priv fn file_utime(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() < 2 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 2+)") }
+    let now = std.os.Timespec { sec: 0, nsec: std.os.UTIME_NOW }
+    let times = std.os.FileTimes { access: now, modified: now }
+    if args[0] != .Nil || args[1] != .Nil {
+        let .Some(access) = file_stamp(mut vm, args[0]) else { return .Nil }
+        let .Some(modified) = file_stamp(mut vm, args[1]) else { return .Nil }
+        times = std.os.FileTimes { access, modified }
+    }
+    for obj in args[2..] {
+        let .Some(file) = path_text(mut vm, obj) else { return .Nil }
+        HostFiles.utime(file, times, name == "utime") catch {
+            std.sys.IoError { kind, .. } => { return file_problem(mut vm, kind, file) }
+        }
+    }
+    .Int(args.len().to_i64() - 2)
+}
+
+priv fn split_timestamp(ns: i64) -> std.os.Timespec {
+    std.os.Timespec { sec: ns / 1000000000, nsec: ns % 1000000000 }
+}
+
 priv fn stat_words(meta: FileMetadata) -> Vec<Value> {
     let info = meta.info
     let mode = info.mode.to_i64()
@@ -329,17 +393,39 @@ priv fn stat_words(meta: FileMetadata) -> Vec<Value> {
         if info.kind == .File { mode = 32768 }
         if info.kind == .Symlink { mode = 40960 }
     }
+    // Keep the host seconds and fraction separate. A signed nanosecond
+    // count would wrap for file dates beyond the year 2262.
+    let (mt, ct, at) = meta.times ?? (split_timestamp(info.modified.ns), split_timestamp(info.changed.ns), split_timestamp(0))
     [.Int(mode), .Int(info.len.to_i64()), .Int(info.inode.to_i64()), .Int(info.dev.to_i64()), .Int(info.nlink.to_i64()),
-     .Int(meta.uid), .Int(meta.gid), .Int(meta.blocks), .Int(info.modified.ns), .Int(info.changed.ns), .Int(meta.accessed), .Int(meta.rdev)]
+     .Int(meta.uid), .Int(meta.gid), .Int(meta.blocks), .Int(meta.rdev),
+     .Int(mt.sec), .Int(mt.nsec), .Int(ct.sec), .Int(ct.nsec), .Int(at.sec), .Int(at.nsec)]
 }
 
-priv fn stat_value(mut vm: Vm, name: str, fields: [Value]) -> Value needs { std.sys.Fs } {
+priv fn stat_time(name: str) -> bool { name is "mtime" | "ctime" | "atime" }
+
+priv fn stat_value(mut vm: Vm, name: str, fields: [Value]) -> Value needs { RubyRuntime } {
+    if stat_time(name) {
+        // Keep the integer timestamp exact, even before the Unix epoch.
+        let slot: u64 = if name == "mtime" { 9 } else if name == "ctime" { 11 } else { 13 }
+        let seconds = int_or(fields[slot], 0)
+        let ns = int_or(fields[slot+1], 0)
+        ensure_time(mut vm)
+        if vm.signal.kind != .Normal { return .Nil }
+        let time = vm.constants.lookup("Time") ?? .Nil
+        let stamp = Value.Int(seconds)
+        if ns != 0 {
+            let billion = std.bigint.BigInt.from_i64(1000000000)
+            let full = std.bigint.BigInt.from_i64(seconds).mul(billion).add(std.bigint.BigInt.from_i64(ns))
+            stamp = ratio_value(mut vm, full, billion)
+        }
+        return send_named(mut vm, time, "__build", [stamp, .Nil])
+    }
     let mode = int_or(fields[0], 0)
     let kind = mode & 61440
     let bytes = fields[1]
     match name {
         "mode" => fields[0], "size" => bytes, "ino" => fields[2], "dev" => fields[3], "nlink" => fields[4],
-        "uid" => fields[5], "gid" => fields[6], "blocks" => fields[7], "rdev" => fields[11],
+        "uid" => fields[5], "gid" => fields[6], "blocks" => fields[7], "rdev" => fields[8],
         "size?" => if bytes == .Int(0) { .Nil } else { bytes },
         "empty?" | "zero?" => boolean(bytes == .Int(0)),
         "exist?" => .True,
@@ -389,10 +475,10 @@ priv fn stat_value(mut vm: Vm, name: str, fields: [Value]) -> Value needs { std.
     }
 }
 
-priv fn stat_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Option<Value> needs { std.sys.Fs } {
-    if !(file_test(name) || (name is "mode" | "ftype" | "ino" | "dev" | "rdev" | "uid" | "gid" | "nlink" | "blocks")) { return .None }
+priv fn stat_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Option<Value> needs { RubyRuntime } {
+    if !(stat_time(name) || file_test(name) || (name is "mode" | "ftype" | "ino" | "dev" | "rdev" | "uid" | "gid" | "nlink" | "blocks")) { return .None }
     if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
-    if vm.heap.cells[id].items.len() < 12 { return .Some(problem(mut vm, "TypeError", "uninitialized File::Stat")) }
+    if vm.heap.cells[id].items.len() < 15 { return .Some(problem(mut vm, "TypeError", "uninitialized File::Stat")) }
     let words = vm.heap.cells[id].items.clone()
     .Some(stat_value(mut vm, name, words))
 }
@@ -400,14 +486,19 @@ priv fn stat_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Option<Val
 priv fn file_query(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let count: u64 = if name == "identical?" { 2 } else { 1 }
     if args.len() != count { return wrong_count(mut vm, args.len(), count) }
-    if name == "stat" && args[0] is .Object(id) && vm.heap.cells[id].klass == vm.file_class {
-        return stream_method(mut vm, id, "stat", [], .Nil)
+    if (name == "stat" || stat_time(name)) && !(args[0] is .String(_)) {
+        let io = if inherits(vm, class_of(vm, args[0]), vm.io_class) { args[0] } else { conversion(mut vm, args[0], "to_io") ?? .Nil }
+        if vm.signal.kind != .Normal { return .Nil }
+        if io is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.io_class) {
+            return stream_method(mut vm, id, name, [], .Nil)
+        }
+        if io != .Nil { return problem(mut vm, "TypeError", "to_io must return IO") }
     }
     let .Some(file) = path_text(mut vm, args[0]) else { return .Nil }
     let follow = !(name is "symlink?" | "lstat" | "ftype")
     let meta = path_stat(file, follow) catch {
         std.sys.IoError { kind, .. } => {
-            if name is "size" | "stat" | "lstat" | "ftype" { return file_problem(mut vm, kind, file) }
+            if stat_time(name) || (name is "size" | "stat" | "lstat" | "ftype") { return file_problem(mut vm, kind, file) }
             return if name == "size?" { .Nil } else { .False }
         }
     }

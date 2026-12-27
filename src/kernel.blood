@@ -120,6 +120,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         if find_method(vm, obj, id).is_some() { return true }
         if native_hidden(vm, obj, id) { return false }
     }
+    if obj is .Object(id) && stat_time(name) && (vm.heap.cells[id].klass == vm.file_class || vm.heap.cells[id].klass == vm.stat_class) { return true }
     if obj is .Object(id) && (input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) { return true }
     if (name is "backtrace" | "backtrace_locations" | "set_backtrace" | "message" | "cause") &&
        obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.exception_class) { return true }
@@ -153,7 +154,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if vm.status_class != NO_SLOT && (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && name == "popen" { return true }
     if (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && (name is "sysopen" | "for_fd" | "open" | "select" | "pipe" | "copy_stream" | "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") { return true }
     if obj == .Class(vm.file_class) && (name is "fnmatch" | "fnmatch?" | "join" | "basename" | "dirname" | "expand_path" | "realpath" | "realdirpath" |
-        "unlink" | "delete" | "rename" | "stat" | "lstat" | "ftype" |
+        "unlink" | "delete" | "rename" | "stat" | "lstat" | "ftype" | "mtime" | "ctime" | "atime" | "utime" | "lutime" |
         "extname" | "split" | "path" | "symlink" | "readlink" | "link" | "absolute_path" | "absolute_path?" | "umask" | "chmod") { return true }
     if obj is .Object(id) && vm.heap.cells[id].klass == vm.dir_class && directory_name(name) { return true }
     if obj == .Class(vm.dir_class) && (name is "glob" | "[]" | "empty?" | "chdir" | "open" | "pwd" | "getwd" | "mkdir" | "rmdir" | "entries" | "each_child" |

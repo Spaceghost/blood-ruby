@@ -806,6 +806,7 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let disk = inherits(vm, vm.heap.cells[id].klass, vm.io_class) && id != vm.stdin
     let recv = Value.Object(id)
     let arg = arg_at(args, 0)
+    if stat_time(name) && !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
     if name == "path" || name == "to_path" {
         if vm.heap.cells[id].flag { return .Nil }
         return string_value(mut vm.heap, vm.heap.cells[id].text.clone())
@@ -867,7 +868,7 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         }
         return problem(mut vm, "IOError", "closed stream")
     }
-    if disk && !state.disk && (name is "fileno" | "stat" | "lstat" | "chmod" | "fsync") {
+    if disk && !state.disk && (name is "fileno" | "stat" | "lstat" | "mtime" | "ctime" | "atime" | "chmod" | "fsync") {
         return problem(mut vm, "IOError", "no descriptor for embedded file")
     }
     match name {
@@ -995,16 +996,20 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
             if eof { return boolean(state.position >= len) }
             return .Int(len.to_i64())
         },
-        "stat" | "lstat" => {
-            let path = vm.heap.cells[id].text.clone()
+        "stat" | "lstat" | "mtime" | "ctime" | "atime" => {
             if name == "lstat" {
+                let path = vm.heap.cells[id].text.clone()
                 let filename = string_value(mut vm.heap, path)
                 return file_query(mut vm, name, [filename])
             }
-            let info = descriptor_stat(state.raw) catch { std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) } }
-            let meta = FileMetadata { info }
-            if (try path_stat(path, true)) is .Ok(other) && other.info.dev == info.dev && other.info.inode == info.inode { meta = other }
-            return .Object(alloc(mut vm.heap, Cell { klass: vm.stat_class, items: stat_words(meta) }))
+            let native = HostFiles.fstat(state.raw) catch { std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) } }
+            let meta = if native is .Some(snapshot) { snapshot } else {
+                let info = descriptor_stat(state.raw) catch { std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) } }
+                FileMetadata { info }
+            }
+            let fields = stat_words(meta)
+            if stat_time(name) { return stat_value(mut vm, name, fields) }
+            return .Object(alloc(mut vm.heap, Cell { klass: vm.stat_class, items: fields }))
         },
         _ => {},
     }

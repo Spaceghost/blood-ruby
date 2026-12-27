@@ -9,6 +9,41 @@ if [[ -x "$cache/ruby/bin/ruby" ]]; then export PATH="$cache/ruby/bin:$PATH"; fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/files.rb" <<'RUBY'
+p [File.respond_to?(:utime), File.respond_to?(:lutime), File.utime(1,2), File.utime(nil,nil)]
+f = "brutime"
+g = "brutime-copy"
+l = "brutime-link"
+File.write(f, "x")
+File.write(g, "y")
+begin
+  File.symlink(f, l)
+  stamp = Time.at(1708967543,987654321,:nanosecond)
+  a = Rational(325092173456789123,1000000000)
+  p File.utime(a,stamp,l,g)
+  stat = File.stat(g)
+  p [File.mtime(l).to_i, File.mtime(f).nsec, File.mtime(g) == stamp,File.atime(f).to_r == a, File.atime(g).nsec]
+  p File.lutime(1,2,l)
+  p [File.lstat(l).atime.to_i, File.lstat(l).mtime.to_i, File.stat(l).mtime == stamp]
+  p File.utime(-1.25, Rational(-1, 10), f)
+  p [File.atime(f).to_i, File.atime(f).nsec, File.mtime(f).to_i, File.mtime(f).nsec]
+  File.open(g) do |io|
+    File.rename(g, "moved")
+    File.write(g, "new inode")
+    File.utime(0, 0, g)
+    p [io.atime.to_r == a, io.mtime == stamp, File.atime(io).to_r == a, io.stat.mtime == stamp]
+    File.unlink("moved")
+    p [io.atime.to_r == a, io.mtime == stamp, io.stat.ino == stat.ino]
+  end
+  p File.utime(nil, nil, g)
+  p [stat.mtime == stamp, File.mtime(g) != stamp]
+  [[nil,1],[1,nil],["12",0],[true,1],[Time.now,Time.now,"missing"],[1],[]].each do |args|
+    begin p File.utime(*args);rescue => e; p e.class; end
+  end
+ensure
+  File.unlink(l) if File.symlink?(l)
+  File.unlink(f, g)
+end
+
 base = Dir.pwd
 Dir.mkdir("nest")
 p Dir.chdir("nest") { |d| [d, Dir.pwd == base + "/nest", File.write("hello", "x")] }

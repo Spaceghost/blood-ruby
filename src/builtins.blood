@@ -142,7 +142,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         if name == "__pipe_records" { return pipe_records(mut vm, id, args) }
         if name == "__pipe_next_record" { return pipe_next_record(mut vm, id, first) }
     }
-    if recv is .Object(id) && (input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) {
+    if recv is .Object(id) && ((stat_time(name) && vm.heap.cells[id].klass == vm.file_class) || input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) {
         return stream_method(mut vm, id, name, args, block)
     }
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.status_class {

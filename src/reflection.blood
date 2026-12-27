@@ -130,13 +130,15 @@ priv fn has_native_names(name: str) -> bool {
 }
 
 priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
-    if !vm.classes[owner].has_native && owner != vm.io_class && owner != vm.stringio_class {
+    if !vm.classes[owner].has_native && owner != vm.io_class && owner != vm.stringio_class && owner != vm.file_class && owner != vm.stat_class {
         let .Class(k) = vm.classes[owner].attached else { return .None }
         if k != vm.io_class && k != vm.file_class && k != vm.dir_class { return .None }
     }
     if name.is_empty() || name.contains(" ") { return .None }
     if !vm.classes[owner].removed_native.is_empty() && vm.code.symbols.lookup(name) is .Some(sym) &&
        vm.classes[owner].removed_native.contains(sym) { return .None }
+    if vm.classes[owner].attached == .Class(vm.file_class) && (name is "utime" | "lutime") { return .Some(.Public) }
+    if stat_time(name) && (owner == vm.file_class || owner == vm.stat_class || vm.classes[owner].attached == .Class(vm.file_class)) { return .Some(.Public) }
     if owner == vm.io_class && name == "inspect" { return .Some(.Public) }
     if (owner == vm.io_class || owner == vm.stringio_class) && stream_name(name, owner == vm.io_class) {
         return .Some(.Public)

@@ -1,0 +1,26 @@
+namespace blood_ruby
+
+test "line breaks continue incomplete class names and superclass expressions" {
+    check_ruby(r##"
+        class Parent; end
+        class Base
+          def self.pick(flag); flag ? Parent : Object; end
+        end
+        class Child < # comment
+          Base.pick(true)
+        end
+        p Child.superclass
+        class <<
+          Child
+          def label; :child; end
+        end
+        p Child.label
+        ["class\nName; end","module\nSpace; end","class ::\nTop; end","class Child < ; Parent; end","class Bad <\nend","class A\n< Parent; end"].each do |code|
+          begin
+            p eval(code)
+          rescue SyntaxError
+            p :syntax
+          end
+        end
+        "##, "Parent\n:child\nnil\nnil\nnil\n:syntax\n:syntax\n:syntax\n")?
+}
