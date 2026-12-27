@@ -8,6 +8,7 @@ priv fn capture_name(mut p: Parser, move text: str, line: u64) -> u64 fails { Sy
         fail unexpected(p, "local variable in pattern")
     }
     let a = add_node(mut p, Node { k: .Name, line, text })
+    mark_local(mut p, a)
     add_node(mut p, Node { k: .Capture, line, a })
 }
 

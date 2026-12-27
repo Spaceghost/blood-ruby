@@ -33,6 +33,47 @@ priv struct Parser {
     block_default: u64 = 0
     lambda_default: u64 = 0
     begin_depth: u64 = 0
+    // Bare names need a lexical decision before the compiler assigns registers.
+    locals: Vec<str> = []
+    scope: CommandScope = CommandScope {}
+}
+
+@derive(Copy)
+priv struct CommandScope {
+    floor: u64 = 0
+    numbered: bool = false
+}
+
+priv fn enter_body(mut p: Parser) -> CommandScope {
+    let saved = p.scope
+    p.scope = CommandScope { floor: p.locals.len() }
+    saved
+}
+
+priv fn leave_body(mut p: Parser, outer: CommandScope) {
+    p.locals.truncate(p.scope.floor)
+    p.scope = outer
+}
+
+priv fn mark_local(mut p: Parser, id: u64) {
+    if p.nodes[id].k == .Name { p.locals.push(p.nodes[id].text.clone()) }
+}
+
+priv fn numbered_name(name: str) -> bool {
+    name.len() == 2 && name.byte(0) == '_' && name.byte(1) >= '1' && name.byte(1) <= '9'
+}
+
+// After a local, `n **x` is exponentiation, `n *x` multiplication,
+// and `n [x]` indexing. After a method these start command arguments.
+priv fn local_operator(p: Parser, name: str) -> bool {
+    if kind(p) != .Op || !(p.tokens[p.pos].s is "**" | "*" | "&" | "+" | "-" | "[") { return false }
+    if p.scope.numbered && numbered_name(name) { return true }
+    let i = p.locals.len()
+    while i > p.scope.floor {
+        i -= 1
+        if p.locals[i] == name { return true }
+    }
+    false
 }
 
 priv fn add_node(mut p: Parser, move n: Node) -> u64 {
@@ -169,10 +210,12 @@ priv fn statement(mut p: Parser) -> u64 fails { Syntax } {
     }
     let start = p.pos
     let size = p.nodes.len()
+    let locals = p.locals.len()
     let id = expression(mut p, 0, true)?
     if at(p, ",") && (p.nodes[id].k is .Send | .Const) {
         p.pos = start
         p.nodes.truncate(size)
+        p.locals.truncate(locals)
         let targets = pattern_list(mut p, "=", 0)?
         expect(mut p, "=")?
         let values = comma_values(mut p)?
@@ -235,6 +278,9 @@ priv fn pattern_list(mut p: Parser, close: str, depth: u64) -> u64 fails { Synta
                 list.push(dest)
             }
         }
+        let id = list[list.len() - 1]
+        let target = if p.nodes[id].k == .Splat { p.nodes[id].a } else { id }
+        mark_local(mut p, target)
         if !accept(mut p, ",") { break }
         newlines(mut p)
     }
@@ -325,7 +371,7 @@ priv fn command_arg(p: Parser) -> bool {
     }
     if kind(p) is .Text | .Head | .Regexp | .Integer | .Real | .Rational | .Ivar | .Global { return true }
     if at(p, "[") || at(p, "(") || at(p, "!") || at(p, "~") || at(p, "->") || at(p, "::") { return true }
-    if at(p, "-") || at(p, "+") || at(p, ":") || at(p, "*") || at(p, "&") {
+    if at(p, "-") || at(p, "+") || at(p, ":") || at(p, "*") || at(p, "**") || at(p, "&") {
         return !p.tokens[p.pos + 1].space && p.tokens[p.pos + 1].kind != .Newline
     }
     false
@@ -520,6 +566,7 @@ priv fn expression(mut p: Parser, min_bp: u64, allow_do: bool) -> u64 fails { Sy
             let no = expression(mut p, 3, allow_do)?
             left = add_node(mut p, Node { k: .If, line, a: left, b: yes, c: no })
         } else {
+            if bp == 4 { mark_local(mut p, left) }
             let next_bp = if bp == 4 || bp == 17 { bp } else { bp + 1 }
             let right = if bp == 4 && at(p, "*") { comma_values(mut p)? }
                         else if bp == 6 && (at(p, ")") || at(p, "]") || at(p, ",") || at(p, "}") ||

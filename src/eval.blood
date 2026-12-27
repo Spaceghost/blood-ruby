@@ -55,7 +55,11 @@ priv fn binding_locals(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
 // Compile into the current program so methods and closures created by eval
 // keep valid function and symbol IDs after the evaluated expression returns.
 priv fn compile_eval(mut program: Program, source: str, outer: Builder, path: str, line0: i64) -> u64 fails { Syntax } {
-    let nodes = parse(source)?
+    let locals = outer.locals.clone()
+    for scope in outer.parents {
+        for name in scope { locals.push(name.clone()) }
+    }
+    let nodes = parse_with_locals(source, RubyOptions {}, locals)?
     let body = nodes.len() - 1
     nodes.push(Node { k: .Block, line: 1, a: body, text: "<eval>" })
     if line0 != 1 {

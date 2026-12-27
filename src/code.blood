@@ -180,7 +180,7 @@ priv fn gather(mut b: Builder, nodes: Vec<Node>, id: u64, depth: u64) fails { Sy
         },
         .Name => {
             if n.text == "it" { b.implicit_it = true }
-            if n.text.len() == 2 && n.text.byte(0) == '_' && n.text.byte(1) >= '1' && n.text.byte(1) <= '9' {
+            if numbered_name(n.text) {
                 b.implicit = std.num.max(b.implicit, n.text.byte(1).to_u64() - 48)
             }
         },

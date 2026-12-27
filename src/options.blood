@@ -151,7 +151,11 @@ priv fn separator_switch(mut opts: RubyOptions, text: str, start: u64) -> u64 {
 // accidental source line shifts, or evaluation per record. BEGIN remains
 // outside the loop, while next, redo and break use their normal targets.
 priv fn input_program(source: str, opts: RubyOptions) -> Vec<Node> fails { Syntax } {
-    let p = Parser { tokens: lex(source)? }
+    parse_with_locals(source, opts, [])?
+}
+
+priv fn parse_with_locals(source: str, opts: RubyOptions, move locals: Vec<str>) -> Vec<Node> fails { Syntax } {
+    let p = Parser { tokens: lex(source)?, locals }
     let _ = add_node(mut p, Node { k: .Nil, line: 1 })
     let root = statement_list(mut p)?
     if kind(p) != .Eof { fail unexpected(p, "end of input") }

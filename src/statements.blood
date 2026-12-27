@@ -44,6 +44,7 @@ priv fn parse_loop(mut p: Parser) -> u64 fails { Syntax } {
         target = if at_offset(p, 1, ",") || at(p, "*") || at(p, "(") {
             pattern_list(mut p, "in", 0)?
         } else { variable(mut p)? }
+        mark_local(mut p, target)
         expect(mut p, "in")?
     }
     let cond = expression(mut p, 1, false)?
@@ -108,6 +109,7 @@ priv fn protected_body(mut p: Parser) -> u64 fails { Syntax } {
             }
         }
         let var: u64 = if accept(mut p, "=>") { variable(mut p)? } else { 0 }
+        mark_local(mut p, var)
         header_end(mut p, "then")?
         let arm = statement_list(mut p)?
         arms.push(add_node(mut p, Node { k: .Rescue, line: at_line, a: arm, b: var, list: kinds }))
@@ -162,6 +164,7 @@ priv fn params(mut p: Parser, close: str) -> Vec<u64> fails { Syntax } {
             newlines(mut p)
             default_id = param_default(mut p, close)?
         }
+        p.locals.push(text.clone())
         list.push(add_node(mut p, Node { k: .Param, text, line, a: default_id, b: mode }))
         if !accept(mut p, ",") { break }
         newlines(mut p)
@@ -188,6 +191,7 @@ priv fn parse_def(mut p: Parser) -> u64 fails { Syntax } {
         p.pos += 1
     }
     let text = declaration_name(mut p)?
+    let outer = enter_body(mut p)
     let list: Vec<u64> = []
     let parens = accept(mut p, "(")
     if parens {
@@ -203,6 +207,7 @@ priv fn parse_def(mut p: Parser) -> u64 fails { Syntax } {
         body = protected_body(mut p)?
         expect(mut p, "end")?
     }
+    leave_body(mut p, outer)
     add_node(mut p, Node { k: .Def, line, text, a: body, b: singleton, c: receiver, list })
 }
 
@@ -213,7 +218,9 @@ priv fn parse_class(mut p: Parser) -> u64 fails { Syntax } {
     if k == .Class && accept(mut p, "<<") {
         let obj = expression(mut p, 1, true)?
         if !separator(p) { fail unexpected(p, "newline after singleton class") }
+        let outer = enter_body(mut p)
         let body = protected_body(mut p)?
+        leave_body(mut p, outer)
         expect(mut p, "end")?
         return add_node(mut p, Node { k, text: "<<", line, a: body, b: obj })
     }
@@ -232,13 +239,17 @@ priv fn parse_class(mut p: Parser) -> u64 fails { Syntax } {
         text.push(token_text(mut p))
     }
     let parent: u64 = if k == .Class && accept(mut p, "<") { expression(mut p, 1, true)? } else { 0 }
+    let outer = enter_body(mut p)
     let body = protected_body(mut p)?
+    leave_body(mut p, outer)
     expect(mut p, "end")?
     add_node(mut p, Node { k, text, line, a: body, b: parent, c: namespace_expr })
 }
 
 priv fn parse_block(mut p: Parser) -> u64 fails { Syntax } {
     let line = here(p)
+    let locals = p.locals.len()
+    let outer = p.scope
     let braces = accept(mut p, "{")
     if !braces { expect(mut p, "do")? }
     newlines(mut p)
@@ -252,7 +263,10 @@ priv fn parse_block(mut p: Parser) -> u64 fails { Syntax } {
         text = "||"
         p.pos += 1
     }
+    p.scope.numbered = text.is_empty() && list.is_empty()
     let body = if braces { statement_list(mut p)? } else { protected_body(mut p)? }
+    p.scope = outer
+    p.locals.truncate(locals)
     expect(mut p, if braces { "}" } else { "end" })?
     add_node(mut p, Node { k: .Block, line, list, text, a: body })
 }
@@ -329,10 +343,12 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
         return add_node(mut p, Node { k: .Symbol, line, text, raw, unicode })
     }
     if accept(mut p, "->") {
+        let locals = p.locals.len()
         let args: Vec<u64> = []
         if accept(mut p, "(") { args = params(mut p, ")")? }
         else if !at(p, "{") && !at(p, "do") { args = params(mut p, "->")? }
         let block = parse_block(mut p)?
+        p.locals.truncate(locals)
         p.nodes[block].list = args
         return add_node(mut p, Node { k: .Send, line, text: "lambda", b: block })
     }
@@ -421,7 +437,8 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
         "super" => .Super,
         _ => if is_const(text) { .Const } else { .Name },
     }
-    if k == .Yield || k == .Super || ((k == .Name || k == .Const) && (at(p, "(") || command_arg(p))) {
+    if k == .Yield || k == .Super || ((k == .Name || k == .Const) &&
+       (at(p, "(") || (command_arg(p) && (k == .Const || !local_operator(p, text))))) {
         let implicit: u64 = if k == .Super && !at(p, "(") && !command_arg(p) { 1 } else { 0 }
         let list = call_args(mut p)?
         if k == .Name || k == .Const { k = .Send }

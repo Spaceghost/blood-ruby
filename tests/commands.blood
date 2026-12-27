@@ -23,3 +23,75 @@ test "rescue outside a command call does not feed its result back as an argument
         record 0 and fail_now rescue record :after
         "##, ":outer\n[:second]\n[:keyword]\n[:rest]\n[:block]\n[:nested]\n[:ternary]\n:recovered\n[:group]\n[:inside, 2]\n[0]\n[:after]\n")?
 }
+test "keyword splats after a bare or qualified method bind to that call" {
+    check_ruby(r##"
+        def log(*args, **opts)
+          p [args, opts.keys, opts.values]
+        end
+        opts = {first: 1, last: 3}
+        log **opts
+        log :start, **opts
+        self.log **{x: 2}
+        log **raise("bad") rescue p :fallback
+        def forward(**kw)
+          log **kw
+        end
+        forward(a: 4)
+        def pair(x, y = x **2)
+          x *y
+        end
+        p pair(3)
+        "##, "[[], [:first, :last], [1, 3]]\n[[:start], [:first, :last], [1, 3]]\n[[], [:x], [2]]\n:fallback\n[[], [:a], [4]]\n27\n")?
+}
+test "earlier declarations resolve whitespace-sensitive operators and subscripts" {
+    check_ruby(r##"
+        def score(*args)
+          10 + args.length
+        end
+        p score -1
+        score = 7
+        n = 3
+        p [score -1, score +1, score **n, score *n, score &n]
+        p score(-1)
+        p self.score -1
+        values = [1, 2]
+        values [0] = 5
+        p values [0]
+        x, *rest = [4, 5, 6]
+        p x *rest [0]
+        p eval("score -1", binding)
+        p [2,3].map { _1 **2 }
+        p [2,3].map { |j| j +n }
+        p ->(n) { n **2 }.call(4)
+        for num in [6]; p num -n; end
+        [9, 2] => [a, b]
+        p a **b
+        begin
+          raise "oops"
+        rescue => err
+          p err.message
+        end
+        "##, "11\n[6, 8, 343, 21, 3]\n11\n11\n5\n20\n6\n[4, 9]\n[5, 6]\n16\n3\n81\n\"oops\"\n")?
+}
+test "block bindings expire and method and class bodies start with their own locals" {
+    check_ruby(r##"
+        def mode(*args)
+          args
+        end
+        p [2].map { |mode| temp = 5; [mode +1, temp -1] }
+        p mode +1
+        p ->(mode) { mode *3 }.call(5)
+        p mode -1
+        mode = 6
+        def nested
+          mode +1
+        end
+        p nested
+        class C
+          p mode -1
+        end
+        p mode +1
+        p [1].map { [mode -1, eval("mode *2")] }
+        p mode *2
+        "##, "[[3, 4]]\n[1]\n15\n[-1]\n[1]\n[-1]\n7\n[[5, 12]]\n12\n")?
+}
