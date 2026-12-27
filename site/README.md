@@ -41,11 +41,13 @@ The site verifies every package against `results/components.json`. The chart
 can link directly to a workload, for example
 [`titleize` on JRuby](https://spacegho.st/blood-ruby?engine=jruby&workload=titleize#activesupport).
 
-The announcement is pinned to the v0.2.0 edit. The build verifies the video
-against `site/film.sha256`, reusing the release file in `film/out/` or
-`site/dist/files/` when available. A clean build downloads that asset from
-the project's GitHub release. The [film guide](../film/README.md) covers
-rendering a new edit. With H.264 and AAC support in Chrome, run
+The announcement uses v0.10.0 measurements. Its [Ruby program](public/film/announce.rb.txt)
+uses Blood Motion and Bloodshot. Use the matching results from the v0.10.0
+tag to reproduce the titles. The [original film guide](../film/README.md)
+describes the earlier v0.2.0 edit. The build verifies the current film, portrait
+cut and original MP4 against `site/film.sha256`. It reuses cached copies in
+`site/dist/files/` or `film/out/` or downloads each missing cut from its
+GitHub release. With H.264 and AAC support in Chrome, run
 `SLOW_DATA=1 node site/test-film.mjs` to check the fragment target, six
 chapter jumps, all captions and the absence of an automatic video request.
 

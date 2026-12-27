@@ -153,22 +153,24 @@ async function load() {
   chart(await response.json())
 }
 
-const copy = $('assay-copy')
-if (navigator.clipboard) {
+for (const copy of document.querySelectorAll('#gems [data-copy], #assay-copy')) {
+  if (!navigator.clipboard) continue
+  const source = $(copy.dataset.copy)
+  const label = copy.textContent
   copy.hidden = false
   copy.addEventListener('click',async()=>{
     try {
-      await navigator.clipboard.writeText($('assay-source').textContent+'\n')
+      await navigator.clipboard.writeText(source.textContent+'\n')
       copy.textContent = 'Copied'
     } catch {
       const range = document.createRange()
-      range.selectNodeContents($('assay-source'))
+      range.selectNodeContents(source)
       const selection = getSelection()
       selection.removeAllRanges()
       selection.addRange(range)
       copy.textContent = 'Selected for copying'
     }
-    setTimeout(()=>{copy.textContent='Copy Gemfile block'},2000)
+    setTimeout(()=>{copy.textContent=label},2000)
   })
 }
 export const ready = load().catch(()=>{

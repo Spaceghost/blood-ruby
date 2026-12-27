@@ -1,6 +1,6 @@
 // A canvas renderer for browsers without WebGL2. Intersect the very same
 // cutting planes as the ray tracer so rotation and perspective stay intact.
-import {facets,rotation} from './optics.js'
+import {cycleSeconds,facets,rotation} from './optics.js'
 
 const dot = (a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
 const cross = (a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
@@ -61,11 +61,12 @@ export function drawCut(canvas) {
     const scale=canvas.width/(2*lens[0])
     ctx.setTransform(scale,0,0,scale,canvas.width/2,canvas.height/2)
     ctx.clearRect(-2,-2,4,4)
+    const phase=time*tau/cycleSeconds
     const beads=front=>{
       for(let i=0;i<96;i++){
-        const a=i*2.4-time*.39
-        const r=1.08+.083*Math.sin(i*93+time*2)
-        const p=turn([r*Math.cos(a),.16*Math.cos(i*551+time),r*Math.sin(a)])
+        const a=i*2.4-2*phase
+        const r=1.08+.083*Math.sin(i*93+10*phase)
+        const p=turn([r*Math.cos(a),.16*Math.cos(i*551+5*phase),r*Math.sin(a)])
         if((p[2]>0)!==front) continue
         const [x,y]=project(p)
         drop(ctx,x,y,.005+.038*Math.pow(.5+.5*Math.sin(i*3282),5),1.2+.9*Math.cos(i)**2,lean-a)
@@ -74,8 +75,9 @@ export function drawCut(canvas) {
     beads(false)
     const tip=project(turn([0,-1.039,0]))
     for(let i=0;i<6;i++){
-      const t=(time*.85+i*.167)%1
-      const radius=.052*(1-t)*(.85+.15*Math.cos(i))
+      const t=(time*28/cycleSeconds+i/6)%1
+      const radius=.052*(1-t)*(.85+.15*Math.cos(i))*clamp(t*7)
+      if (radius<.0001) continue
       drop(ctx,tip[0]+Math.sin(i*71)*t*.25,tip[1]+1.82*t*t,radius,1+2*t,.11*Math.sin(i))
     }
     const light=unit([-.47+lamp,.84,.58])

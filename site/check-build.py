@@ -132,11 +132,18 @@ for line in (root / "site/gem-history.sha256").read_text().splitlines():
 for gem, expected in gems.items():
     for path in (files / gem, dist / "gems" / gem):
         check(digest(path.read_bytes()) == expected, str(path))
-movie_hash, movie = (root / "site/film.sha256").read_text().split()
-check(digest((files / movie).read_bytes()) == movie_hash, movie)
-size = (files / movie).stat().st_size
-check(size < 25 * 1024 * 1024, "movie size")
-check(f"'/files/{movie}':{size}" in (root / "site/worker.js").read_text(), "Worker movie size")
+movies = {}
+for line in (root / "site/film.sha256").read_text().splitlines():
+    movie_hash, movie = line.split()
+    check(movie not in movies, "duplicate film")
+    movies[movie] = movie_hash
+    check(digest((files / movie).read_bytes()) == movie_hash, movie)
+    size = (files / movie).stat().st_size
+    check(size < 25 * 1024 * 1024, "movie size")
+    check(f"'/files/{movie}':{size}" in (root / "site/worker.js").read_text(), "Worker movie size")
+check(set(movies) == {path.name for path in files.glob("*.mp4")}, "film inventory")
+check((dist / "film/announce.rb.txt").read_bytes() ==
+      (root / "site/public/film/announce.rb.txt").read_bytes(), "film recipe")
 public = root / "site/public"
 for asset in public.rglob("*"):
     if asset.is_file():
@@ -159,7 +166,7 @@ with tarfile.open(files / "blood-ruby-src.tar.gz") as source:
                  "tools/benchmark-append.rb", "tools/compare-append.py", "docs/components.md",
                  "tools/compare-components.py", "motion/blood-motion.gemspec",
                  "motion/lib/blood_motion/scene.rb", "motion/test/test_motion.rb", "film/announce.rb",
-                 "film/contact.flac", "film/plates.sh", "site/public/optics.js", "tools/live.py", *rails["gems"].keys()):
+                 "film/contact.flac", "film/plates.sh", "site/public/film/announce.rb.txt", "site/public/optics.js", "tools/live.py", *rails["gems"].keys()):
         if path.endswith(".gem"):
             path = path.rsplit("-", 1)[0] + ".gemspec"
         check(source.extractfile("blood-ruby/" + path).read() == (root / path).read_bytes(), path)

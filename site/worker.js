@@ -4,7 +4,7 @@ const types = {
   ico:'image/x-icon', webmanifest:'application/manifest+json',
   wasm: 'application/wasm', webp: 'image/webp', mp4: 'video/mp4',
   gem: 'application/octet-stream', gz: 'application/gzip',
-  js: 'text/javascript; charset=utf-8', vtt: 'text/vtt; charset=utf-8'
+  txt: 'text/plain; charset=utf-8', js: 'text/javascript; charset=utf-8', vtt: 'text/vtt; charset=utf-8'
 }
 const policy = [
   "default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'",
@@ -37,7 +37,11 @@ async function copySpan(body,destination,start,end) {
 
 // The binding can omit Content-Length on an otherwise fixed-size stream.
 // Keep the pinned release length in sync with site/check-build.py.
-const movieSizes={'/files/blood-ruby-0.2.0.mp4':22705488}
+const movieSizes={
+  '/files/blood-ruby-0.10.0.mp4':21805383,
+  '/files/blood-ruby-0.10.0-portrait.mp4':10401005,
+  '/files/blood-ruby-0.2.0.mp4':22705488
+}
 
 function movie(request,response,path) {
   const {headers,body}=response

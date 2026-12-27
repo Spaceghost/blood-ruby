@@ -5,8 +5,16 @@ import {ready as components} from './components.js'
 
 // Restoring a fragment before the charts expand leaves deep links a
 // screen above the target. Only reposition on first load, before user input.
+function openPackage() {
+  const item=document.getElementById(location.hash.slice(1))
+  if (item?.matches('#gems details')) {
+    item.open=true
+    return item
+  }
+}
+addEventListener('hashchange',openPackage)
 const hash=location.hash
-if(['#film','#rubyspec','#rails','#activesupport','#build'].includes(hash)){
+if(openPackage() || ['#gems','#film','#rubyspec','#rails','#activesupport','#build'].includes(hash)){
   const stop=new AbortController()
   const cancel=()=>stop.abort()
   for(const event of ['wheel','pointerdown','touchstart','keydown','hashchange'])

@@ -7,7 +7,7 @@ An experimental Ruby interpreter written in [Blood](https://blood-lang.org/).
 Both builds execute the same register bytecode. No installed Ruby is needed to run them.
 
 [Watch the announcement](https://spacegho.st/blood-ruby#film) ·
-[Read the Ruby behind the film](film/README.md) ·
+[Read the Ruby behind the film](site/public/film/announce.rb.txt) ·
 [Replay the latest benchmarks](https://spacegho.st/blood-ruby/live.html) ·
 [Check RubySpec coverage](results/rubyspec.md)
 

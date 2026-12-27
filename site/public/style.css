@@ -57,7 +57,7 @@ code,pre{font-family:var(--mono)}
 .art{position:absolute;inset:-8%;background:transparent}
 #crystal{width:100%;height:100%;cursor:grab;touch-action:pan-y;display:block;outline-offset:-14px}
 #crystal:active{cursor:grabbing}
-.gem-shadow{position:absolute;width:62%;bottom:7%;left:21%;height:6%;background:radial-gradient(ellipse closest-side,#d5142e66 0%,#ba0c2030 33%,transparent 98%);filter:blur(8px)}
+.gem-shadow{position:absolute;inset:58% 11% 0 19%;background:radial-gradient(ellipse closest-side,#d5142e20,transparent 100%);pointer-events:none}
 figcaption{position:absolute;bottom:-26px;display:flex;justify-content:space-between;left:0;right:0}
 figcaption.micro{font-size:10px;letter-spacing:.09em}
 .motion{letter-spacing:.08em;text-transform:uppercase;padding:8px 0;margin:-8px 0}
@@ -339,7 +339,7 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
   .assay-install pre{border:0;padding:0}
   .assay-axis{font-size:9px;letter-spacing:0}
 }
-@media(max-width:700px){nav a[href="#activesupport"]{display:none}}
+@media(max-width:700px){nav a[href="#film"]{display:none}}
 @media(max-width:440px){#components-title{font-size:11.7vw}.assay-axis{font-size:8px}.assay-controls .tabs{gap:16px}}
 /* One printed mark per RubySpec file. */
 .spec-controls,.spec-pick:not([hidden]),.spec-step,.spec-key{display:flex;align-items:center;justify-content:space-between;gap:20px}
@@ -440,3 +440,45 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
   .spec-key button{gap:.45em;min-height:34px}
 }
 @media(max-width:385px){.spec-totals table{font-size:11px}.spec-controls .tabs{gap:10px;font-size:10px}nav{gap:9px}}
+
+/* A six-entry directory. Installation and examples work without JavaScript. */
+#gems-title span,.package[open] .package-index,.package summary:hover strong{color:var(--red)}
+.package{padding:0;border:0;border-top:1px solid var(--rule)}
+.package:last-of-type{border-bottom:1px solid var(--rule)}
+.package summary{display:grid;align-items:center;grid-template-columns:11% 29% 1fr 32px;gap:1.5%;padding:23px 0;list-style:none}
+.package summary::-webkit-details-marker{display:none}
+.package summary::after{content:"+";color:var(--red);font:26px/1 var(--mono);text-align:right}
+.package[open] summary::after{content:"−"}
+.package summary strong{font:400 clamp(24px,2.65vw,41px)/1.12 var(--display);text-transform:uppercase;letter-spacing:-.01em}
+.package .purpose,.package p{font-size:clamp(13px,1.07vw,15px);color:var(--muted)}
+.package-info{display:grid;grid-template-columns:41% minmax(0,1fr);gap:6%;padding:10px 0 36px 12.5%}
+.package-info code,#gems .hint code{color:var(--paper);overflow-wrap:anywhere}
+.package-info .links{gap:8px 20px;margin-top:18px}
+.package-code{background:#151110;border-left:3px solid var(--red);padding:17px 24px 22px;align-self:start}
+.package-tools{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.package-tools.native{border-top:1px dashed var(--rule);margin-top:17px;padding-top:13px}
+.package-tools button{color:var(--paper);font-size:12px}
+.package-tools button:hover{color:var(--red)}
+.package-tools button[hidden]{display:none}
+.package-code pre{font-size:clamp(12px,1vw,14px);line-height:1.65;margin:9px 0 0}
+.package-code pre:first-of-type{border-bottom:1px dashed var(--rule);padding-bottom:17px;margin-bottom:16px}
+#gems .hint{max-width:98ch;margin-top:26px}
+@media(max-width:950px){
+  .package-info{padding-left:0;grid-template-columns:38% minmax(0,1fr);gap:4%}
+  .package summary{grid-template-columns:13% 28% 1fr 24px}
+  .package-index{letter-spacing:0}
+  .package-code{padding:15px}
+  .wide-break{display:none}
+}
+@media(max-width:700px){
+  .package summary{grid-template-columns:1fr auto 22px;gap:9px 12px;padding:19px 0}
+  .package summary strong{grid-column:1;grid-row:1;font-size:28px}
+  .package-index{grid-column:2;grid-row:1}
+  .package summary::after{grid-column:3;grid-row:1}
+  .package .purpose{grid-column:1/-1}
+  .package-info{display:block;padding:0 0 24px}
+  .package-code{margin-top:20px}
+  .package-info .links{margin-top:12px}
+  .package p{margin-top:6px}
+}
+@media(max-width:380px){.package-index{display:none}.package summary strong{grid-column:1/3}}

@@ -41,9 +41,9 @@ if (!gl) render = (await import('./cut.js')).drawCut(canvas)
     frame = null
     if (!visible || document.hidden || gl?.isContextLost()) return
     const dt = then == null ? 0 : now-then
-    if (dt && dt<32 && !drag && playing) return redraw()
+    if (dt && dt<15 && !drag && playing) return redraw()
     then = now
-    if (playing && !drag) time += Math.min(100,dt)*.001
+    if (playing && !drag) time += Math.min(34,dt)*.001
     const view = pose(time)
     view.tilt += tilt
     view.azimuth += angle

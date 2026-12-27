@@ -33,7 +33,7 @@ try{
   }
   const supported=await video.evaluate(v=>v.canPlayType('video/mp4; codecs="avc1.64002A, mp4a.40.2"'))
   assert(supported,'Use a browser with H.264/AAC support to check playback')
-  for(const at of [20,8,32,12,28,0]){
+  for(const at of [20,8,4,12,24,0]){
     await page.click(`.chapters [data-time="${at}"]`)
     await page.waitForFunction(t=>{
       const v=document.getElementById('announcement')
@@ -46,22 +46,24 @@ try{
     v.textTracks[0].mode='showing'
     return [v.videoWidth,v.videoHeight,v.duration]
   })
-  assert.deepEqual(data,[1920,1080,40])
-  await page.waitForFunction(()=>document.getElementById('announcement').textTracks[0].cues?.length===11)
+  assert.deepEqual(data,[1920,1080,32])
+  await page.waitForFunction(()=>document.getElementById('announcement').textTracks[0].cues?.length===9)
   assert.deepEqual(await video.evaluate(v=>{
     const cues=Array.from(v.textTracks[0].cues)
     return [cues[0].startTime,cues.at(-1).endTime,cues.every((c,i)=>!i||cues[i-1].endTime===c.startTime)]
-  }),[0,40,true])
+  }),[0,32,true])
   if(new URL(base).hostname==='spacegho.st'){
-    const src=new URL('files/blood-ruby-0.2.0.mp4',base.replace(/\/?$/,'/')).href
-    const range=await page.request.get(src,{headers:{Range:'bytes=51672-53671'}})
-    assert.equal(range.status(),206)
-    assert.equal(range.headers()['content-range'],'bytes 51672-53671/22705488')
-    assert.equal((await range.body()).length,2000)
+    for (const [cut,size] of [['0.10.0',21805383],['0.10.0-portrait',10401005],['0.2.0',22705488]]) {
+      const src=new URL('files/blood-ruby-'+cut+'.mp4',base.replace(/\/?$/,'/')).href
+      const range=await page.request.get(src,{headers:{Range:'bytes=51672-53671'}})
+      assert.equal(range.status(),206)
+      assert.equal(range.headers()['content-range'],'bytes 51672-53671/'+size)
+      assert.equal((await range.body()).length,2000)
+    }
   }
   assert.deepEqual(errors,[])
   assert(videos.length)
-  console.log('Verified six chapter seeks, 11 cues and 40 seconds of 1080p video',base,videos)
+  console.log('Verified six chapter seeks, 9 cues and 32 seconds of 1080p video',base,videos)
 } finally {
   await browser.close()
 }

@@ -30,8 +30,11 @@ export function rotation(tilt, azimuth, lean) {
   ])
 }
 
-// The same pose recurs after one turn of the eightfold-symmetric cut.
+// One full revolution, two spray orbits and eight drips. Wrap before
+// sending seconds to the GPU so long-running tabs keep sub-frame precision.
+export const cycleSeconds = 32
 export function pose(t=0) {
+  t %= cycleSeconds
   const a = t * Math.PI / 8
   return {
     tilt: .247 + .054 * Math.cos(a),
@@ -215,7 +218,8 @@ float fuse(float a, float b, float k) {
   return min(a,b)-h*h*k*.25;
 }
 struct Drip {
-  float neck;
+  float growth;
+  float pinch;
   float lengthY;
   float size;
   float elongation;
@@ -224,30 +228,49 @@ struct Drip {
 };
 Drip grow(float time) {
   float p = mod(time+2.44,4.);
-  float flow = min(1.,p/2.59);
+  float flow = smoothstep(0.,2.59,p);
   float pinch = sat((p-2.37)/.57);
   float fly = max(0.,p-2.94);
-  float neck = .071*pow(1.-pinch,.67);
   float dy = .015 + .13*flow*flow + .164*pinch*pinch + .575*fly + 2.52*fly*fly;
   float size = .024+.079*flow;
-  float stretch = 1.+.27*pinch*exp(-6.*fly)*cos(36.*fly);
-  return Drip(neck,dy,size,stretch,.162+.28*fly+2.28*fly*fly,fly);
+  float stretch = 1.+.18*smoothstep(0.,1.,pinch)*(1.+16.*fly)*exp(-16.*fly)*cos(25.*fly);
+  return Drip(smoothstep(0.,.92,p),pinch,dy,size,stretch,.162+.28*fly+2.28*fly*fly,fly);
+}
+// A tangent joins the small crown to the belly without a seam in the
+// reflected light. Measure along the common normal between the two arcs.
+float pear(vec2 p, float height, float crown, float radius) {
+  float slope = (radius-crown)/height;
+  if (slope>=1.) return length(p-vec2(0.,height))-radius;
+  float side = sqrt(1.-slope*slope);
+  float along = dot(p,vec2(slope,side));
+  if (along<0.) return length(p)-crown;
+  if (along>height*side) return length(p-vec2(0.,height))-radius;
+  float u = along/(height*side);
+  float waist = .042*height*side*side*side*sq(4.*u*(1.-u));
+  return dot(p,vec2(side,-slope))-crown+waist;
 }
 float liquidSurface(vec3 q, Drip d) {
   float r = length(q.xz);
   float y = -q.y;
-  // Residual film at the point, and a narrow column between the two lobes.
-  float cap = length(vec2(r,y+.025))-.088;
-  float mid = clamp(y,0.,max(.001,d.lengthY));
-  float shape = d.neck*(.56+1.83*sq(mid/d.lengthY-.52));
-  float thread = length(vec2(r,y-mid))-shape;
-  float bulb = length(vec2(r*sqrt(d.elongation),(y-d.lengthY)/d.elongation)) - d.size;
-  if (d.seconds<=0.) {
-    return fuse(fuse(cap,thread,.04),bulb,.044);
-  }
-  float extra = min(.019,d.seconds*.135);
-  float tail = length(vec2(r,y-d.satellite))-extra;
-  return fuse(cap,min(bulb,tail),.017);
+  float cap = length(vec2(r,y+.012))-.034;
+  float pull = smoothstep(.14,1.,d.pinch);
+  float crown = mix(.033,.008,pull);
+  float h = (d.lengthY-.153*pull)/d.elongation;
+  // After release, draw the point back into the drop under surface tension.
+  h = mix(fuse(h,.134,.014),.8*d.size,smoothstep(0.,.21,d.seconds));
+  vec2 local = vec2(r*sqrt(d.elongation),(y-d.lengthY)/d.elongation+h);
+  // At wrap the old bulb is below the frame. Start the new one inside
+  // the permanent meniscus, with no change to its outline or normals.
+  float seed = .085*(1.-d.growth);
+  float bulb = pear(local,h,crown,d.size)+seed;
+  // Pull the filament back into the tip instead of deleting it at release.
+  float recoil = smoothstep(0.,.085,d.seconds);
+  float neck = crown*(1.-.64*smoothstep(.82,1.,d.pinch));
+  float endY = .153*pull*(1.-recoil);
+  float thread = length(vec2(r,y-clamp(y,0.,endY)))-neck+seed+.042*smoothstep(.84,1.,recoil);
+  float liquid = fuse(fuse(cap,thread,.019),bulb,.024);
+  float tail = length(vec2(r,y-d.satellite))-.014*smoothstep(0.,.14,d.seconds);
+  return d.seconds>0. ? min(liquid,tail) : liquid;
 }
 vec3 pendant(vec3 ray, vec3 root, out float depth) {
   Drip drop = grow(light.w);

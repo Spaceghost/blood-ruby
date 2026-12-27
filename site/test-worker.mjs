@@ -57,10 +57,12 @@ for(const root of ['blood.rb','blood-ruby']){
 console.log('Checked single ranges, suffixes, If-Range, invalid offsets and full responses on both roots')
 // Production Workers can know the asset length only after returning a
 // response. The pinned file must support ranges in that case as well.
-const short=new Request('https://spacegho.st/blood.rb/files/blood-ruby-0.2.0.mp4',{
-  headers:{Range:'bytes=1-3'}
-})
-const noLength=await worker.fetch(short,{ASSETS:{fetch(){return new Response('hello')}}})
-assert.equal(noLength.status,206)
-assert.equal(noLength.headers.get('Content-Range'),'bytes 1-3/22705488')
-assert.equal(await noLength.text(),'ell')
+for (const [cut,size] of [['0.2.0',22705488],['0.10.0',21805383],['0.10.0-portrait',10401005]]) {
+  const short=new Request('https://spacegho.st/blood.rb/files/blood-ruby-'+cut+'.mp4',{
+    headers:{Range:'bytes=1-3'}
+  })
+  const noLength=await worker.fetch(short,{ASSETS:{fetch(){return new Response('hello')}}})
+  assert.equal(noLength.status,206)
+  assert.equal(noLength.headers.get('Content-Range'),'bytes 1-3/'+size)
+  assert.equal(await noLength.text(),'ell')
+}

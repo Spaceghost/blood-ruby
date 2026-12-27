@@ -221,6 +221,22 @@ try {
     }
   }
   assert.match(await page.textContent('#assay-source'), /blood-ruby-activesupport/)
+  assert.equal(await page.textContent('#blood-rails-install'),'gem "blood-rails"')
+  assert.equal(await page.locator('#gems .package').count(),6)
+  assert.deepEqual(await page.evaluate(async () => {
+    const ids = Array.from(document.querySelectorAll('[id]'),item=>item.id)
+    const broken = ids.filter((id,i)=>ids.indexOf(id)!==i)
+    let copied
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{copied=text}}})
+    for(const button of document.querySelectorAll('[data-copy]')){
+      const field = document.getElementById(button.dataset.copy)
+      copied = undefined
+      button.click()
+      await Promise.resolve()
+      if(button.hidden || !field || copied!==field.textContent+'\n') broken.push(button.dataset.copy)
+    }
+    return broken
+  }),[],'Unique targets and install commands for every copy button')
   await page.waitForSelector('.rail-sheet')
   const progress = await page.evaluate(async () => (await fetch('/blood-ruby/results/redmine.json')).json())
   assert.equal(progress.sha256, await page.evaluate(async () =>

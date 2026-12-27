@@ -1,0 +1,228 @@
+# frozen_string_literal: true
+
+# Both gems are installed through the runtime's normal package manager.
+# Use the measured inputs for titles, bar lengths, the storyboard and captions.
+require "blood_motion"
+require "bloodshot"
+
+def report(name)
+  JSON.parse(File.read("results/#{name}.json"))
+end
+
+def number(n, places = 2)
+  factor = 10**places
+  v = (n * factor).round
+  decimals = (factor + v % factor).to_s[1, places]
+  "#{v / factor}.#{decimals}"
+end
+
+def thousands(n)
+  return n.to_s if n < 1000
+  "#{thousands(n / 1000)},#{(1000 + n % 1000).to_s[1, 3]}"
+end
+
+def timing(data, program)
+  rows = []
+  %w[blood-ruby cruby mruby zRuby].each do |engine|
+    values = data["samples"][program][engine.downcase]["wall_ms"].sort
+    mid = values.size / 2
+    med = (values[mid] + values[(values.size - 1) / 2]) / 2.0
+    label = { "cruby" => "CRuby", "zRuby" => "ZRuby" }[engine] || engine
+    rows << [label, med / data["repeat"]]
+  end
+  rows
+end
+
+class Titles
+  PAPER = "#fff0d4"
+  INK = "#ff2332"
+  RED = "#c80c22"
+  MUTED = "#dcbdad"
+  DARK = "#0b0607"
+
+  def initialize(layer, entry)
+    @s = layer
+    @duration = entry.duration_ms
+    if entry.scene == "registers"
+      @s.video("target/registers.mp4")
+    else
+      @s.video("target/garnet.mp4", offset: { "opening" => 4000, "pages" => 12000, "yaml" => 28000,
+              "drop" => 2000, "vm" => 22000, "startup" => 16000,
+              "coverage" => 32000, "close" => 36000 }[entry.scene])
+    end
+  end
+
+  def tween(a, b, at, over, curve = :glide)
+    @s.tween(a, b, at: at, over: over, ease: curve)
+  end
+
+  def reveal(at, length = 120)
+    tween(0, 1, at, length, :out)
+  end
+
+  def type(value, x, y, size, at = 0, face = :mono, color = PAPER, lift = 10)
+    top = lift == 0 ? y : tween(y + lift, y, at, 405, :snap)
+    @s.text(value, face: face, x: x, y: top, size: size, color: color,
+            opacity: reveal(at))
+  end
+
+  def rule(x, y, w, h, color, at = 0, duration = 470)
+    @s.rect(x: x, y: y, w: tween(0.1, w, at, duration, :glide), h: h, color: color)
+  end
+
+  def label(title)
+    rule(56, 50, 32, 16, INK, 0, 190)
+    type(title, 104, 43, 20, 25)
+  end
+
+  def opening(version)
+    label("BLOOD-RUBY  /  #{version}")
+    type("KEEP RUBY.", 52, 105, 94, 0, :display, PAPER, 22)
+    type("ADD BLOOD.", 52, 210, 94, 470, :display, INK, 38)
+    rule(56, 385, 404, 64, DARK, 990)
+    rule(56, 385, 5, 64, INK, 1040)
+    type('gem "blood-rails"', 78, 394, 34, 1220)
+  end
+
+  def pages(stock, adapter, change)
+    label("REDMINE  /  SIX PAGES ON CRUBY")
+    type("#{number(change.abs, 1)}%", 51, 92, 142, 140, :display, PAPER, 36)
+    type(change > 0 ? "LESS TIME" : "MORE TIME", 54, 257, 79, 530, :display, INK)
+    [stock, adapter].each_with_index do |ms, i|
+      at = 200 + 690 * i
+      y = 137 + 134 * i
+      type(i == 0 ? "STOCK" : "ADAPTER", 478, y, 23, at)
+      type("#{number(ms)} ms", 700, y - 8, 32, at + 140)
+      rule(478, y + 48, 416 * ms / [stock, adapter].max, 22, i == 0 ? PAPER : INK, at, 925)
+    end
+    type("Median request time  /  ActiveSupport adapter", 56, 425, 23, 1490)
+  end
+
+  def yaml(before, after)
+    label("REDMINE  /  YAML DUMPS")
+    type('require "stringio"', 56, 95, 42, 120)
+    type(before.to_s, 48, 145, 185, 220, :display)
+    rule(255, 262, 93, 9, INK, 960)
+    type(">", 327, 204, 88, 1120, :mono, INK, 0)
+    type(after.to_s, 397, 145, 185, 1440, :display, INK, 39)
+    before.times do |i|
+      @s.rect(x: 578 + i % 17 * 19, y: 226 + i / 17 * 34, w: 12, h: 24,
+              color: i < after ? INK : PAPER,
+              opacity: i < after ? 1 : tween(1, 0, 965 + i * 23, 240))
+    end
+    type("Fewer calls. Identical YAML.", 56, 412, 30, 2080)
+  end
+
+  def vm
+    @s.rect(x: 30, y: 138, w: 565, h: 244, color: DARK, opacity: 0.76)
+    type("BLOOD-RUBY", 50, 148, 97, 0, :display, PAPER, 35)
+    rule(56, 280, 480, 7, INK, 210)
+    type("A Ruby VM written in Blood.", 56, 308, 30, 325)
+  end
+
+  def bytecode
+    type("RUBY SOURCE", 75, 72, 15, 100, :mono, MUTED, 6)
+    type("puts 6 * 7", 73, 113, 45, 210, :mono, PAPER, 18)
+    %w[Int Mul Call].each_with_index do |op, i|
+      at = 485 + 352 * i
+      y = 201 + 54 * i
+      type("0#{i}", 77, y + 5, 16, at, :mono, INK)
+      type("Op.#{op}", 128, y, 24, at, :mono, PAPER)
+      type(["6", "7", "puts"][i], 280, y, 24, at + 30, :mono, MUTED)
+    end
+    type("42", 622, 151, 191, 2200, :display, PAPER, 50)
+    type("REGISTER BYTECODE", 76, 399, 16, 1020, :mono, INK, 8)
+    type("Linux  /  WebAssembly", 76, 431, 21, 2110, :mono, PAPER)
+  end
+
+  def startup(first, runs)
+    label("STARTUP  /  PRINT 42 AND EXIT")
+    peak = first.map { |row| row[1] }.max
+    [1, 3, 2, 0].each_with_index do |index, i|
+      row = first[index]
+      y = 121 + 74 * i
+      at = 170 + 235 * i
+      ink = i == 3 ? INK : PAPER
+      type(row[0], 56, y, 31, at, :mono, ink)
+      rule(279, y + 12, 392 * row[1] / peak, 18, ink, at, 825)
+      type("#{number(row[1], 3)} ms", 722, y, 30, at + 190)
+    end
+    type("Linux  /  Median of #{runs} runs  /  Lower is faster", 56, 441, 22, 1340)
+  end
+
+  def coverage(shared)
+    label("RUBYSPEC  /  CRUBY + BLOOD-RUBY")
+    type(thousands(shared), 49, 67, 177, 120, :display, PAPER, 50)
+    rule(56, 299, 838, 7, INK, 410, 1160)
+    type("EXAMPLES PASS ON BOTH", 55, 315, 61, 625, :display)
+    type("Experimental VM. Full Rails boot still in progress.", 56, 438, 22, 1210)
+  end
+
+  def close(version)
+    label("BLOOD-RUBY  /  #{version}")
+    type("TRY IT IN", 52, 103, 91, 0, :display)
+    type("YOUR BROWSER.", 52, 205, 72, 265, :display, INK, 31)
+    rule(56, 366, 514, 66, DARK, 475)
+    type("spacegho.st/blood-ruby", 68, 374, 36, 590)
+  end
+end
+
+single = report("single")
+rails = report("redmine")
+spec = report("rubyspec")
+sha = single["executables_sha256"]["blood-ruby"]
+raise "mixed builds" unless sha == rails["sha256"] && sha == spec["binary_sha256"]
+version = single["versions"]["blood-ruby"].split(" ")[1]
+first = timing(single, "startup")
+shared = spec["summary"]["shared"]
+pages = rails["summary"]["requests"]
+stock = pages["stock"]["six_pages_ms"]
+adapter = pages["adapter"]["six_pages_ms"]
+change = (stock - adapter) * 100.0 / stock
+direction = change > 0 ? "less" : "more"
+before = pages["stock"]["yaml"]
+after = pages["adapter"]["yaml"]
+raise "check YAML comparison" unless before["sha256"] == after["sha256"] && before["stringio_requires"] > after["stringio_requires"]
+
+story = BloodMotion::Story.new
+story.shot(:opening, seconds: 4, line: "blood-ruby #{version}. Keep Ruby. Add blood-rails to your Gemfile.")
+story.shot(:pages, seconds: 4, line: "Six Redmine pages on CRuby took #{number(change.abs, 1)}% #{direction} time with the adapter. Median #{number(stock)} to #{number(adapter)} ms.")
+story.shot(:yaml, seconds: 4, line: "Calls to require StringIO fell from #{before['stringio_requires']} to #{after['stringio_requires']}. Identical YAML.")
+story.shot(:drop, seconds: 2, line: "A drop breaks free of the ruby.")
+story.shot(:vm, seconds: 2, line: "blood-ruby. A Ruby VM written in Blood.")
+story.shot(:registers, seconds: 4, line: "Ruby becomes register bytecode. Six times seven prints 42.")
+story.shot(:startup, seconds: 4, line: "Start, print 42 and exit. blood-ruby takes #{number(first[0][1], 3)} ms. CRuby takes #{number(first[1][1], 3)} ms.")
+story.shot(:coverage, seconds: 4, line: "#{thousands(shared)} RubySpec examples pass on both. Full Rails boot is in progress.")
+story.shot(:close, seconds: 4, line: "Try it in your browser at spacegho.st/blood-ruby.")
+if ARGV.first == "--story"
+  puts story.json
+  exit
+elsif ARGV.first == "--vtt"
+  puts story.webvtt.rstrip
+  exit
+end
+
+film = Bloodshot::Film.new("blood_ruby", title: "blood-ruby", samples: 1, audio: "target/contact.wav")
+film.font(:display, "assets/fonts/anton.ttf")
+film.font(:mono, "assets/fonts/ibm-plex-mono-400.ttf")
+story.compose(film) do |entry, layer|
+  cut = Titles.new(layer, entry)
+  case entry.scene
+  when "opening" then cut.opening(version)
+  when "pages" then cut.pages(stock, adapter, change)
+  when "yaml" then cut.yaml(before["stringio_requires"], after["stringio_requires"])
+  when "vm" then cut.vm
+  when "registers" then cut.bytecode
+  when "startup" then cut.startup(first, single["runs"])
+  when "coverage" then cut.coverage(shared)
+  when "close" then cut.close(version)
+  end
+end
+raise "wrong score length" unless film.duration == 32000
+# Pin these scene customizations to the 0.1.1 compiler. Video images are
+# drawn over base UI panels. Put our ink in a separate foreground layer.
+source = film.to_blood.sub("pub struct Reel {", File.read("film/typeset.blood.in") + "\n@derive(Copy)\npub struct Reel {")
+source = source.gsub("stage.type_line(mut v,", "caption(mut stage, mut v,")
+source = source.gsub("540.0), 1.0)\n", "540.0), 1.0)\n                stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())\n")
+raise "missing ink layer" unless source.include?("stage.layer_begin")
+puts source

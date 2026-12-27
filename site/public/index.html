@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0a0a">
 <title>blood-ruby — A Ruby interpreter written in Blood</title>
-<meta name="description" content="Run Ruby in your browser, inspect register bytecode and take the native interpreter home. A new Ruby implementation in Blood.">
+<meta name="description" content="Run Ruby in your browser, inspect register bytecode and take the native interpreter home. Explore blood-rails, standalone Ruby gems and animation tools.">
 <link rel="canonical" href="https://spacegho.st/blood-ruby">
 <meta property="og:site_name" content="blood-ruby">
 <meta property="og:title" content="blood-ruby — A Ruby interpreter written in Blood">
@@ -52,7 +52,7 @@
     <a href="#play">Playground</a>
     <a href="#compare">Results</a>
     <a href="#rubyspec">RubySpec</a>
-    <a href="#activesupport">Gems</a>
+    <a href="#gems">Gems</a>
     <a href="#rails">Rails</a>
     <a href="#film">Film</a>
     <a href="#build">Download</a>
@@ -277,6 +277,151 @@ end</textarea>
     </div>
   </section>
 
+  <section id="gems" class="section" aria-labelledby="gems-title">
+    <div class="section-head">
+      <h2 id="gems-title">Ruby<span>Gems</span></h2>
+      <p>Keep your Ruby. Add Blood to a Rails app, use a single<br class="wide-break"> method in a script or build a film from code.</p>
+    </div>
+    <details id="blood-rails" class="package" open>
+      <summary><span class="package-index micro">01 / Rails</span><strong>blood-rails</strong><span class="purpose">Speed up selected ActiveSupport methods in your existing app.</span></summary>
+      <div class="package-info">
+        <div>
+          <span class="micro">RubyGems.org · v0.1.0</span>
+          <p>Add this line to the Gemfile for Rails 7.2 through 8.1. Run <code>bundle install</code>, restart, then run <code>bin/rails blood:status</code> to see which methods are enabled. Bundler installs <code>blood-inflector</code> for you.</p>
+          <div class="links">
+            <a class="text-link" href="https://rubygems.org/gems/blood-rails">RubyGems.org ↗</a>
+            <a class="text-link" href="#activesupport">Method timings ↓</a><a class="text-link" href="#rails">Redmine tests ↓</a>
+          </div>
+        </div>
+        <div class="package-code">
+          <div class="package-tools"><span class="micro">Gemfile</span><button class="text-link" data-copy="blood-rails-install" aria-label="Copy blood-rails Gemfile line" hidden>Copy Gemfile line</button></div>
+          <pre><code id="blood-rails-install">gem <span class="str">"blood-rails"</span></code></pre>
+          <span class="micro">Optional initializer</span>
+          <pre><code><span class="comment"># config/initializers/blood.rb</span>
+Blood::Rails.configure do |config|
+  config.serialization = false
+  config.except = [:titleize]
+end</code></pre>
+        </div>
+      </div>
+    </details>
+    <details id="blood-inflector" class="package">
+      <summary><span class="package-index micro">02 / Ruby</span><strong>blood-inflector</strong><span class="purpose">Convert Ruby class names to paths and back.</span></summary>
+      <div class="package-info">
+        <div>
+          <span class="micro">RubyGems.org · v0.1.0</span>
+          <p>Call the Blood functions directly in a script or a gem. They use fixed naming rules. Check for <code>nil</code> on unsupported input. Use <code>blood-rails</code> if your app relies on custom acronyms.</p>
+          <div class="links">
+            <a class="text-link" href="https://rubygems.org/gems/blood-inflector">RubyGems.org ↗</a>
+            <a class="text-link" href="#blood-inflector">Permalink</a>
+          </div>
+        </div>
+        <div class="package-code">
+          <div class="package-tools"><span class="micro">Shell</span><button class="text-link" data-copy="blood-inflector-install" aria-label="Copy blood-inflector install command" hidden>Copy install</button></div>
+          <pre><code id="blood-inflector-install">gem install blood-inflector</code></pre>
+          <span class="micro">Ruby</span>
+          <pre><code><span class="kw">require</span> <span class="str">"blood-inflector"</span>
+Blood::Inflector.underscore("Admin::IssueQuery")
+<span class="comment"># =&gt; "admin/issue_query"</span>
+Blood::Inflector.camelize("issue_query")
+<span class="comment"># =&gt; "IssueQuery"</span></code></pre>
+        </div>
+      </div>
+    </details>
+    <details id="blood-json" class="package">
+      <summary><span class="package-index micro">03 / Ruby</span><strong>blood-json</strong><span class="purpose">Prepare JSON for a script data block in HTML.</span></summary>
+      <div class="package-info">
+        <div>
+          <span class="micro">RubyGems.org · v0.1.0</span>
+          <p>Ruby generates the JSON. Blood escapes characters such as <code>&lt;</code> so a value containing <code>&lt;/script&gt;</code> cannot close the block. Use this for JSON data in a script element. HTML attributes need their own escaping.</p>
+          <div class="links">
+            <a class="text-link" href="https://rubygems.org/gems/blood-json">RubyGems.org ↗</a>
+            <a class="text-link" href="#blood-json">Permalink</a>
+          </div>
+        </div>
+        <div class="package-code">
+          <div class="package-tools"><span class="micro">Shell</span><button class="text-link" data-copy="blood-json-install" aria-label="Copy blood-json install command" hidden>Copy install</button></div>
+          <pre><code id="blood-json-install">gem install blood-json</code></pre>
+          <span class="micro">Ruby</span>
+          <pre><code><span class="kw">require</span> <span class="str">"blood-json"</span>
+Blood::JSON.generate({title: "&lt;/script&gt;"})
+<span class="comment"># {"title":"\u003c/script\u003e"}</span></code></pre>
+        </div>
+      </div>
+    </details>
+    <details id="blood-yaml" class="package">
+      <summary><span class="package-index micro">04 / Ruby</span><strong>blood-yaml</strong><span class="purpose">Write multiple YAML documents to one stream.</span></summary>
+      <div class="package-info">
+        <div>
+          <span class="micro">RubyGems.org · v0.1.0</span>
+          <p>Send an enumerable to Psych’s safe dumper. Pass an IO as the second argument to write directly to a file. The optional writer optimization targets Psych 5.2.2. Leave it off when the Rails adapter handles YAML.</p>
+          <div class="links">
+            <a class="text-link" href="https://rubygems.org/gems/blood-yaml">RubyGems.org ↗</a>
+            <a class="text-link" href="#blood-yaml">Permalink</a>
+          </div>
+        </div>
+        <div class="package-code">
+          <div class="package-tools"><span class="micro">Shell</span><button class="text-link" data-copy="blood-yaml-install" aria-label="Copy blood-yaml install command" hidden>Copy install</button></div>
+          <pre><code id="blood-yaml-install">gem install blood-yaml</code></pre>
+          <span class="micro">Ruby</span>
+          <pre><code><span class="kw">require</span> <span class="str">"blood-yaml"</span>
+issues = [{"id" =&gt; 1}, {"id" =&gt; 2}]
+File.open("issues.yml", "w") do |file|
+  Blood::YAML.dump_stream(issues, file)
+end</code></pre>
+        </div>
+      </div>
+    </details>
+    <details id="blood-motion" class="package">
+      <summary><span class="package-index micro">05 / Film</span><strong>blood-motion</strong><span class="purpose">Build animated scenes, frame timings and captions from Ruby.</span></summary>
+      <div class="package-info">
+        <div>
+          <span class="micro">Project index · v0.1.0</span>
+          <p>Install from the project index on CRuby or blood-ruby. The demo writes a storyboard and the scene code for a Blood Motion project. The renderer is separate.</p>
+          <div class="links">
+            <a class="text-link" href="/blood-ruby/files/blood-motion-0.1.0.gem" download>Download .gem ↓</a>
+            <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/main/motion">Scene tutorial ↗</a>
+          </div>
+        </div>
+        <div class="package-code">
+          <div class="package-tools"><span class="micro">CRuby</span><button class="text-link" data-copy="blood-motion-install" aria-label="Copy blood-motion install command" hidden>Copy install</button></div>
+          <pre><code id="blood-motion-install">gem install blood-motion --clear-sources --source https://spacegho.st/blood-ruby/</code></pre>
+          <span class="micro">Shell · in a Blood Motion project</span>
+          <pre><code>blood-motion-rb --demo &gt; story.json
+blood-motion-rb --scene &gt;&gt; scenes.blood
+blood-motion-rb --check story.json</code></pre>
+          <div class="package-tools native"><span class="micro">blood-ruby</span><button class="text-link" data-copy="blood-motion-native" aria-label="Copy blood-motion commands for blood-ruby" hidden>Copy commands</button></div>
+          <pre><code id="blood-motion-native">blood-ruby gem install blood-motion --source https://spacegho.st/blood-ruby/
+blood-ruby gem exec blood-motion-rb --demo</code></pre>
+        </div>
+      </div>
+    </details>
+    <details id="bloodshot" class="package">
+      <summary><span class="package-index micro">06 / Film</span><strong>bloodshot</strong><span class="purpose">Turn a Ruby shot list into a scene for the Bloodshot renderer.</span></summary>
+      <div class="package-info">
+        <div>
+          <span class="micro">RubyGems.org · v0.1.1</span>
+          <p>Use CRuby or blood-ruby to lay out text, cuts and transitions. The demo generates Blood source. The Bloodshot renderer turns that source into frames.</p>
+          <div class="links">
+            <a class="text-link" href="https://rubygems.org/gems/bloodshot">RubyGems.org ↗</a>
+            <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/main/gem">Rendering guide ↗</a>
+          </div>
+        </div>
+        <div class="package-code">
+          <div class="package-tools"><span class="micro">CRuby</span><button class="text-link" data-copy="bloodshot-install" aria-label="Copy bloodshot install command" hidden>Copy install</button></div>
+          <pre><code id="bloodshot-install">gem install bloodshot</code></pre>
+          <span class="micro">Shell</span>
+          <pre><code>bloodshot-rb --demo &gt; contact.blood</code></pre>
+          <div class="package-tools native"><span class="micro">blood-ruby</span><button class="text-link" data-copy="bloodshot-native" aria-label="Copy bloodshot commands for blood-ruby" hidden>Copy commands</button></div>
+          <pre><code id="bloodshot-native">blood-ruby gem install bloodshot
+blood-ruby gem exec bloodshot-rb --demo</code></pre>
+        </div>
+      </div>
+    </details>
+    <p class="hint"><b>Installing on Linux?</b> The inflector ships prebuilt for x86-64 Linux with glibc 2.31+ on CRuby 3.1–4.1 and JRuby. Source builds need Blood, Clang and make. If you use the earlier project-index Rails gems, remove both preview entries before switching to <code>blood-rails</code>.</p>
+    <div class="links"><a class="text-link" href="#activesupport">Explore the benchmarks ↓</a><a class="text-link" href="#film">Watch the film ↓</a></div>
+  </section>
+
   <section id="activesupport" class="section" aria-labelledby="components-title">
     <div class="section-head">
       <h2 id="components-title">ActiveSupport</h2>
@@ -312,9 +457,9 @@ end</textarea>
     </div>
     <div class="assay-install">
       <div>
-        <h3>Try it in a Rails app</h3>
-        <p>Paste this into your Gemfile and run <code>bundle install</code>. Rails loads the defaults for your runtime. Choose individual methods in an initializer.</p>
-        <button id="assay-copy" class="text-link" hidden>Copy Gemfile block</button>
+        <h3>Reproduce the benchmark</h3>
+        <p>Use these exact preview packages in a separate bundle. For a new Rails app, <a class="text-link" href="#blood-rails">install blood-rails</a>. The two adapters patch the same methods.</p>
+        <button id="assay-copy" data-copy="assay-source" class="text-link" hidden>Copy Gemfile block</button>
       </div>
       <pre tabindex="0" aria-label="Bundler example"><code id="assay-source"><span class="kw">source</span> <span class="str">"https://spacegho.st/blood-ruby/"</span> <span class="kw">do</span>
   gem <span class="str">"blood-ruby-inflector"</span>, <span class="str">"0.11.0"</span>, require: <span class="kw">false</span>
@@ -322,7 +467,7 @@ end</textarea>
 <span class="kw">end</span></code></pre>
     </div>
     <div class="links">
-      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/docs/components.md#enable-one-method">Enable one method ↗</a>
+      <a class="text-link" href="#blood-rails">Install blood-rails ↑</a>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/results/components.md">Method report ↗</a>
       <a class="text-link" href="/blood-ruby/results/components.json">Raw samples ↓</a>
       <a class="text-link" href="#rails">Full Rails requests ↓</a>
@@ -380,42 +525,43 @@ end</textarea>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/results/redmine.md">Redmine report ↗</a>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/main/tools/rails">Run the experiment ↗</a>
       <a class="text-link" href="/blood-ruby/results/redmine.json">Raw samples ↓</a>
-      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/main/docs/components.md">Try the adapter ↗</a>
+      <a class="text-link" href="#blood-rails">Try blood-rails ↑</a>
     </div>
   </section>
 
   <section id="film" class="section" aria-labelledby="film-title">
     <div class="section-head">
       <h2 id="film-title">Motion in Ruby</h2>
-      <p>The v0.2.0 announcement, written in Ruby.<br>Rendered with Blood Motion and Bloodshot.</p>
+      <p>From a one-line Rails install to a Ruby VM in your browser.<br>Made with Blood Motion and Bloodshot.</p>
     </div>
     <div class="screening">
-      <div class="gate micro"><span>Blood-ruby &nbsp; / &nbsp; 01</span><span>1080p &nbsp; 60 fps &nbsp; 00:40</span></div>
-      <video id="announcement" aria-label="blood-ruby 0.2.0 announcement" width="1920" height="1080"
-             controls playsinline preload="none" poster="/blood-ruby/film/poster.jpg">
-        <source src="/blood-ruby/files/blood-ruby-0.2.0.mp4" type="video/mp4">
-        <track kind="captions" src="/blood-ruby/film/announcement.vtt" srclang="en" label="English">
-        <a href="/blood-ruby/files/blood-ruby-0.2.0.mp4">Download the film</a>
+      <div class="gate micro"><span>Blood-ruby &nbsp; / &nbsp; v0.10.0</span><span>1080p &nbsp; 60 fps &nbsp; 00:32</span></div>
+      <video id="announcement" aria-label="blood-ruby 0.10.0 announcement" width="1920" height="1080"
+             controls playsinline preload="none" poster="/blood-ruby/film/poster.jpg?v=0.10.0">
+        <source src="/blood-ruby/files/blood-ruby-0.10.0.mp4" type="video/mp4">
+        <track kind="captions" src="/blood-ruby/film/announcement.vtt?v=0.10.0" srclang="en" label="English">
+        <a href="/blood-ruby/files/blood-ruby-0.10.0.mp4">Download the film</a>
       </video>
       <div class="chapters" role="group" aria-label="Play from chapter" hidden>
-        <button data-time="0"><span>00:00</span>Opening</button>
-        <button data-time="8"><span>00:08</span>Bytecode</button>
-        <button data-time="12"><span>00:12</span>Four VMs</button>
-        <button data-time="20"><span>00:20</span>ActiveSupport</button>
-        <button data-time="28"><span>00:28</span>Redmine</button>
-        <button data-time="32"><span>00:32</span>VM checks</button>
+        <button data-time="0"><span>00:00</span>Gemfile</button>
+        <button data-time="4"><span>00:04</span>Redmine</button>
+        <button data-time="8"><span>00:08</span>YAML</button>
+        <button data-time="12"><span>00:12</span>Ruby VM</button>
+        <button data-time="20"><span>00:20</span>Startup</button>
+        <button data-time="24"><span>00:24</span>RubySpec</button>
       </div>
     </div>
     <div class="links">
-      <a class="text-link" download href="/blood-ruby/files/blood-ruby-0.2.0.mp4">Download MP4 ↓</a>
-      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/releases/download/blood-ruby-film-v0.2.0/blood-ruby-0.2.0-hq.mp4">High-bitrate cut ↓</a>
-      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/blood-ruby-film-v0.2.0/film">Film source ↗</a>
-      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/v0.2.0/results">v0.2.0 data ↗</a>
+      <a class="text-link" download href="/blood-ruby/files/blood-ruby-0.10.0.mp4">Download MP4 ↓</a>
+      <a class="text-link" download href="/blood-ruby/files/blood-ruby-0.10.0-portrait.mp4">12s portrait cut ↓</a>
+      <a class="text-link" href="#blood-rails">Install blood-rails ↑</a>
+      <a class="text-link" href="/blood-ruby/film/announce.rb.txt">Read the Ruby ↗</a>
+      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/v0.10.0/results">v0.10.0 data ↗</a>
       <a class="text-link" href="/blood-ruby/live.html">Replay current timings ↗</a>
     </div>
     <div class="gem-install">
       <div>
-        <h3>bloodshot <span> / 0.1.1</span></h3>
+        <h3><a href="#bloodshot">bloodshot</a> <span> / 0.1.1</span></h3>
         <p>The same gem runs on CRuby and blood-ruby. This demo prints a two-shot scene ready for the Bloodshot renderer.</p>
       </div>
       <pre><code>gem install bloodshot
@@ -428,7 +574,7 @@ bloodshot-rb --demo &gt; contact.blood</code></pre>
     </div>
     <div class="gem-install">
       <div>
-        <h3>blood-motion <span> / 0.1.0</span></h3>
+        <h3><a href="#blood-motion">blood-motion</a> <span> / 0.1.0</span></h3>
         <p>Animate a faceted ruby with <a class="text-link" href="https://github.com/alexanderop/blood-motion">Blood Motion</a>. The gem writes a storyboard, native Blood scene functions and captions.</p>
       </div>
       <pre><code>gem install blood-motion --clear-sources --source https://spacegho.st/blood-ruby/
@@ -475,8 +621,8 @@ blood-motion-rb --scene &gt;&gt; scenes.blood</code></pre>
 ./blood-ruby gem exec bloodshot-rb --demo</code></pre>
     </details>
     <details>
-      <summary>Install the ActiveSupport gems</summary>
-      <p>Add the <a href="#activesupport">Gemfile block</a> for automatic platform selection. For an offline install, download the adapter and one inflector package. The Linux and Java builds target x86-64 Linux with glibc. TruffleRuby uses the source gem.</p>
+      <summary>Benchmarked ActiveSupport packages</summary>
+      <p>For a new app, <a class="text-link" href="#blood-rails">use blood-rails from RubyGems.org</a>. To reproduce the measurements above, download both preview gems here. The Linux and Java builds target x86-64 Linux with glibc. TruffleRuby uses the source gem.</p>
       <div class="links">
         <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.11.0-x86_64-linux-gnu.gem">CRuby on Linux ↓</a>
         <a class="text-link" download href="/blood-ruby/files/blood-ruby-inflector-0.11.0-java.gem">JRuby on Linux ↓</a>
