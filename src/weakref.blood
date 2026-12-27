@@ -8,7 +8,7 @@ priv fn init_weak_map(mut vm: Vm) {
     for names in [["each", "each_pair"], ["include?", "member?"], ["include?", "key?"], ["size", "length"]] {
         let original = symbol_id(mut vm, names[0])
         let alias = symbol_id(mut vm, names[1])
-        if vm.classes[k].methods.lookup(original) is .Some(method) { vm.classes[k].methods.insert(alias, method) }
+        if vm.classes[k].methods.lookup(original) is .Some(method) { write_method(mut vm, k, alias, method) }
     }
     rebuild_chains(mut vm)
 }

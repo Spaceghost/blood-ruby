@@ -1,0 +1,316 @@
+namespace blood_ruby
+
+// The low byte of Call.w holds argument and receiver flags. The remaining
+// bits address a per-VM cache, allocated on the site's first ordinary send.
+// A fresh Program has no populated sites. Loading a file or eval only
+// appends functions, so moving the instruction vectors is harmless.
+priv const SITE_SHIFT: u64 = 8
+
+@derive(Copy)
+priv enum CallTarget { Resolved(Method), Builtin, Hidden }
+
+@derive(Copy)
+priv struct CallSite {
+    epoch: u64
+    receiver: u64
+    target: CallTarget
+}
+
+// All changes to method tables, visibility or ancestor order invalidate both
+// successful and unsuccessful lookups before a Ruby hook can call back in.
+priv fn invalidate_calls(mut vm: Vm) {
+    if vm.method_epoch == NO_SLOT {
+        for i in 0..vm.call_sites.len() { vm.call_sites[i].epoch = 0 }
+        vm.method_epoch = 0
+    }
+    vm.method_epoch += 1
+}
+
+priv fn write_method(mut vm: Vm, owner: u64, sym: u64, method: Method) {
+    invalidate_calls(mut vm)
+    vm.classes[owner].methods.insert(sym, method)
+}
+
+priv fn resolve_target(vm: Vm, recv: Value, sym: u64) -> CallTarget {
+    if find_method(vm, recv, sym) is .Some(m) { return .Resolved(m) }
+    if native_hidden(vm, recv, sym) { return .Hidden }
+    .Builtin
+}
+
+priv fn call_target(mut vm: Vm, recv: Value, ins: Instruction, fun: u64, pc: u64) -> CallTarget {
+    if !vm.refinement_scopes.is_empty() && current_refinements(vm) != 0 {
+        return resolve_target(vm, recv, ins.y)
+    }
+    let id = cell_id(recv)
+    if id != NO_SLOT && vm.heap.cells[id].channel && vm.threads {
+        return resolve_target(vm, recv, ins.y)
+    }
+    // Class receivers do not share the Class instance-method lookup path.
+    // Singleton IDs are stable and never reused, even when cells are swept.
+    let key = if recv is .Class(k) { NO_SLOT - k }
+              else if id != NO_SLOT && vm.heap.cells[id].singleton != NO_SLOT { vm.heap.cells[id].singleton }
+              else { class_of(vm, recv) }
+    let index = ins.w >> SITE_SHIFT
+    if index != 0 && vm.call_sites[index-1].epoch == vm.method_epoch && vm.call_sites[index-1].receiver == key {
+        return vm.call_sites[index-1].target
+    }
+    let target = resolve_target(vm, recv, ins.y)
+    // Do not make this optimization an additional owner of any Ruby object.
+    if target is .Resolved(m) && m.closure != .Nil { return target }
+    let entry = CallSite { epoch: vm.method_epoch, receiver: key, target }
+    if index == 0 {
+        vm.call_sites.push(entry)
+        vm.code.functions[fun].code[pc].w = ins.w | (vm.call_sites.len() << SITE_SHIFT)
+    } else {
+        vm.call_sites[index-1] = entry
+    }
+    target
+}
+
+priv fn invoke_target(mut vm: Vm, target: CallTarget, recv: Value, sym: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    match target {
+        .Resolved(m) => invoke_method(mut vm, m, recv, args, block),
+        .Builtin => call_builtin(mut vm, recv, sym, args, block),
+        .Hidden => no_method(mut vm, recv, vm.code.names[sym]),
+    }
+}
+
+// A builtin can re-enter the interpreter and move the register vector.
+// Capture small argument lists on the native stack, never borrow the vector.
+priv fn ordinary_send(mut vm: Vm, target: CallTarget, recv: Value, ins: Instruction, x: u64, block: Value) -> Value needs { RubyRuntime } {
+    if ins.z == 0 { return invoke_target(mut vm, target, recv, ins.y, [], block) }
+    let a = vm.regs[x+1]
+    if ins.z == 1 { return invoke_target(mut vm, target, recv, ins.y, [a], block) }
+    let b = vm.regs[x+2]
+    if ins.z == 2 { return invoke_target(mut vm, target, recv, ins.y, [a, b], block) }
+    let args = vm.regs.slice(x + 1, x + ins.z + 1)
+    invoke_target(mut vm, target, recv, ins.y, args, block)
+}
+test "cached calls follow redefinition, aliases, removal and late definitions" {
+    let output = eval("""
+        class Parent
+          def color; :old; end
+        end
+        class Paint < Parent
+        end
+        def ask(o); o.color; end
+        a = Paint.new
+        3.times { p ask(a) }
+        class Parent
+          alias old_color color
+          def color; :new; end
+        end
+        p ask(a)
+        class Paint
+          def color; :own; end
+        end
+        p ask(a)
+        Paint.send(:remove_method, :color)
+        p ask(a)
+        Parent.send(:alias_method, :color, :old_color)
+        p ask(a)
+        Paint.send(:undef_method, :color)
+        begin
+          p ask(a)
+        rescue NoMethodError
+          p :undefined
+        end
+        class Paint
+          define_method(:color) { :dynamic }
+        end
+        p ask(a)
+        GC.start
+        class Paint
+          def color; :latest; end
+        end
+        p ask(a)
+        """)?
+    assert output.err == ""
+    assert output.out == ":old\n:old\n:old\n:new\n:own\n:new\n:old\n:undefined\n:dynamic\n:latest\n"
+}
+
+test "visibility is enforced for every caller after changes" {
+    let output = eval("""
+        def read(obj); obj.code; end
+        class Token
+          def code; 5; end
+          def own; code; end
+        end
+        t = Token.new
+        p read(t)
+        Token.send(:private,:code)
+        begin
+          read(t)
+        rescue NoMethodError
+          p :private
+        end
+        p t.own
+        Token.send(:public,:code)
+        p read(t)
+        class Token
+          protected :code
+          def copy(t); t.code; end
+        end
+        p t.copy(t)
+        begin
+          read(t)
+        rescue NoMethodError
+          p :protected
+        end
+        """)?
+    assert output.err == ""
+    assert output.out == "5\n:private\n5\n5\n5\n:protected\n"
+}
+
+test "a cached builtin can be overridden, aliased or masked" {
+    let output = eval("""
+        def value(s); s.size; end
+        a = "bar"
+        p [value(a),value(a)]
+        class String
+          alias old_size size
+          def size; 38; end
+        end
+        p value(a)
+        class String
+          alias size old_size
+        end
+        p value(a)
+        class Custom < String
+        end
+        b = Custom.new("foo")
+        p value(b)
+        Custom.send(:undef_method,:size)
+        begin
+          p value(b)
+        rescue NoMethodError
+          p :removed
+        end
+        p value(a)
+        """)?
+    assert output.err == ""
+    assert output.out == "[3, 3]\n38\n3\n3\n:removed\n3\n"
+}
+
+test "cached misses still reach method_missing and newly installed methods" {
+    let output = eval("""
+        class Test
+          def method_missing(name,*args); name; end
+        end
+        t = Test.new
+        def ask(w); w.foo(1); end
+        p [ask(t),ask(t)]
+        class Test
+          def foo(a); a+1;end
+        end
+        p ask(t)
+        Test.send(:remove_method,:foo)
+        p ask(t)
+        def t.foo(n); n*3;end
+        p ask(t)
+        p ask(Test.new)
+        """)?
+    assert output.err == ""
+    assert output.out == "[:foo, :foo]\n2\n:foo\n3\n:foo\n"
+}
+
+test "class methods use the actual class receiver, including inherited singleton methods" {
+    let output = eval("""
+        class A
+          def self.x; 1; end
+        end
+        class B < A; end
+        class C < A; end
+        def ask(obj); obj.x; end
+        p [ask(B),ask(B),ask(C)]
+        class A
+          def self.x; 2; end
+        end
+        p [ask(B),ask(A)]
+        class C
+          def self.x; 3; end
+        end
+        p [ask(C),ask(B)]
+        """)?
+    assert output.err == ""
+    assert output.out == "[1, 1, 1]\n[2, 2]\n[3, 2]\n"
+}
+
+test "a reentrant method_added hook sees the installed definition" {
+    let output = eval("""
+        class Handler; end
+        def callback; Handler.new.fetch; end
+        class Handler
+          def fetch; :start; end
+        end
+        p callback
+        class Handler
+          def self.method_added(name)
+            p callback if name == :fetch
+          end
+          def fetch; :new; end
+        end
+        p callback
+        """)?
+    assert output.err == ""
+    assert output.out == ":start\n:new\n:new\n"
+}
+
+test "lexical refinements never reuse ordinary targets" {
+    let output = eval("""
+        class Refined
+          def read; 5; end
+        end
+        module Scope
+          refine Refined do
+            def read; 7; end
+          end
+        end
+        def ordinary(obj)
+          obj.read
+        end
+        a = Refined.new
+        p ordinary(a)
+        using Scope
+        def specialized(obj)
+          obj.read
+        end
+        p [specialized(a), ordinary(a), specialized(a)]
+        """)?
+    assert output.err == ""
+    assert output.out == "5\n[7, 5, 7]\n"
+}
+test "include, prepend and extend respect the full ancestor chain" {
+    let output = eval("""
+        def get(x); x.kind; end
+        class Rack
+          def kind; :base; end
+        end
+        module Mark
+          def kind; :mark; end
+        end
+        module Custom
+          def kind; [:prefix, super]; end
+        end
+        class One < Rack; end
+        x = One.new
+        y = One.new
+        p get(x)
+        One.include(Mark)
+        p get(x)
+        One.prepend(Custom)
+        p get(x)
+        def y.kind; :solo; end
+        p [get(y),get(x),get(y)]
+        module Mark
+          def kind; :changed; end
+        end
+        p get(x)
+        z = One.new
+        p get(z)
+        z.extend(Mark)
+        p get(z)
+        """)?
+    assert output.err == ""
+    assert output.out == ":base\n:mark\n[:prefix, :mark]\n[:solo, [:prefix, :mark], :solo]\n[:prefix, :changed]\n[:prefix, :changed]\n[:prefix, :changed]\n"
+}

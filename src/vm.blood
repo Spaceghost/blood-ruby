@@ -569,29 +569,34 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     let callee = proc_frame(vm, id, .Nil, x)
                     vm.frames[fi].pc = pc
                     if push_frame(mut vm, callee, x + 1, z) { return .Enter }
-                } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && recv is .Proc(id) &&
-                   vm.heap.cells[id].callback == .Ruby && (vm.code.names[y] is "call" | "[]" | "yield") &&
-                   !find_method(vm, recv, y).is_some() {
+                } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL | IMPLICIT_ARGS)) == 0 {
                     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
-                    let callee = proc_frame(vm, id, given, x)
+                    let target = call_target(mut vm, recv, ins, f.fun, pc - 1)
                     vm.frames[fi].pc = pc
-                    if push_frame(mut vm, callee, x + 1, z) { return .Enter }
-                } else if fast_block && z > 0 && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 &&
-                   (vm.code.names[y] is "send" | "__send__" | "public_send") && !find_method(vm, recv, y).is_some() &&
-                   sent_frame(vm, recv, ins, x) is .Some(callee) {
-                    vm.frames[fi].pc = pc
-                    if push_frame(mut vm, callee, x + 2, z - 1) { return .Enter }
-                } else if vm.fiber_level > 0 && z == 0 && (ins.w & (PASS_BLOCK | SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == PASS_BLOCK &&
-                   vm.regs[x+1] is .Proc(_) && producer_loop(vm, recv, y) is .Some(fun) {
-                    let callee = Frame { fun, owner: class_of(vm, recv), receiver: recv, given: vm.regs[x+1], dest: x, callee: y }
-                    vm.frames[fi].pc = pc
-                    if push_frame(mut vm, callee, x+1, 0) { return .Enter }
-                } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL)) == 0 && find_method(vm, recv, y) is .Some(m) &&
-                   m.kind == .Ruby && (!explicit || visible(vm, m, f.receiver)) {
-                    let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
-                    let callee = Frame { fun: m.id, owner: m.owner, lexical: m.lexical, refinements: m.refinements, receiver: recv, given, dest: x, callee: y }
-                    vm.frames[fi].pc = pc
-                    if push_frame(mut vm, callee, x + 1, z) { return .Enter }
+                    if target is .Builtin && recv is .Proc(id) && vm.heap.cells[id].callback == .Ruby &&
+                       (vm.code.names[y] is "call" | "[]" | "yield") {
+                        let callee = proc_frame(vm, id, given, x)
+                        if push_frame(mut vm, callee, x + 1, z) { return .Enter }
+                    } else if target is .Builtin && z > 0 && (vm.code.names[y] is "send" | "__send__" | "public_send") &&
+                              sent_frame(vm, recv, ins, x) is .Some(callee) {
+                        if push_frame(mut vm, callee, x + 2, z - 1) { return .Enter }
+                    } else if vm.fiber_level > 0 && z == 0 && given is .Proc(_) && producer_loop(vm, recv, y) is .Some(fun) {
+                        let callee = Frame { fun, owner: class_of(vm, recv), receiver: recv, given, dest: x, callee: y }
+                        if push_frame(mut vm, callee, x+1, 0) { return .Enter }
+                    } else if explicit && target is .Resolved(m) && !visible(vm, m, f.receiver) {
+                        let _ = no_method(mut vm, recv, vm.code.names[y])
+                    } else if target is .Resolved(m) && m.kind == .Ruby {
+                        let callee = Frame { fun: m.id, owner: m.owner, lexical: m.lexical, refinements: m.refinements, receiver: recv, given, dest: x, callee: y }
+                        if push_frame(mut vm, callee, x + 1, z) { return .Enter }
+                    } else {
+                        vm.regs[x] = recv
+                        let result = ordinary_send(mut vm, target, recv, ins, x, given)
+                        if vm.signal.kind == .Suspend {
+                            vm.signal.dest = x
+                            return .Paused
+                        }
+                        vm.regs[x] = result
+                    }
                 } else {
                     vm.regs[x] = recv
                     vm.frames[fi].pc = pc

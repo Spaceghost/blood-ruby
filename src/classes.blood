@@ -99,6 +99,7 @@ priv fn initialize_class(mut vm: Vm, id: u64, args: [Value], block: Value) -> Va
     if parent == 1 || vm.classes[parent].attached != .Nil || vm.classes[parent].uninitialized {
         return problem(mut vm, "TypeError", "invalid superclass")
     }
+    invalidate_calls(mut vm)
     vm.classes[id].parent = parent
     vm.classes[id].uninitialized = false
     if !is_module {
@@ -539,7 +540,7 @@ priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value
             return problem(mut vm, "NameError", "undefined method '$old'")
         }
         if new_name is "[]" | "[]=" { vm.custom_index = true }
-        vm.classes[k].methods.insert(key, m)
+        write_method(mut vm, k, key, m)
         method_hook(mut vm, k, key, "added")
     } else {
         for arg in args {
@@ -549,10 +550,11 @@ priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value
                 return problem(mut vm, "NameError", "undefined method '$old'")
             }
             if name == "remove_method" {
+                invalidate_calls(mut vm)
                 let _ = vm.classes[k].methods.remove(id)
             } else {
                 vm.masked.insert(id, true)
-                vm.classes[k].methods.insert(id, Method { owner: k, id: NO_SLOT })
+                write_method(mut vm, k, id, Method { owner: k, id: NO_SLOT })
             }
             method_hook(mut vm, k, id, if name == "remove_method" { "removed" } else { "undefined" })
             if vm.signal.kind != .Normal { return .Nil }

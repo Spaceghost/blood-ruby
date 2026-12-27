@@ -105,7 +105,7 @@ priv fn define_refinement(mut vm: Vm, provider: u64, args: [Value], block: Value
             for key in keys {
                 let .Some(m) = vm.classes[other].methods.lookup(key) else { continue }
                 let refinements = activate_refinements(mut vm, m.refinements, provider)
-                vm.classes[other].methods.insert(key, Method { refinements, ..m })
+                write_method(mut vm, other, key, Method { refinements, ..m })
             }
         }
     }
@@ -143,7 +143,7 @@ priv fn import_methods(mut vm: Vm, body: u64, args: [Value]) -> Value needs { Ru
                 let name = vm.code.names[key].clone()
                 return problem(mut vm, "ArgumentError", "Can't import method which is not defined with Ruby code: $label#$name")
             }
-            vm.classes[body].methods.insert(key, Method { owner: body, refinements, ..m })
+            write_method(mut vm, body, key, Method { owner: body, refinements, ..m })
         }
     }
     .Class(body)

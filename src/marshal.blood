@@ -9,7 +9,7 @@ priv fn init_marshal(mut vm: Vm) {
     let load = symbol_id(mut vm, "load")
     let restore = symbol_id(mut vm, "restore")
     if vm.classes[owner].methods.lookup(load) is .Some(method) {
-        vm.classes[owner].methods.insert(restore, method)
+        write_method(mut vm, owner, restore, method)
     }
     vm.constants.insert("Marshal::MAJOR_VERSION", .Int(4))
     vm.constants.insert("Marshal::MINOR_VERSION", .Int(8))

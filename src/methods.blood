@@ -18,6 +18,7 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
             if cursor == vm.basic { break }
             cursor = vm.classes[cursor].parent
         }
+        if !chain.is_empty() { invalidate_calls(mut vm) }
         while !chain.is_empty() {
             let cls = chain.pop() ?? 0
             let id = vm.classes.len()
@@ -59,7 +60,7 @@ priv fn define_singleton(mut vm: Vm, obj: Value, name: u64, fun: u64, lexical: u
     if vm.code.names[name] is "[]" | "[]=" { vm.custom_index = true }
     let refinements = current_refinements(vm)
     if owner != NO_SLOT && !class_locked(mut vm, owner) {
-        vm.classes[owner].methods.insert(name, Method { owner, id: fun, lexical, refinements })
+        write_method(mut vm, owner, name, Method { owner, id: fun, lexical, refinements })
         method_hook(mut vm, owner, name, "added")
     }
 }
@@ -71,13 +72,13 @@ priv fn install_method(mut vm: Vm, k: u64, name: u64, method: Method) needs { Ru
     if visibility == .ModuleFunction {
         let owner = singleton_owner(mut vm, .Class(k))
         if class_locked(mut vm, owner) { return }
-        vm.classes[owner].methods.insert(name, method)
+        write_method(mut vm, owner, name, method)
         method_hook(mut vm, owner, name, "added")
         if vm.signal.kind != .Normal { return }
         visibility = .Private
     }
     if vm.code.names[name] == "initialize" { visibility = .Private }
-    vm.classes[k].methods.insert(name, Method { visibility, ..method })
+    write_method(mut vm, k, name, Method { visibility, ..method })
     method_hook(mut vm, k, name, "added")
 }
 
@@ -110,10 +111,10 @@ priv fn set_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
         let visibility = vis
         if vis == .ModuleFunction {
             let owner = singleton_owner(mut vm, .Class(k))
-            vm.classes[owner].methods.insert(key, Method { visibility: .Public, ..method })
+            write_method(mut vm, owner, key, Method { visibility: .Public, ..method })
             visibility = .Private
         }
-        vm.classes[target].methods.insert(key, Method { visibility, ..method })
+        write_method(mut vm, target, key, Method { visibility, ..method })
     }
     if args.len() == 1 { args[0] } else { array_value(mut vm.heap, args.to_vec()) }
 }
@@ -190,6 +191,6 @@ test "visibility, singleton classes and closure-backed methods" {
 priv fn native_methods(mut vm: Vm, owner: u64, names: str, visibility: Visibility) {
     for name in names.split_whitespace() {
         let id = symbol_id(mut vm, name)
-        vm.classes[owner].methods.insert(id, Method { owner, id, kind: .Native, visibility })
+        write_method(mut vm, owner, id, Method { owner, id, kind: .Native, visibility })
     }
 }

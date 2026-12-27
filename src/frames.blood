@@ -393,10 +393,11 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
         }
         return no_method(mut vm, recv, "super")
     }
-    if (ins.w & EXPLICIT_CALL) != 0 && find_method(vm, recv, ins.y) is .Some(m) && !visible(vm, m, f.receiver) {
+    let target = resolve_target(vm, recv, ins.y)
+    if (ins.w & EXPLICIT_CALL) != 0 && target is .Resolved(m) && !visible(vm, m, f.receiver) {
         return no_method(mut vm, recv, vm.code.names[ins.y])
     }
-    send(mut vm, recv, ins.y, args, block)
+    invoke_target(mut vm, target, recv, ins.y, args, block)
 }
 test "class bodies carry control transfers through ensure to enclosing loops" {
     let output = eval("""

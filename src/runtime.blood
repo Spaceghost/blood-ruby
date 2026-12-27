@@ -95,6 +95,8 @@ priv struct Frame {
 }
 
 priv struct Vm {
+    method_epoch: u64 = 1
+    call_sites: Vec<CallSite> = []
     executable: str = "blood-ruby"
     pid: i64 = 0
     status_class: u64 = NO_SLOT
@@ -256,7 +258,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let module_methods: Vec<str> = ["include", "prepend", "ancestors", "included_modules", "include?", "name", "singleton_class?", "autoload", "autoload?"]
     for method in module_methods {
         let sym = symbol_id(mut vm, method)
-        vm.classes[14].methods.insert(sym, Method { owner: 14, id: sym, kind: .Native })
+        write_method(mut vm, 14, sym, Method { owner: 14, id: sym, kind: .Native })
     }
     let exc = create_class(mut vm, "Exception", 0, false)
     vm.exception_class = exc

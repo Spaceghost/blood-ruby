@@ -6,7 +6,7 @@ priv fn init_comparable(mut vm: Vm) {
     let methods: Vec<str> = ["<", "<=", ">", ">=", "==", "between?", "clamp"]
     for name in methods {
         let sym = symbol_id(mut vm, name)
-        vm.classes[id].methods.insert(sym, Method { owner: id, id: sym, kind: .Native })
+        write_method(mut vm, id, sym, Method { owner: id, id: sym, kind: .Native })
     }
     vm.classes[13].mixins.push(id)
     vm.classes[7].mixins.push(id)

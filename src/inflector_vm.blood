@@ -15,7 +15,7 @@ priv fn require_inflector(mut vm: Vm) -> Value {
     ]
     for name in methods {
         let id = symbol_id(mut vm, name)
-        vm.classes[owner].methods.insert(id, Method { owner, id, kind: .Native })
+        write_method(mut vm, owner, id, Method { owner, id, kind: .Native })
     }
     if vm.globals.lookup(vm.features.loaded) is .Some(.Array(id)) {
         let entry = string_value(mut vm.heap, "blood_ruby/inflector.rb")

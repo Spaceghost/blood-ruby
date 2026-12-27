@@ -10,11 +10,11 @@ priv fn init_complex(mut vm: Vm) {
     let rect = symbol_id(mut vm, "rect")
     let rectangular = symbol_id(mut vm, "rectangular")
     if vm.classes[owner].methods.lookup(rectangular) is .Some(method) {
-        vm.classes[owner].methods.insert(rect, method)
+        write_method(mut vm, owner, rect, method)
     }
     for name in "i modulo remainder floor ceil truncate step round positive? negative? % div divmod".split_whitespace() {
         let sym = symbol_id(mut vm, name)
-        vm.classes[k].methods.insert(sym, Method { owner: k, id: NO_SLOT })
+        write_method(mut vm, k, sym, Method { owner: k, id: NO_SLOT })
         vm.masked.insert(sym, true)
     }
 }

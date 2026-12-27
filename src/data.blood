@@ -12,7 +12,7 @@ priv fn init_data(mut vm: Vm) {
     let inspect = symbol_id(mut vm, "inspect")
     let text = symbol_id(mut vm, "to_s")
     if vm.classes[base].methods.lookup(text) is .Some(method) {
-        vm.classes[base].methods.insert(inspect, method)
+        write_method(mut vm, base, inspect, method)
     }
 }
 
@@ -60,11 +60,11 @@ priv fn define_data(mut vm: Vm, parent: u64, args: [Value], block: Value) -> Val
     let owner = singleton_owner(mut vm, .Class(k))
     native_methods(mut vm, owner, "new [] members", .Public)
     let define = symbol_id(mut vm, "define")
-    vm.classes[owner].methods.insert(define, Method { owner, id: NO_SLOT })
+    write_method(mut vm, owner, define, Method { owner, id: NO_SLOT })
     vm.masked.insert(define, true)
     for i in 0..args.len() {
         let id = vm.classes[k].members[i].name
-        vm.classes[k].methods.insert(id, Method { owner: k, id, kind: .Native })
+        write_method(mut vm, k, id, Method { owner: k, id, kind: .Native })
     }
     if block != .Nil { let _ = eval_block(mut vm, .Class(k), k, block, [.Class(k)]) }
     .Class(k)
