@@ -88,3 +88,23 @@ subset.unlink
 GC.start
 p [subset.name, subset.external_id, subset.system_id, xml.to_xml]
 p [old.name, old.parent, fresh.name, page.to_html]
+# Rails passes a handler for ordinary selectors too. A nested selector
+# generates a union of self and descendant XPath expressions.
+doc = Nokogiri::HTML4("<html><body><span id='xx' title='a'>Hi</span><span id='v2' title='b'>Bye</span></body></html>")
+class CssFilters
+  def match(nodes, attr, matcher)
+    nodes.select { |node| node[attr] =~ Regexp.new(matcher) }
+  end
+  def vowel(nodes)
+    nodes.first["title"] == "a"
+  end
+end
+handler=CssFilters.new
+p doc.css("span",handler).map(&:text)
+p doc.css("span[title='b']",handler).map(&:text)
+p doc.css(%q{span:match('id', 'v[0-9]+')},handler).map(&:text)
+p doc.css("span:vowel",handler).map(&:text)
+p doc.xpath(%q{//span[nokogiri:match(.,'id','x')]},handler).map(&:text)
+p doc.xpath(%q{//span[@id='nokogiri:match(x)']},handler).map(&:text)
+p doc.css("body").css(%q{span:match('id', 'xx|v2')},handler).map(&:text)
+p doc.css("body").css(%q{span:match('id', '(?-mix:v[0-9])')},handler).map(&:text)

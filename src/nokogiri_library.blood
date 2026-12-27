@@ -124,7 +124,35 @@ module Nokogiri
       end
 
       def evaluate(expr, handler = nil)
-        raise NotImplementedError, "custom XPath functions are unavailable" if handler
+        # CSS passes a handler even when all predicates are native. The
+        # custom pseudo-class form passes each context node as a NodeSet,
+        # followed by zero or more quoted XPath string arguments.
+        if handler && expr.include?("nokogiri:")
+          if expr.include?("|")
+            paths = custom_paths(expr)
+            if paths.length > 1
+              return paths.map { |path| evaluate(path, handler) }.reduce(:|)
+            end
+          end
+          test = /\A(.+)\[nokogiri:([A-Za-z_][\w.-]*)\(\.((?:\s*,\s*(?:"[^"]*"|'[^']*'))*)\)\]\z/m.match(expr)
+          if test
+            candidates = evaluate(test[1], handler)
+            callback = handler.public_method(test[2])
+            if [Kernel, Object, BasicObject].include?(callback.owner)
+              raise XPath::SyntaxError, "unregistered XPath function"
+            end
+            args = test[3].scan(/"([^"]*)"|'([^']*)'/).map { |left, right| left || right }
+            matches = candidates.select.with_index do |node, index|
+              value = callback.call(NodeSet.new(@node.document, [node]), *args)
+              case value
+              when NodeSet, Array, String then !value.empty?
+              when Numeric then value == index + 1
+              else value
+              end
+            end
+            return NodeSet.new(@node.document, matches)
+          end
+        end
         result = @node.__xml("xpath", expr, *@bindings)
         if result.encoding == Encoding::BINARY
           @node.document.__nodes(result)
@@ -142,6 +170,28 @@ module Nokogiri
           else raise XPath::SyntaxError, "invalid result"
           end
         end
+      end
+
+      private
+
+      # Nokogiri generates a union of descendant and self paths for
+      # NodeSet#css. Pipes in regex arguments and nested XPath predicates
+      # belong to the expression and must not split the selector.
+      def custom_paths(expr)
+        parts = []
+        branch = +""
+        depth = 0
+        expr.scan(/"[^"]*"|'[^']*'|[^"'|()\[\]]+|./m) do |token|
+          if token == "|" && depth.zero?
+            parts << branch.strip
+            branch = +""
+          else
+            depth += 1 if token == "[" || token == "("
+            depth -= 1 if token == "]" || token == ")"
+            branch << token
+          end
+        end
+        parts << branch.strip
       end
     end
 
