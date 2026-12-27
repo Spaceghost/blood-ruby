@@ -752,6 +752,18 @@ static VALUE string_strip_heredoc(VALUE self)
     return NIL_P(answer) ? rb_call_super(0, NULL) : answer;
 }
 
+/* Rails returns a mutable duplicate for ASCII text. Leave unsupported
+ * encodings, singleton behavior and strings carrying user data to Ruby. */
+static VALUE ascii_copy(VALUE self, VALUE word)
+{
+    if (!plain_string(word) || rb_ivar_count(word))
+        return Qnil;
+    int enc = rb_enc_get_index(word);
+    if (enc != rb_utf8_encindex() && enc != rb_usascii_encindex())
+        return Qnil;
+    return rb_enc_str_coderange(word) == ENC_CODERANGE_7BIT ? rb_str_dup(word) : Qnil;
+}
+
 /* ASCII input retains its identity. Valid multibyte input gets a separate
  * mutable string, even when the caller supplied a frozen one. */
 static VALUE tidy_bytes(VALUE self, VALUE word, VALUE force)
@@ -1109,6 +1121,7 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     VALUE base = rb_define_module("BloodRuby");
     VALUE mod = rb_define_module_under(base, "Inflector");
     rb_define_singleton_method(mod, "deep_keys", deep_keys, 2);
+    rb_define_singleton_method(mod, "ascii_copy", ascii_copy, 1);
     rb_define_singleton_method(mod, "tidy_bytes", tidy_bytes, 2);
     rb_define_singleton_method(mod, "indent", indent, 4);
     rb_define_singleton_method(mod, "remove", remove_pattern, 2);

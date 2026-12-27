@@ -151,6 +151,25 @@ end
 original = [F.method(:transliterate).owner, K.instance_method(:transliterate).owner]
 reference = exercise
 A.install!(:transliterate, :parameterize, :tidy_bytes)
+if B.respond_to?(:ascii_copy)
+  ["", "abc\0def", "name".encode(Encoding::US_ASCII)].each do |value|
+    value.freeze
+    copy = F.transliterate(value)
+    raise "ASCII input must produce an independent copy" if copy.frozen? || copy.equal?(value)
+    raise "ASCII bytes or encoding changed" unless copy == value && copy.encoding == value.encoding
+    copy << "!"
+    raise "changed the caller's input" if value.end_with?("!")
+  end
+  labeled = +"assigned_to"
+  labeled.instance_variable_set(:@origin, :fixture)
+  custom = +"abc"
+  def custom.dup = "caller-defined"
+  [labeled, custom, Class.new(String).new("abc"), "café", "ABC".b, "\xFF", nil].each do |value|
+    raise "expected ASCII fallback" unless B.ascii_copy(value).nil?
+  end
+  raise "lost instance data" unless F.transliterate(labeled).instance_variable_get(:@origin) == :fixture
+  raise "bypassed custom dup" unless F.transliterate(custom) == "caller-defined"
+end
 raise "missing Rails adapter" unless F.method(:transliterate).owner == A::FastMethods
 raise "missing I18n adapter" unless K.instance_method(:transliterate).owner == A::FastTransliteration
 check_samples(reference, exercise)

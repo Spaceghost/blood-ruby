@@ -29,6 +29,7 @@ module BloodRuby
     # Short names and messages can cost more to marshal than to process in Ruby.
     FFI_BACKEND = %w[jruby truffleruby].include?(RUBY_ENGINE)
     FFI_TRANSLITERATION = FFI_BACKEND
+    ASCII_COPY = Inflector.respond_to?(:ascii_copy)
     METHODS << :interpolate_hash if Inflector.respond_to?(:interpolate)
     METHODS << :tag_options if Inflector.respond_to?(:tag_attributes)
     METHODS.concat(HASH_METHODS)
@@ -264,6 +265,10 @@ module BloodRuby
       end
 
       def transliterate(string, replacement = "?", locale: nil)
+        if ASCII_COPY
+          copy = BloodRuby::Inflector.ascii_copy(string)
+          return copy if copy
+        end
         return super unless String === string && string.instance_of?(String) && string.encoding == Encoding::UTF_8
         return string.dup if string.ascii_only?
         return super if FFI_TRANSLITERATION && string.bytesize < 192
