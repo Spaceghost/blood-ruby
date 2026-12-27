@@ -15,8 +15,8 @@ Keep the default source for Rails and the rest of your dependencies.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.9.0", require: false
-  gem "blood-ruby-activesupport", "0.9.0"
+  gem "blood-ruby-inflector", "0.11.0", require: false
+  gem "blood-ruby-activesupport", "0.11.0"
 end
 ```
 
@@ -34,10 +34,10 @@ BloodRuby::ActiveSupport.enabled?(:titleize)    # => true
 
 | Tested runtime on x86-64 Linux | How it loads | Recommended selection |
 | --- | --- | --- |
-| CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | 26 methods on 3.2+, 25 on 3.1, plus the guarded Psych 5.2.2 optimization |
-| JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | 17 methods covering naming, whitespace, indentation, truncation, XML and byte repair |
-| TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `pluralize`, `singularize`, `underscore`, `humanize`, `titleize`, `squish`, `squish!`, `indent`, `indent!`, `strip_heredoc`, `truncate_words`, `truncate_bytes`, `tidy_bytes` and `xml_name_escape` |
-| Blood Ruby 0.10.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 22 methods, with the three ERB helpers available on request |
+| CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | 31 methods on 3.2+, 30 on 3.1, plus the guarded Psych 5.2.2 optimization |
+| JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | 18 methods covering transliteration, naming, whitespace, indentation, truncation, XML and byte repair |
+| TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `pluralize`, `singularize`, `underscore`, `humanize`, `titleize`, `transliterate`, `squish`, `squish!`, `indent`, `indent!`, `strip_heredoc`, `truncate_words`, `truncate_bytes`, `tidy_bytes` and `xml_name_escape` |
+| Blood Ruby 0.11.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 27 methods, with the three ERB helpers available on request |
 
 The prebuilt packages target x86-64 Linux with glibc 2.31 or newer.
 On that target CRuby and JRuby can use the prebuilt gems without installing
@@ -52,7 +52,8 @@ Use component gems 0.4.0 with Blood Ruby 0.4 and 0.5, and 0.5.0 with
 Blood Ruby 0.6. Use 0.6.0 with Blood Ruby 0.7. The 0.7.0 gems use the
 truncation helpers in Blood Ruby 0.8. Use 0.8.0 with Blood Ruby 0.9 for
 Unicode XML names. The 0.9.0 gems use the nested key helpers in Blood Ruby
-0.10.0.
+0.10.0. For the 0.10.0 and 0.11.0 adapters use Blood Ruby 0.11.0. Its
+built-in extension supports shallow keys, deep copies, queries and transliteration.
 
 On JRuby, the default selection adds `blank?`, `camelize` and
 `parameterize` to the TruffleRuby list. Use
@@ -104,7 +105,8 @@ the Rails contract requires identity. String subclasses, including
 | `dasherize` | Replace underscores with dashes | String subclasses |
 | `underscore`, `camelize` | ASCII identifiers, module names and slash paths | Custom acronyms, alternate locale rules, non-ASCII text |
 | `humanize`, `titleize` | Default English labels, capitalization and `keep_id_suffix` | Custom human rules, acronyms and non-ASCII text |
-| `parameterize` | ASCII text with `-`, `_` or no separator, with or without case folding | Transliteration, custom separators, binary strings |
+| `transliterate` | Normalize common Latin text and apply the live I18n hash in one pass | Complex normalization, custom backends and Proc rules, non-UTF-8 inputs |
+| `parameterize` | ASCII text and transliterated UTF-8 with `-`, `_` or no separator, with or without case folding | Custom separators, binary strings |
 | `blank?` | ASCII and Unicode whitespace | Invalid encodings and custom `empty?` implementations |
 | `ActiveSupport::Multibyte::Unicode.tidy_bytes` | Preserve valid UTF-8, repair stray Windows-1252 bytes and honor forced conversion | Unsupported encodings and String subclasses |
 | `squish`, `squish!` | Collapse whitespace, including Unicode spaces. The bang form returns the receiver. | NULs and mutation of frozen strings |
@@ -118,6 +120,9 @@ the Rails contract requires identity. String subclasses, including
 | `unwrapped_html_escape` | Return an unchanged, plain ASCII string on CRuby 3.2+ | HTML metacharacters, non-ASCII input, subclasses and other runtimes |
 | `html_escape_once` | Escape plain HTML text and preserve existing entities in a SafeBuffer | Subclasses and unsupported encodings |
 | `json_escape` | The five Rails JSON substitutions on plain strings | Unsafe encodings, string subclasses and non-strings |
+| `Hash#stringify_keys`, `Hash#symbolize_keys` | Convert ordinary string and symbol keys and preserve collision order | Subclasses and keys with custom conversions |
+| `Hash#deep_dup` | Copy ordinary nested containers and duplicate mutable leaves | Custom containers and unsupported copy semantics |
+| `to_query` | Generate nested Rails queries with the usual escaping and key order | Custom serializers and unsupported objects |
 | `Hash#deep_stringify_keys`, `Hash#deep_symbolize_keys` | Copy nested hashes and arrays with ordinary string or symbol keys | Subclasses, custom conversions, unsupported keys, cycles and containers nested 48 levels deep |
 | `yaml` | Reuse the loaded StringIO implementation when emitting a Psych 5.2.2 stream on CRuby | Other Psych versions, custom stream writers and subclasses |
 
@@ -130,6 +135,14 @@ snapshot of the English rule lists against the [Rails defaults](../src/english.b
 Each call checks that the live rules still match, including replacement
 strings edited in place, and consults the current uncountable set.
 Changes take effect on the next call.
+
+Transliteration leaves locale selection, byte repair and custom rules with Rails
+and I18n. A [Blood routine](../src/transliteration.blood) handles a verified
+subset of NFC and batches replacements from the current I18n table. A
+decomposed `"Cafe\u0301"` and `"Café"` produce the same slug. Custom rules
+can change between calls. The adapter calls a custom transliterator only
+once per slug. On JRuby and TruffleRuby it leaves non-ASCII inputs shorter
+than 192 bytes with Rails to avoid the FFI call for small values.
 
 The nested key methods build new containers and share scalar leaves.
 CRuby walks Ruby objects through the C extension, Blood Ruby uses its
@@ -156,30 +169,33 @@ tools/build-components.sh
 export GEM_HOME="$(mktemp -d)"
 export GEM_PATH="$GEM_HOME"
 gem install activesupport -v 7.2.4 --no-document
-gem install --local --no-document pkg/components/blood-ruby-inflector-0.9.0.gem
-gem install --local --no-document pkg/components/blood-ruby-activesupport-0.9.0.gem
+gem install --local --no-document pkg/components/blood-ruby-inflector-0.11.0.gem
+gem install --local --no-document pkg/components/blood-ruby-activesupport-0.11.0.gem
 ruby tools/check-components.rb
 ruby tools/test-inflector.rb
 ruby tools/test-deep-keys.rb
+ruby tools/test-deep-dup.rb
+ruby tools/test-query.rb
+ruby tools/test-transliteration.rb
 ruby tools/test-yaml-emitter.rb
 bin/blood-ruby tools/check-components.rb
 ```
 
 [The upstream Rails test runner](../tools/rails/README.md#test-the-adapter-against-upstream-rails)
-also runs eight Rails test files on 7.2.4, 8.0.5.2 and 8.1.4.1. On CRuby
-4.1.0, all 2,746 tests and 11,065 assertions passed in each configuration
+also runs ten Rails test files on 7.2.4, 8.0.5.2 and 8.1.4.1. On CRuby
+4.1.0, all 2,818 tests and 11,170 assertions passed in each configuration
 with zero skips. On each Rails version, JRuby had six failures and two
 errors, and TruffleRuby had five failures. Stock and adapted runs reported
 the same affected tests on each engine.
 
-The direct API check runs on all four interpreters. The 0.9.0 packages
-passed 404,634 comparisons for each combination of CRuby 4.1, JRuby and
-TruffleRuby with the three ActiveSupport versions. Five additional CRuby
-builds from 3.1 through 4.0 each passed 391,272 comparisons on ActiveSupport
-7.2.4. Each configuration also passed 1,066 nested key comparisons and
-813 YAML comparisons. The suite tests opt-in methods, custom rules, GC and concurrency.
-Passing a Redmine source directory adds real identifiers to its randomized
-strings and edge cases.
+The direct API check runs on all four interpreters. In the isolated
+Redmine bundle the 0.11.0 packages passed 404,634 inflector comparisons,
+2,132 key conversions, 1,040 query comparisons and 813 YAML comparisons.
+The [transliteration test](../tools/test-transliteration.rb) compared 69,812
+inputs to the host implementation. It checked another 932 Rails and I18n
+cases across four installation states, including custom rules, invalid
+bytes and changing replacement strings. Supplying a Redmine source
+directory to the inflector test adds real identifiers to the generated cases.
 
 On CRuby 4.1 run `ruby tools/check-xml-names.rb` with each Rails version.
 This compares all 1,112,064 Unicode scalar values at the start and inside
