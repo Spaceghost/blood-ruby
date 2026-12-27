@@ -113,7 +113,7 @@ when "text", "yaml"
   require "blood_ruby/active_support"
   adapter = BloodRuby::ActiveSupport
   adapter.install!(*(mode == "text" ? adapter::DEFAULTS - [:yaml] : [:yaml]))
-when "stock"
+when "stock", "attributes"
   # No additional requires or monkey patches.
 else
   abort "unknown mode"
@@ -147,6 +147,13 @@ def fetch_page(path)
   [ns, count, [status, title, Digest::SHA256.hexdigest(tags.join(" "))]]
 end
 
+if mode == "attributes"
+  require_relative "tag_replay"
+  data = TagReplay.run { paths.each { |path| fetch_page(path) } }
+  File.write(ARGV.fetch(1), JSON.pretty_generate(data))
+  puts "Action View rendered #{data[:calls]} matching attribute sets (#{data[:hits]} native)"
+  exit
+end
 signatures = paths.to_h { |path| [path, fetch_page(path).last] }
 if mode == "trace"
   File.write(ARGV.fetch(1), JSON.generate(Calls::LOG))

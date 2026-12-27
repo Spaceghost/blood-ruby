@@ -25,6 +25,7 @@ case "$1" in
     ruby_on_core "${adapter[@]}" /work/test-deep-dup.rb | tee /out/deep-dup.log
     ruby_on_core "${adapter[@]}" /work/test-query.rb | tee /out/query.log
     ruby_on_core "${adapter[@]}" /work/test-transliteration.rb | tee /out/transliteration.log
+    ruby_on_core "${adapter[@]}" /work/test-action-view.rb | tee /out/action-view.log
     ruby_on_core "${adapter[@]}" /work/test-interpolation.rb | tee /out/interpolation.log
     ruby_on_core "${adapter[@]}" /work/test-inflector.rb /redmine | tee /out/parity.log
     files=(test/unit/{issue,project}_test.rb test/unit/lib/redmine/pagination_test.rb
@@ -56,6 +57,7 @@ case "$1" in
     trace=$(mktemp /out/calls-XXXXXXXX)
     trap 'rm -f "$trace"' EXIT
     ruby_on_core /work/rails/requests.rb trace "$trace"
+    ruby_on_core "${adapter[@]}" /work/rails/requests.rb attributes /out/attributes.json
     for mode in stock adapter; do
       ruby_on_core "${adapter[@]}" /work/rails/replay.rb "$mode" "$trace" "/out/replay-$mode.json"
     done

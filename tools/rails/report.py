@@ -84,6 +84,41 @@ def replay_summary(replays):
     return rows
 
 
+def attribute_summary(data):
+    calls, hits, repeats = (data[k] for k in ("calls", "hits", "repeats"))
+    verify(all(type(i) is int for i in (calls, hits, repeats)) and 0 < hits <= calls and
+           repeats == (20_000 + calls - 1) // calls, "Incomplete Action View replay")
+    rows = {"calls": calls, "hits": hits}
+    modes = ("stock", "tags", "adapter")
+    verify(set(data["runs"]) == set(modes), "Missing Action View selection")
+    for mode in modes:
+        raw = data["runs"][mode]
+        verify(set(raw) == {"ns", "allocations"} and all(len(seq) == 6 and
+               all(type(x) is int and x > 0 for x in seq) for seq in raw.values()),
+               f"Incomplete Action View samples for {mode}")
+        row = rows[mode] = {k: median(values) / (calls * repeats) for k, values in raw.items()}
+        row["speedup"] = rows["stock"]["ns"] / row["ns"]
+    return rows
+
+
+def attributes_report(data):
+    if not (rows := data["summary"].get("attributes")):
+        return ""
+    lines = ["### Action View attribute rendering", "",
+             f"[Replaying the same options](../tools/rails/tag_replay.rb) across six routes produced "
+             f"**{rows['calls']:,}** results identical to the original Rails render. "
+             f"The Blood implementation handled **{rows['hits']:,}** of them. "
+             "Rails handled the rest, including any attribute requiring escaping.", "",
+             "The replay retains the original objects in memory. It checks output bytes, encoding, class, "
+             "mutability and HTML safety before and after each sample. Each selection runs once in all six "
+             "possible orders in one process. Medians cover at least 20,000 calls per sample.", "",
+             "| Selection | ns/call | Objects/call | Speedup |", "|---|---:|---:|---:|"]
+    for key, label in (("stock", "Rails"), ("tags", "Only `tag_options`"), ("adapter", "Full adapter")):
+        val = rows[key]
+        lines.append(f"| {label} | {val['ns']:.0f} | {val['allocations']:.2f} | {val['speedup']:.2f}× |")
+    return "\n".join(lines) + "\n\n"
+
+
 def request_summary(runs, cycles=1):
     first = runs["stock"][0]
     keys = list(first["signatures"])
@@ -189,6 +224,7 @@ def collect(directory, cpu):
     runs = {mode: [read(directory / f"requests-{mode}-{i}.json") for i in range(len(REQUEST_ORDER))]
             for mode in ("stock", "text", "yaml", "adapter")}
     replay = {mode: read(directory / f"replay-{mode}.json") for mode in MODES}
+    attributes = read(directory / "attributes.json")
     suite = {mode: tests(directory / f"{mode}.log") for mode in MODES}
     verify(suite["stock"] == suite["adapter"], "Stock and adapter tests or skips differ")
     probe = read(directory / "probe.json")
@@ -223,6 +259,12 @@ def collect(directory, cpu):
     yaml_test = (directory / "yaml-emitter.log").read_text().strip()
     verify(yaml_test == "813 YAML comparisons passed (Psych 5.2.2, stream optimization on)",
            "Missing installed YAML comparison")
+    action_view = (directory / "action-view.log").read_text().strip()
+    verify(action_view == "5112 Action View attribute cases matched in three installation states",
+           "Missing Action View comparison")
+    interpolation = (directory / "interpolation.log").read_text().strip()
+    verify(interpolation == "1269 I18n interpolation samples matched in four installation states",
+           "Missing I18n interpolation comparison")
     comparison = int((directory / "parity.log").read_text().split()[0])
     verify(comparison > 0, "No adapter parity checks")
     revision = subprocess.check_output(
@@ -236,9 +278,9 @@ def collect(directory, cpu):
         "parser": probe["parser"], "load": probe["load"], "installed": probe["installed"], "inflections": probe["inflections"],
         "locales": probe["locales"], "decimal": probe["decimal"], "tests": suite, "comparisons": comparison, "yaml_test": yaml_test,
         "deep_test": deep_test, "duplicate_test": duplicate_test, "query_test": query_test,
-        "transliteration_test": transliteration,
-        "summary": {"direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
-        "samples": {"direct": probe["direct"], "replay": replay, "requests": runs},
+        "transliteration_test": transliteration, "interpolation_test": interpolation, "action_view_test": action_view,
+        "summary": {"attributes": attribute_summary(attributes), "direct": direct_summary(probe), "replay": replay_summary(replay), "requests": request_summary(runs)},
+        "samples": {"attributes": attributes, "direct": probe["direct"], "replay": replay, "requests": runs},
     }
 
 
@@ -374,6 +416,8 @@ also passed {data['comparisons']:,} comparisons against the original methods.
 [Query checks](../tools/test-query.rb) · {data['query_test']}.
 [Transliteration](../tools/test-transliteration.rb) · {data['transliteration_test'][0]}.
 {data['transliteration_test'][1]}.
+[Interpolation](../tools/test-interpolation.rb) · {data['interpolation_test']}.
+[Action View](../tools/test-action-view.rb) · {data['action_view_test']}.
 
 A separate boot and one request per route recorded real ActiveSupport inputs. We replayed
 them in order, including duplicates, and verified matching input and output hashes.
@@ -385,7 +429,7 @@ The table shows medians of seven samples with at least 20,000 operations per sam
 |---|---:|---:|---:|---:|---:|
 {replay}
 
-## End-to-end requests on CRuby
+{attributes_report(data)}## End-to-end requests on CRuby
 
 Each of {processes * 4} processes boots the unmodified app and warms all six routes. In each
 16-process rotation, every configuration runs in each position once and follows

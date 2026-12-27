@@ -1,7 +1,7 @@
 """Test the four-way Redmine comparison without running Rails."""
 
 import unittest
-from report import REQUEST_ORDER, ROUNDS, request_summary, pool_requests
+from report import REQUEST_ORDER, ROUNDS, request_summary, pool_requests, attribute_summary
 
 
 def fixtures():
@@ -19,6 +19,20 @@ def fixtures():
 class RequestTests(unittest.TestCase):
     def setUp(self):
         self.runs = fixtures()
+
+    def test_attribute_replay(self):
+        data = dict(calls=1_000, hits=700, repeats=20,
+                    runs={name: dict(ns=[ns] * 6, allocations=[30_000] * 6)
+                          for name, ns in zip(("stock", "tags", "adapter"), (80_000, 40_000, 25_000))})
+        rows = attribute_summary(data)
+        self.assertEqual(rows["adapter"]["allocations"], 1.5)
+        self.assertEqual(rows["tags"]["speedup"], 2)
+        for changes in ({"hits": 1_001}, {"repeats": 19}, {"runs": {}}):
+            with self.assertRaises(ValueError):
+                attribute_summary({**data, **changes})
+        data["runs"]["tags"]["ns"].pop()
+        with self.assertRaises(ValueError):
+            attribute_summary(data)
 
     def test_balanced_order_and_medians(self):
         slots = set(self.runs)

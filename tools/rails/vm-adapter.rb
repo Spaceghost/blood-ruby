@@ -120,7 +120,7 @@ if ARGV[0] == "adapter"
   adapter = BloodRuby::ActiveSupport
   raise "missing adapter" unless adapter.enabled?(:pluralize) && adapter.enabled?(:squish)
   adapter.install!(*adapter::METHODS)
-  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml]).size == 31 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml, :tag_options]).size == 31 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
   raise "missing key override" unless Hash.instance_method(:deep_stringify_keys).owner == adapter::FastKeys
   raise "missing shallow override" unless Hash.instance_method(:stringify_keys).owner == adapter::FastHash
   raise "missing transliteration override" unless ActiveSupport::Inflector.method(:transliterate).owner == adapter::FastMethods

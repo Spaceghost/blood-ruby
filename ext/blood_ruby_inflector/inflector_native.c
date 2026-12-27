@@ -221,6 +221,79 @@ static VALUE camelize(VALUE self, VALUE word, VALUE upper)
     return transform(word, CAMELIZE, RTEST(upper), 0);
 }
 
+/* The builder passes Rails' current TAG_TYPES map. Do not cache a list of
+ * boolean attributes or convert an object with user-defined behavior.
+ * On any miss discard the scratch result and let Rails render everything. */
+struct tag_fields {
+    VALUE types, output;
+};
+
+static int tag_field(VALUE key, VALUE value, VALUE payload)
+{
+    struct tag_fields *state = (struct tag_fields *)payload;
+    uint8_t bytes[1024];
+    int name_is_symbol = SYMBOL_P(key);
+    if (!name_is_symbol && !plain_string(key))
+        goto fallback;
+    VALUE type = rb_hash_lookup2(state->types, key, Qnil);
+    if (NIL_P(value))
+        return ST_CONTINUE;
+    VALUE name = name_is_symbol ? rb_sym2str(key) : key;
+    if (type == ID2SYM(rb_intern("boolean"))) {
+        if (value == Qfalse)
+            return ST_CONTINUE;
+        value = name;
+    }
+    else if (SYMBOL_P(value))
+        value = rb_sym2str(value);
+    else if (FIXNUM_P(value) && rb_method_basic_definition_p(rb_cInteger, rb_intern("to_s")))
+        value = rb_fix2str(value, 10);
+    else if ((value == Qtrue || value == Qfalse) &&
+             rb_method_basic_definition_p(CLASS_OF(value), rb_intern("to_s")))
+        value = rb_obj_as_string(value);
+    else if (!plain_string(value))
+        goto fallback;
+
+    int enc = rb_enc_get_index(name), valenc = rb_enc_get_index(value);
+    if ((enc != rb_utf8_encindex() && enc != rb_usascii_encindex()) ||
+        (valenc != rb_utf8_encindex() && valenc != rb_usascii_encindex()))
+        goto fallback;
+
+    int64_t n = bru_literal_attribute((const uint8_t *)RSTRING_PTR(name), RSTRING_LEN(name),
+                                      (const uint8_t *)RSTRING_PTR(value), RSTRING_LEN(value),
+                                      bytes, sizeof(bytes));
+    RB_GC_GUARD(value);
+    RB_GC_GUARD(name);
+    if (bru_last_trap_code() || n < 0 || n > (int64_t)sizeof(bytes))
+        goto fallback;
+    rb_str_cat(state->output, (const char *)bytes, (long)n);
+    return ST_CONTINUE;
+
+fallback:
+    state->output = Qnil;
+    return ST_STOP;
+}
+
+static VALUE tag_attributes(VALUE self, VALUE builder, VALUE klass, VALUE options, VALUE types)
+{
+    if (!RB_TYPE_P(builder, T_OBJECT) || RBASIC_CLASS(builder) != klass ||
+        !RB_TYPE_P(options, T_HASH) || RBASIC_CLASS(options) != rb_cHash ||
+        !RB_TYPE_P(types, T_HASH) || RBASIC_CLASS(types) != rb_cHash || !RB_OBJ_FROZEN(types) ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("each_pair")) ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("[]")) ||
+        !rb_method_basic_definition_p(rb_cString, rb_intern("to_s")) ||
+        !rb_method_basic_definition_p(rb_cSymbol, rb_intern("to_s")))
+        return Qnil;
+    if (RHASH_EMPTY_P(options))
+        return Qfalse;
+
+    struct tag_fields state = { types, rb_utf8_str_new(NULL, 0) };
+    rb_hash_foreach(options, tag_field, (VALUE)&state);
+    if (NIL_P(state.output))
+        return Qnil;
+    return RSTRING_LEN(state.output) ? state.output : Qfalse;
+}
+
 /* Blood identifies ordinary I18n fields without allocating any Ruby
  * objects. Only use values whose conversion can't invoke a user callback.
  * A miss or format directive leaves the full template to I18n. */
@@ -1048,6 +1121,7 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "camelize", camelize, 2);
     latin_keys = rb_ary_new();
     rb_global_variable(&latin_keys);
+    rb_define_singleton_method(mod, "tag_attributes", tag_attributes, 4);
     rb_define_singleton_method(mod, "interpolate", interpolate, 2);
     rb_define_singleton_method(mod, "nfc", nfc, 1);
     rb_define_singleton_method(mod, "approximate", approximate, 3);

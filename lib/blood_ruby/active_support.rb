@@ -29,6 +29,7 @@ module BloodRuby
     # Short names cost more to marshal over FFI than to convert in Ruby.
     FFI_TRANSLITERATION = %w[jruby truffleruby].include?(RUBY_ENGINE)
     METHODS << :interpolate_hash if Inflector.respond_to?(:interpolate)
+    METHODS << :tag_options if Inflector.respond_to?(:tag_attributes)
     METHODS.concat(HASH_METHODS)
     METHODS << :to_query if defined?(Inflector::QueryMethods)
     # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
@@ -66,11 +67,22 @@ module BloodRuby
     module FastUnicode; end
     module FastTransliteration; end
     module FastInterpolation; end
+    module FastTags; end
     module FastStream; end
     module FastKeys; end
     module FastHash; end
     module FastArray; end
     module FastQuery; end
+
+    module PlainAttributes
+      def tag_options(options, escape = true)
+        return super unless escape
+        helper = ::ActionView::Helpers::TagHelper
+        rendered = BloodRuby::Inflector.tag_attributes(self, helper::TagBuilder, options, helper::TAG_TYPES)
+        return super if rendered.nil?
+        rendered || nil
+      end
+    end
 
     module KeyMethods
       def deep_stringify_keys
@@ -340,10 +352,12 @@ module BloodRuby
         end
         select_methods(stream, FastStream, StreamWriter, methods)
         @methods = methods.uniq.freeze
+        configure_view if METHODS.include?(:tag_options)
+        @methods
       end
 
       def disable!
-        [FastMethods, FastStrings, FastXML, FastUnicode, FastTransliteration, FastInterpolation, FastStream, FastKeys, FastHash, FastArray, FastQuery].each do |mod|
+        [FastMethods, FastStrings, FastXML, FastUnicode, FastTransliteration, FastInterpolation, FastTags, FastStream, FastKeys, FastHash, FastArray, FastQuery].each do |mod|
           mod.instance_methods(false).each { |name| mod.remove_method(name) }
         end
         @methods = [].freeze
@@ -351,6 +365,43 @@ module BloodRuby
 
       def enabled?(name)
         @methods.include?(name)
+      end
+
+      # ActiveSupport can run without Action View. Register once without
+      # booting a view stack, and honor later disable!/install! calls.
+      def configure_view
+        if !enabled?(:tag_options)
+          select_methods(nil, FastTags, PlainAttributes, [])
+        elsif @view_builder
+          install_tags(@view_builder)
+        elsif !@view_hook
+          require "active_support/lazy_load_hooks"
+          @view_hook = true
+          ::ActiveSupport.on_load(:action_view) do
+            BloodRuby::ActiveSupport.install_tags(::ActionView::Helpers::TagHelper::TagBuilder)
+          end
+        end
+      end
+
+      def install_tags(klass)
+        @view_builder = klass
+        return unless enabled?(:tag_options)
+        standard = [:tag_options, :tag_option, :boolean_tag_option].all? do |name|
+          # Rails 8.1 made both leaf helpers private.
+          next false unless klass.method_defined?(name) || (name != :tag_options && klass.private_method_defined?(name))
+          method = klass.instance_method(name)
+          method = method.super_method if method.owner == FastTags
+          method && method.owner == klass && method.source_location&.first&.end_with?("/action_view/helpers/tag_helper.rb")
+        end
+        standard &&= [:xml_name_escape, :unwrapped_html_escape].all? do |name|
+          next false unless ::ERB::Util.respond_to?(name)
+          method = ::ERB::Util.method(name)
+          method = method.super_method if method.owner == FastXML
+          method && method.source_location&.first&.end_with?("/active_support/core_ext/erb/util.rb")
+        end
+        standard &&= defined?(::ActionView::Helpers::TagHelper::TAG_TYPES)
+        @methods = (@methods - [:tag_options]).freeze unless standard
+        select_methods(klass, FastTags, PlainAttributes, @methods)
       end
 
       def underscore?
