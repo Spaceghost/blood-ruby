@@ -139,9 +139,7 @@ priv fn regexp_build(mut vm: Vm, id: u64, bits: u64) -> Value {
 // when the cache grows, keeping the live Regexp objects at stable addresses.
 priv fn sweep_patterns(mut vm: Vm) {
     let remap = Vec.filled(vm.matchers.len(), NO_SLOT)
-    for cell in vm.heap.cells {
-        if cell.regexp { remap[cell.meta] = 0 }
-    }
+    for i in vm.heap.live_regexps { remap[vm.heap.cells[i].meta] = 0 }
     // Loaded libraries often retain every matcher for their lifetime.
     // In that case all indices and cache keys are already correct.
     if !remap.contains(NO_SLOT) { return }
@@ -159,13 +157,11 @@ priv fn sweep_patterns(mut vm: Vm) {
     }
     vm.matchers = live
     vm.patterns.clear()
-    for i in 0..vm.heap.cells.len() {
-        if vm.heap.cells[i].regexp {
-            let index = remap[vm.heap.cells[i].meta]
-            vm.heap.cells[i].meta = index
-            let key = "${vm.heap.cells[i].home}:${vm.heap.cells[i].text}"
-            vm.patterns.insert(key, index)
-        }
+    for i in vm.heap.live_regexps {
+        let index = remap[vm.heap.cells[i].meta]
+        vm.heap.cells[i].meta = index
+        let key = "${vm.heap.cells[i].home}:${vm.heap.cells[i].text}"
+        vm.patterns.insert(key, index)
     }
 }
 

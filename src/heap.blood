@@ -70,6 +70,7 @@ priv struct Heap {
     ready_finalizers: Vec<Finalizer> = []
     parked: Map<u64, Suspension> = Map.new()
     saved_methods: Map<u64, Method> = Map.new()
+    live_regexps: Vec<u64> = []
     records: Map<u64, (RecordMode, PendingRecord)> = Map.new()
     limit: u64 = 2048
     collections: u64 = 0
@@ -101,7 +102,8 @@ priv fn mark(mut work: Vec<Value>, v: Value) {
     if cell_id(v) != NO_SLOT || v is .Class(_) { work.push(v) }
 }
 
-priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snapshot: bool) -> Vec<Value> {
+priv fn mark_live(mut h: Heap, classes: Vec<Klass>, move work: Vec<Value>, snapshot: bool) -> Vec<Value> {
+    h.live_regexps.clear()
     let objects: Vec<Value> = []
     let weak_maps: Vec<u64> = []
     while !work.is_empty() {
@@ -115,6 +117,7 @@ priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snaps
         let id = cell_id(value)
         if h.cells[id].marked { continue }
         h.cells[id].marked = true
+        if h.cells[id].regexp { h.live_regexps.push(id) }
         if snapshot && !(value is .Env(_)) { objects.push(value) }
         if h.parked.len() != 0 && h.parked.get_view(id) is .Some(stack) {
             mark_suspension(mut work, stack)
@@ -128,6 +131,21 @@ priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snaps
     // clearing any marks or returning indices to the free list.
     for id in weak_maps { prune_weak_map(mut h, classes, id) }
     queue_finalizers(mut h, false)
+    objects
+}
+
+// Weak side tables are usually much smaller than the free list. Take a
+// snapshot of unreachable keys while the mark bits are still available.
+priv fn unreachable_keys(h: Heap, keys: [u64]) -> Vec<u64> {
+    let dead: Vec<u64> = []
+    for id in keys { if !h.cells[id].marked { dead.push(id) } }
+    dead
+}
+
+priv fn sweep(mut h: Heap, mut classes: Vec<Klass>) {
+    for i in unreachable_keys(h, h.records.keys_view()) { let _ = h.records.remove(i) }
+    for i in unreachable_keys(h, h.parked.keys_view()) { let _ = h.parked.remove(i) }
+    for i in unreachable_keys(h, h.saved_methods.keys_view()) { let _ = h.saved_methods.remove(i) }
     h.free.clear()
     let live: u64 = 0
     for i in 0..h.cells.len() {
@@ -135,9 +153,6 @@ priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snaps
             h.cells[i].marked = false
             live += 1
         } else {
-            if h.records.len() != 0 { let _ = h.records.remove(i) }
-            if h.parked.len() != 0 { let _ = h.parked.remove(i) }
-            if h.saved_methods.len() != 0 { let _ = h.saved_methods.remove(i) }
             // Keep class IDs stable and prevent ObjectSpace from exposing
             // a stale attachment after the cell is reused.
             let singleton = h.cells[i].singleton
@@ -152,7 +167,6 @@ priv fn sweep(mut h: Heap, mut classes: Vec<Klass>, move work: Vec<Value>, snaps
     }
     h.limit = std.num.max(2048, live * 2 + 128)
     h.collections += 1
-    objects
 }
 
 priv fn item_at(items: Vec<Value>, i: u64) -> Value {
@@ -388,9 +402,11 @@ test "mark and sweep follows aliases and releases unrooted cycles" {
     let i = cell_id(a)
     h.cells[i].items.push(a)
     let classes: Vec<Klass> = []
-    let _ = sweep(mut h, mut classes, [a], false)
+    let _ = mark_live(mut h, classes, [a], false)
+    sweep(mut h, mut classes)
     assert h.free.is_empty()
-    let _ = sweep(mut h, mut classes, [], false)
+    let _ = mark_live(mut h, classes, [], false)
+    sweep(mut h, mut classes)
     assert h.free.len() == 1
     assert alloc(mut h, Cell {}) == i
 }

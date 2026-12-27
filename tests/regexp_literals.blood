@@ -89,3 +89,45 @@ test "Composite Unicode properties agree in positive, negative and POSIX forms" 
         p /\p{Alpha}[\p{Alnum}-]*/.match("5日e3--Å!")[0]
         "##, "[\"Word\", [48, 65, 97, 769, 837, 8205, 8204, 8549, 1632, 12354, 65330], 1, 1, true]\n[\"Blank\", [9, 160, 8192], 1, 1, true]\n[\"XDigit\", [48, 65, 97], 1, 1, true]\n[\"Alnum\", [48, 65, 97, 837, 8549, 1632, 12354, 65330], 1, 1, true]\n[\"Graph\", [48, 65, 97, 46, 58, 769, 837, 8205, 8204, 178, 8549, 1632, 12354, 65330, 127872], 1, 1, true]\n[\"Print\", [48, 65, 97, 46, 58, 769, 837, 160, 8205, 8204, 178, 8549, 1632, 8192, 12354, 65330, 127872], 1, 1, true]\n\"日e3--Å\"\n")?
 }
+test "GC remaps retained regexp copies and keeps bound methods and suspended fibers live" {
+    check_ruby(r##"
+        class Labels
+          def label
+            :before
+          end
+        end
+        live = []
+        dead = []
+        100.times do |i|
+          pat = Regexp.new("^(a+)-" + i.to_s + "$")
+          live << [i, pat, pat.dup] if i % 7 == 0
+        end
+        old = Labels.new.method(:label)
+        class Labels
+          def label
+            :after
+          end
+        end
+        suspended = Fiber.new do
+          local = "survived"
+          Fiber.yield :paused
+          [local, old.call]
+        end
+        p suspended.resume
+        8.times do |k|
+          80.times do |i|
+            Regexp.new("temporary-" + k.to_s + "-" + i.to_s)
+            dead << Labels.new.method(:label)
+          end
+          dead.clear
+          GC.start
+          live.each do |n, re, copy|
+            key = "aaa-" + n.to_s
+            current = Regexp.new("^(a+)-" + n.to_s + "$")
+            raise "bad match" unless re.match?(key) && copy.match?(key) && current.match?(key)
+            raise "stale matcher" if re.match?("aaa-5000")
+          end
+        end
+        p [live.size, old.call, Labels.new.label, suspended.resume]
+        "##, ":paused\n[15, :before, :after, [\"survived\", :before]]\n")?
+}

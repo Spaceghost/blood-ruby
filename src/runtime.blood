@@ -662,16 +662,18 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     if vm.standard_out != NO_SLOT { mark(mut work, .Object(vm.standard_out)) }
     if vm.standard_err != NO_SLOT { mark(mut work, .Object(vm.standard_err)) }
     vm.descriptors.for_each { _fd, owner => mark(mut work, .Object(owner)) }
-    let objects = sweep(mut vm.heap, mut vm.classes, work, snapshot)
-    if vm.files.len() > 0 || vm.temporary.len() > 0 || vm.sqlite.len() > 0 || vm.documents.len() > 0 {
-        for i in 0..vm.heap.free.len() {
-            let id = vm.heap.free[i]
-            if vm.sqlite.len() > 0 { sqlite_release(mut vm, id) }
-            if !vm.documents.is_empty() && vm.documents.remove(id) is .Some(handle) { HostFiles.document_drop(handle) }
-            if vm.temporary.contains(id) { forget_temporary(mut vm, id) }
-            if vm.files.contains(id) { abandon_stream(mut vm, id) }
-        }
+    let objects = mark_live(mut vm.heap, vm.classes, work, snapshot)
+    let db = unreachable_keys(vm.heap, vm.sqlite.keys_view())
+    let documents = unreachable_keys(vm.heap, vm.documents.keys_view())
+    let temporary = unreachable_keys(vm.heap, vm.temporary.keys_view())
+    let files = unreachable_keys(vm.heap, vm.files.keys_view())
+    sweep(mut vm.heap, mut vm.classes)
+    for id in db { sqlite_release(mut vm, id) }
+    for id in documents {
+        if vm.documents.remove(id) is .Some(handle) { HostFiles.document_drop(handle) }
     }
+    for id in temporary { forget_temporary(mut vm, id) }
+    for id in files { abandon_stream(mut vm, id) }
     reap_closed(mut vm)
     if vm.heap.collections & 15 == 0 { vm.match_work.clear() }
     if vm.matchers.len() > 32 { sweep_patterns(mut vm) }
