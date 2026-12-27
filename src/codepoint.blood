@@ -54,7 +54,7 @@ priv fn push_codepoint(mut vm: Vm, id: u64, code: i64) -> Value {
         vm.heap.cells[id].text.push_scalar(code.to_u32())
         return .String(id)
     }
-    if enc is .Binary | .Latin1 | .Windows1252 | .Ascii {
+    if enc is .Binary | .Latin1 | .Windows1252 | .SingleByte(_) | .Ascii {
         if code > 255 { return problem(mut vm, "RangeError", "$code out of char range") }
         if code >= 128 {
             if enc == .Ascii { vm.heap.cells[id].encoding = .Binary }

@@ -96,7 +96,8 @@ priv fn match_input(mut vm: Vm, source: Value, move text: str) -> MatchInput {
         return MatchInput { text }
     }
     let table = if japanese_encoding(enc) { japanese_table(mut vm.japanese, enc) } else { NO_SLOT }
-    if (enc == .Gb18030 && !init_gb(mut vm.gb)) || (japanese_encoding(enc) && table == NO_SLOT) {
+    if (enc is .SingleByte(_) && !init_single_byte(mut vm.single_byte_table)) ||
+       (enc == .Gb18030 && !init_gb(mut vm.gb)) || (japanese_encoding(enc) && table == NO_SLOT) {
         let _ = problem(mut vm, "EncodingError", "invalid character mapping")
         return MatchInput { text }
     }

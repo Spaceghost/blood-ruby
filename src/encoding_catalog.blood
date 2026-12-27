@@ -19,6 +19,7 @@ priv fn encoding_aliases(vm: Vm, enc: Charset) -> Vec<str> {
         .EucJp => ["eucJP"],
         .Latin1 => ["ISO8859-1"],
         .Windows1252 => ["CP1252"],
+        .SingleByte(i) => single_byte_aliases(i),
         .Windows31J => ["CP932", "csWindows31J", "SJIS", "PCK"],
         _ => [],
     }

@@ -44,6 +44,10 @@ priv fn case_text(mut vm: Vm, id: u64, op: CaseMap, ascii: bool, turkic: bool) -
         return ""
     }
     let unicode = (enc is .Utf8 | .Cesu8) || wide_encoding(enc)
+    if !ascii && enc is .SingleByte(_) && vm.heap.cells[id].octets && !init_single_byte(mut vm.single_byte_table) {
+        let _ = problem(mut vm, "EncodingError", "invalid single-byte mapping")
+        return ""
+    }
     let simple = ascii || !(unicode || enc == .Latin1 || enc == .Windows1252)
     let local = turkic && unicode
     let plain = !vm.heap.cells[id].octets
@@ -78,6 +82,8 @@ priv fn case_text(mut vm: Vm, id: u64, op: CaseMap, ascii: bool, turkic: bool) -
         }
         if size == 1 && bytes[pos] < 128 {
             result.push(ascii_case(bytes[pos].to_u32(), mode).to_u8())
+        } else if !ascii && enc is .SingleByte(page) {
+            single_byte_case(vm.single_byte_table, page, bytes[pos], mode, mut result)
         } else if enc == .Cesu8 || wide_encoding(enc) || (!simple && (enc is .Latin1 | .Windows1252)) {
             let c = decode_scalar(vm, enc, NO_SLOT, bytes[pos..pos+size])
             let mapped = ""

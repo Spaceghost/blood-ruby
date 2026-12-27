@@ -61,7 +61,7 @@ priv fn scrub_string(mut vm: Vm, id: u64, args: [Value], block: Value, change: b
         return problem(mut vm, "ArgumentError", "both of block and replacement given")
     }
     let enc = vm.heap.cells[id].encoding
-    if !vm.heap.cells[id].octets || enc is .Latin1 | .Windows1252 | .Binary {
+    if !vm.heap.cells[id].octets || enc is .Latin1 | .Windows1252 | .SingleByte(_) | .Binary {
         return if change { .String(id) } else { string_copy(mut vm.heap, id) }
     }
     let input = string_bytes(vm.heap.cells[id])

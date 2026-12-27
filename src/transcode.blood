@@ -9,7 +9,7 @@ priv fn encoded_span(bytes: [u8], at: u64, enc: Charset) -> u64 {
         .Gb18030 => gb_span(bytes, at),
         .Utf16Be | .Utf16Le | .Utf32Be | .Utf32Le => wide_span(bytes, at, enc),
         .Ascii => if bytes[at] < 128 { 1 } else { 0 },
-        .Latin1 | .Windows1252 | .Binary | .Utf16 | .Utf32 | .Utf7 | .Iso2022Jp | .Cp50221 => 1,
+        .Latin1 | .Windows1252 | .SingleByte(_) | .Binary | .Utf16 | .Utf32 | .Utf7 | .Iso2022Jp | .Cp50221 => 1,
         _ => japanese_span(bytes, at, enc),
     }
 }
@@ -35,6 +35,7 @@ priv fn decode_scalar(vm: Vm, enc: Charset, table: u64, span: [u8]) -> u32 {
     if enc == .Cesu8 { return cesu_scalar(span) }
     if wide_encoding(enc) { return wide_scalar(span, 0, enc) }
     if enc == .Windows1252 { return cp1252_scalar(span[0]) }
+    if enc is .SingleByte(index) { return single_byte_scalar(vm.single_byte_table, index, span[0]) }
     if span[0] < 128 || enc == .Latin1 { return span[0].to_u32() }
     if enc == .Gb18030 { return gb_scalar(vm.gb, span) }
     if enc == .Utf8 {
@@ -54,6 +55,9 @@ priv fn decode_scalar(vm: Vm, enc: Charset, table: u64, span: [u8]) -> u32 {
 priv fn transcode(mut vm: Vm, id: u64, input: [u8], enc: Charset, target: Charset, options: Value, change: bool) -> Value {
     if enc == .Utf7 || target == .Utf7 {
         return problem(mut vm, "Encoding::ConverterNotFoundError", "code converter not found (${encoding_name(enc)} to ${encoding_name(target)})")
+    }
+    if (enc is .SingleByte(_) || target is .SingleByte(_)) && !init_single_byte(mut vm.single_byte_table) {
+        return problem(mut vm, "EncodingError", "invalid single-byte mapping")
     }
     if (enc == .Gb18030 || target == .Gb18030) && !init_gb(mut vm.gb) {
         return problem(mut vm, "EncodingError", "invalid GB18030 mapping")
@@ -146,6 +150,11 @@ priv fn append_scalar(vm: Vm, mut bytes: Vec<u8>, enc: Charset, table: u64, c: u
             if cp1252_scalar(byte.to_u8()) == c { bytes.push(byte.to_u8()); return true }
         }
         return false
+    }
+    if enc is .SingleByte(index) {
+        let .Some(byte) = single_byte_reverse(vm.single_byte_table, index, c) else { return false }
+        bytes.push(byte)
+        return true
     }
     if table == NO_SLOT || c > 65535 { return false }
     let entry = vm.japanese[table].reverse[c.to_u64()]

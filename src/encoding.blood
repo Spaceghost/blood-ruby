@@ -1,7 +1,7 @@
 namespace blood_ruby
 
 @derive(Copy, Eq)
-priv enum Charset { Utf8, Ascii, Binary, Utf7, Cesu8, Iso2022Jp, Cp50221, Gb18030, Latin1, Windows1252, EucJp, ShiftJis, Windows31J, Utf16, Utf32, Utf16Be, Utf16Le, Utf32Be, Utf32Le }
+priv enum Charset { Utf8, Ascii, Binary, Utf7, Cesu8, Iso2022Jp, Cp50221, Gb18030, Latin1, Windows1252, EucJp, ShiftJis, Windows31J, Utf16, Utf32, Utf16Be, Utf16Le, Utf32Be, Utf32Le, SingleByte(u8) }
 
 priv fn encoding_key(enc: Charset) -> str {
     match enc {
@@ -9,6 +9,7 @@ priv fn encoding_key(enc: Charset) -> str {
         .Utf8 => "Encoding::UTF_8", .Ascii => "Encoding::US_ASCII", .Binary => "Encoding::ASCII_8BIT",
         .Gb18030 => "Encoding::GB18030", .Latin1 => "Encoding::ISO_8859_1", .EucJp => "Encoding::EUC_JP",
         .Windows1252 => "Encoding::Windows_1252",
+        .SingleByte(i) => "Encoding::${single_byte_name(i).upper().replace("-","_")}",
         .ShiftJis => "Encoding::SHIFT_JIS", .Windows31J => "Encoding::Windows_31J",
         .Utf16 => "Encoding::UTF_16", .Utf32 => "Encoding::UTF_32",
         .Utf16Be => "Encoding::UTF_16BE", .Utf16Le => "Encoding::UTF_16LE",
@@ -20,7 +21,7 @@ priv fn encoding_name(enc: Charset) -> str {
     match enc {
         .Cp50221 => "CP50221", .Cesu8 => "CESU-8", .Utf7 => "UTF-7", .Iso2022Jp => "ISO-2022-JP",
         .Utf8 => "UTF-8", .Ascii => "US-ASCII", .Binary => "ASCII-8BIT", .Gb18030 => "GB18030",
-        .Latin1 => "ISO-8859-1", .Windows1252 => "Windows-1252",
+        .Latin1 => "ISO-8859-1", .Windows1252 => "Windows-1252", .SingleByte(i) => single_byte_name(i),
         .EucJp => "EUC-JP", .ShiftJis => "Shift_JIS", .Windows31J => "Windows-31J",
         .Utf16 => "UTF-16", .Utf32 => "UTF-32",
         .Utf16Be => "UTF-16BE", .Utf16Le => "UTF-16LE", .Utf32Be => "UTF-32BE", .Utf32Le => "UTF-32LE",
@@ -28,8 +29,10 @@ priv fn encoding_name(enc: Charset) -> str {
 }
 
 priv fn supported_encodings() -> Vec<Charset> {
-    [.Utf8, .Ascii, .Binary, .Gb18030, .Latin1, .Windows1252, .EucJp, .ShiftJis, .Windows31J,
+    let pages: Vec<Charset> = [.Utf8, .Ascii, .Binary, .Gb18030, .Latin1, .Windows1252, .EucJp, .ShiftJis, .Windows31J,
      .Utf16Be, .Utf16Le, .Utf32Be, .Utf32Le, .Utf16, .Utf32, .Cesu8, .Utf7, .Iso2022Jp, .Cp50221]
+    for i in 0..SINGLE_BYTE_COUNT { pages.push(.SingleByte(i.to_u8())) }
+    pages
 }
 
 priv fn init_encodings(mut vm: Vm, error: u64) {
@@ -56,6 +59,9 @@ priv fn init_encodings(mut vm: Vm, error: u64) {
         if enc == .Utf32Be { vm.constants.insert("Encoding::UCS_4BE", value) }
         if enc == .Utf32Le { vm.constants.insert("Encoding::UCS_4LE", value) }
         if enc == .Latin1 { vm.constants.insert("Encoding::ISO8859_1", value) }
+        if enc is .SingleByte(i) {
+            for alias in single_byte_keys(i) { vm.constants.insert("Encoding::$alias", value) }
+        }
         if enc == .Windows1252 {
             vm.constants.insert("Encoding::WINDOWS_1252", value)
             vm.constants.insert("Encoding::CP1252", value)
@@ -97,6 +103,7 @@ priv fn charset(vm: Vm, arg: Value) -> Option<Charset> {
         if name == "SHIFT-JIS" { return .Some(.ShiftJis) }
         if name is "WINDOWS-31J" | "SJIS" | "CP932" | "PCK" | "CSWINDOWS31J" { return .Some(.Windows31J) }
         if name is "ASCII-8BIT" | "BINARY" { return .Some(.Binary) }
+        return single_byte_charset(name)
     }
     .None
 }
@@ -248,7 +255,7 @@ priv fn bytes_method(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
     let first = arg_at(args, 0)
     if name == "encoding" { return vm.constants.lookup(encoding_key(enc)) ?? .Nil }
     if name == "valid_encoding?" {
-        if !vm.heap.cells[id].octets || enc is .Binary | .Latin1 | .Windows1252 { return .True }
+        if !vm.heap.cells[id].octets || enc is .Binary | .Latin1 | .Windows1252 | .SingleByte(_) { return .True }
         return boolean(encoded_bytes_valid(string_bytes(vm.heap.cells[id]), enc))
     }
     if name == "ascii_only?" { return boolean(ascii_compatible(enc) && vm.heap.cells[id].text.is_ascii()) }

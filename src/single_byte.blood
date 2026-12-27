@@ -1,0 +1,48 @@
+namespace blood_ruby
+
+// Each page stores 128 UTF-16 code units (all mappings are in the BMP),
+// 128 sorted scalar/byte pairs for the reverse lookup and five indices
+// into shared case mapping columns. 0xffff marks undefined characters.
+priv const SINGLE_BYTE_STRIDE: u64 = 645
+
+priv fn init_single_byte(mut table: Vec<u8>) -> bool {
+    if table.len() == SINGLE_BYTE_SIZE { return true }
+    let data = single_byte_data().replace("\n", "").trim()
+    table = std.enc.base64_decode_vec(data, .Standard) catch {
+        std.Malformed { .. } => { return false }
+    }
+    table.len() == SINGLE_BYTE_SIZE
+}
+
+priv fn single_byte_scalar(table: [u8], page: u8, byte: u8) -> u32 {
+    if byte < 128 { return byte.to_u32() }
+    let at = page.to_u64()*SINGLE_BYTE_STRIDE + (byte-128).to_u64()*2
+    let code = std.bytes.load_u16_le(table, at)
+    if code == 65535 { return 0xffffffff }
+    code.to_u32()
+}
+
+priv fn single_byte_reverse(table: [u8], page: u8, scalar: u32) -> Option<u8> {
+    if scalar < 128 { return .Some(scalar.to_u8()) }
+    if scalar >= 65535 { return .None }
+    let start = page.to_u64()*SINGLE_BYTE_STRIDE + 256
+    let lo: u64 = 0
+    let hi: u64 = 128
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let at = start + mid*3
+        let point = std.bytes.load_u16_le(table, at).to_u32()
+        if point > scalar { hi = mid }
+        else if point < scalar { lo = mid+1 }
+        else { return .Some(table[at+2]) }
+    }
+    .None
+}
+
+priv fn single_byte_case(table: [u8], page: u8, byte: u8, mode: CaseMap, mut result: Vec<u8>) {
+    let which: u64 = match mode { .Upper => 0, .Lower => 1, .Title => 2, .Swap => 3, .Fold => 4 }
+    let column = table[page.to_u64()*SINGLE_BYTE_STRIDE+640+which].to_u64()
+    let at = SINGLE_BYTE_COUNT*SINGLE_BYTE_STRIDE + column*256 + (byte-128).to_u64()*2
+    result.push(table[at])
+    if table[at+1] != 0 { result.push(table[at+1]) }
+}
