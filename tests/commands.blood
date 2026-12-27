@@ -1,0 +1,25 @@
+namespace blood_ruby
+
+test "rescue outside a command call does not feed its result back as an argument" {
+    check_ruby(r##"
+        def fail_now
+          raise "no"
+        end
+        def record(*args, **keywords)
+          p args
+          :returned
+        end
+        p fail_now rescue p :outer
+        record 1, fail_now rescue record :second
+        record value: fail_now rescue record :keyword
+        record *fail_now rescue record :rest
+        record &fail_now rescue record :block
+        record record fail_now rescue record :nested
+        record false ? 1 : fail_now rescue record :ternary
+        x = record fail_now rescue :recovered
+        p x
+        record((fail_now rescue :group))
+        record (fail_now rescue :inside), 2
+        record 0 and fail_now rescue record :after
+        "##, ":outer\n[:second]\n[:keyword]\n[:rest]\n[:block]\n[:nested]\n[:ternary]\n:recovered\n[:group]\n[:inside, 2]\n[0]\n[:after]\n")?
+}
