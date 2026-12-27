@@ -149,6 +149,7 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
         b.fun.simple_arity = b.fun.required
     }
     if n.k == .Seq || n.text == "<eval>" { b.fun.warnings = hash_warnings(nodes, prog.file) }
+    fuse_code(mut b.fun)
     prog.functions.push(b.fun)
     index
 }

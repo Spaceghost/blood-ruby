@@ -1,0 +1,51 @@
+namespace blood_ruby
+
+// Mark the first word of a superinstruction only. The next instruction
+// remains an ordinary branch target, with its original PC and source line.
+// This permits a type miss to resume on the first unexecuted operation.
+@derive(Copy, Eq, Show)
+priv enum Fusion { None, TestBranch, ArgumentSend, ResultReturn, Calculate, LoopStep }
+
+priv fn combinable(op: Op) -> bool {
+    op is .Add | .Sub | .Mul | .Lt | .Le | .Gt | .Ge | .Eq | .Ne
+}
+
+priv fn fuse_code(mut fun: Function) {
+    for i in 1..fun.code.len() {
+        let a = fun.code[i-1]
+        if !combinable(a.op) && !(a.op is .Float | .Int | .Move) { continue }
+        let b = fun.code[i]
+        let kind = if (b.op is .Unless | .If) && b.x == a.x { Fusion.TestBranch }
+                   else if b.op == .Call && b.z > 0 && b.x + b.z == a.x { Fusion.ArgumentSend }
+                   else if (b.op is .Finish | .Return) && b.x == a.x { Fusion.ResultReturn }
+                   else if b.op == .Jump && b.y < i { Fusion.LoopStep }
+                   else if combinable(b.op) || (b.op is .Move | .Float) { Fusion.Calculate }
+                   else { continue }
+        fun.code[i-1].fusion = kind
+    }
+}
+
+// Only side-effect-free operations with immediate results run here. Nil
+// requests normal dispatch, including overflow promotion to Integer, mixed
+// numeric precision, coerce, custom methods and non-numeric operands.
+priv fn fused_number(op: Op, a: Value, b: Value) -> Value {
+    if a is .Int(x) && b is .Int(y) {
+        return match op {
+            .Add => .Int(x.checked_add(y) catch { std.Overflow { .. } => { return .Nil } }),
+            .Sub => .Int(x.checked_sub(y) catch { std.Overflow { .. } => { return .Nil } }),
+            .Mul => .Int(x.checked_mul(y) catch { std.Overflow { .. } => { return .Nil } }),
+            .Lt => boolean(x < y), .Le => boolean(x <= y), .Gt => boolean(x > y), .Ge => boolean(x >= y),
+            .Eq => boolean(x == y), .Ne => boolean(x != y),
+            _ => .Nil,
+        }
+    }
+    if a is .Float(x) && b is .Float(y) {
+        return match op {
+            .Add => .Float(x + y), .Sub => .Float(x - y), .Mul => .Float(x * y),
+            .Lt => boolean(x < y), .Le => boolean(x <= y), .Gt => boolean(x > y), .Ge => boolean(x >= y),
+            .Eq => boolean(x == y), .Ne => boolean(x != y),
+            _ => .Nil,
+        }
+    }
+    .Nil
+}

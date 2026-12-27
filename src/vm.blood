@@ -172,6 +172,23 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
         if !vm.gc_disabled && (vm.stress || (vm.heap.free.is_empty() && vm.heap.cells.len() >= vm.heap.limit)) { collect(mut vm) }
         let ins = vm.code.functions[function].code[pc]
         pc += 1
+        if ins.fusion != .None && !vm.stress && !vm.integer_overrides && !vm.float_overrides &&
+           vm.frames[fi].refinements == 0 {
+            while ins.fusion != .None {
+                let dst = base + ins.x
+                if ins.op == .Float { vm.regs[dst] = .Float(std.f64.from_bits(ins.y)) }
+                else if ins.op == .Int { vm.regs[dst] = .Int(ins.y.to_i64()) }
+                else if ins.op == .Move { vm.regs[dst] = vm.regs[base+ins.y] }
+                else {
+                    let right = if ins.immediate { Value.Int(ins.z.to_i64()) } else { vm.regs[base+ins.z] }
+                    let value = fused_number(ins.op, vm.regs[base+ins.y], right)
+                    if value is .Nil { break }
+                    vm.regs[dst] = value
+                }
+                ins = vm.code.functions[function].code[pc]
+                pc += 1
+            }
+        }
         let x = base + ins.x
         let y = ins.y
         let z = ins.z

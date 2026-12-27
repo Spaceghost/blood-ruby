@@ -1,0 +1,95 @@
+namespace blood_ruby
+
+test "arithmetic tails preserve short circuiting and promote integer overflow" {
+    check_ruby(r##"
+        def calc(x)
+          return :left if x < 1
+          x*x-2*x+7
+        end
+        p [-1,1,2.0,1.25,3,4294967296].map { |n| calc(n) }
+        p [0,1,2,3].map { |x| (x < 2 && x != 0) || x > 2 }
+        def overflow(x)
+          n=x+1
+          n*2
+        end
+        p overflow(9223372036854775807)
+        p overflow(-9223372036854775809)
+        "##, "[:left, 6, 7.0, 6.0625, 10, 18446744065119617031]\n[false, true, false, true]\n18446744073709551616\n-18446744073709551616\n")?
+}
+
+test "argument and return fusions fall through to custom sends and raises" {
+    check_ruby(r##"
+        def show(n); [n,n.class]; end
+        def drive(n); show(n-1); end
+        [5,5.0,(-9223372036854775808)].each { |n| p drive(n) }
+        class Tracker
+          def -(value)
+            raise ArgumentError, "boom"
+          end
+        end
+        begin
+          drive(Tracker.new)
+        rescue ArgumentError => e
+          p e.message
+        end
+        p drive(8)
+        def compare(a,b)
+          a < b ? :yes : :no
+        end
+        class Trick
+          def <(y); 0;end
+        end
+        p compare(1,0)
+        p compare(Trick.new,0)
+        "##, "[4, Integer]\n[4.0, Float]\n[-9223372036854775809, Integer]\n\"boom\"\n[7, Integer]\n:no\n:yes\n")?
+}
+
+test "a mixed numeric loop and collection stress agree with plain dispatch" {
+    check_ruby(r##"
+        def run(n)
+          i=0
+          total=0.0
+          while i<n && total < 2500.0
+            total=i*0.125+i+total
+            i += 1
+          end
+          [i,total]
+        end
+        p [run(0),run(2),run(42),run(1000)]
+        def number(x)
+          x * 2.0 + 1.0
+        end
+        GC.stress = true
+        p number(3.0)
+        GC.stress = false
+        p number(-3.0)
+        "##, "[[0, 0.0], [2, 1.125], [42, 968.625], [68, 2562.75]]\n7.0\n-5.0\n")?
+}
+
+test "method returns run ensure and loop branches keep their original targets" {
+    check_ruby(r##"
+        def run(n)
+          begin
+            return n + 3
+          ensure
+            puts "ensure"
+          end
+        end
+        p run(5)
+        def looped(n)
+          a=3
+          while n>0
+            n=n-1
+            next if n==2
+            a+=n
+          end
+          a
+        end
+        p looped(7)
+        def val(x)
+          (x+1).to_s
+        end
+        p val(1)
+        p val(4.0)
+        "##, "ensure\n8\n22\n\"2\"\n\"5.0\"\n")?
+}

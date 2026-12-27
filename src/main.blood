@@ -34,6 +34,7 @@ priv fn disassemble(p: Program) -> str {
             let op = f.code[pc]
             s.push("  $pc\t${op.line}\t${op.op}\t${op.x} ${op.y} ${op.z} ${op.w}")
             if op.immediate { s.push("  (z = literal)") }
+            if op.fusion != .None { s.push("  (${op.fusion})") }
             if op.op is .Call | .Text | .Symbol | .Const | .Ivar | .SetIvar | .Global | .SetGlobal {
                 s.push("  ${quoted_text(p.names[op.y])}")
             }

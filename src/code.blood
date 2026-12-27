@@ -19,6 +19,7 @@ priv enum Op {
 priv struct Instruction {
     op: Op
     immediate: bool = false
+    fusion: Fusion = .None
     x: u64 = 0
     y: u64 = 0
     z: u64 = 0
