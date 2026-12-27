@@ -1,0 +1,14 @@
+namespace blood_ruby
+
+test "Binary JSON documents and keys carry UTF-8 bytes" {
+    check_ruby(r##"
+        require "json"
+        input = '{"note":"Redmine · issue 12","café":["文章", "💎"]}'.b
+        data = JSON.parse(input)
+        p [input.encoding.name, data["note"], data["café"], data.keys.last.encoding.name]
+        p [JSON.parse('"é"'.b).bytes, JSON.parse('"é"'.b).encoding.name]
+        p JSON.generate(data)
+        p JSON.generate("é".b)
+        begin JSON.generate("\xff".b); rescue => e; p e.class; end
+        "##, "[\"ASCII-8BIT\", \"Redmine · issue 12\", [\"文章\", \"💎\"], \"UTF-8\"]\n[[195, 169], \"UTF-8\"]\n\"{\\\"note\\\":\\\"Redmine · issue 12\\\",\\\"café\\\":[\\\"文章\\\",\\\"💎\\\"]}\"\n\"\\\"é\\\"\"\nJSON::GeneratorError\n")?
+}

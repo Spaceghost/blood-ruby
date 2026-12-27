@@ -1,0 +1,25 @@
+namespace blood_ruby
+
+test "Object eql? via super avoids reentering a Ruby predicate" {
+    check_ruby(r##"
+        class Predicate
+          attr_reader :key
+          def initialize(key); @key = key; end
+          def eql?(other)
+            super || (self.class == other.class && key.eql?(other.key))
+          end
+          alias :== :eql?
+          def hash; key.hash; end
+        end
+        a = Predicate.new(:x)
+        b = Predicate.new(:x)
+        c = Predicate.new(:y)
+        p [a.eql?(a), a == b, b.eql?(c), c == 1, a.eql?(nil)]
+        p [{a => 1, c => 3}[b], [a,c,b].uniq.size, [a] == [b]]
+        class SuperOnly
+          def eql?(other); super; end
+        end
+        x = SuperOnly.new
+        p [x.eql?(x),x.eql?(x.dup)]
+        "##, "[true, true, false, false, false]\n[1, 2, true]\n[true, false]\n")?
+}

@@ -60,6 +60,9 @@ case "$1" in
     ruby -rbcrypt -e "$create" | "$br" -rbcrypt -e "$verify"
     "$br" -rbcrypt -e "$create" | ruby -rbcrypt -e "$verify"
     echo "Both runtimes verified the other runtime’s bcrypt test value."
+    taskset -c "$BR_CPU" ruby /work/rails/messages.rb write | taskset -c "$BR_CPU" "$br" /work/rails/messages.rb read
+    taskset -c "$BR_CPU" "$br" /work/rails/messages.rb write | taskset -c "$BR_CPU" ruby /work/rails/messages.rb read
+    echo "Both runtimes read each other’s signed Active Support messages."
     ;;
   database)
     export VM_GEMS=/opt/gems/ruby/3.4.0

@@ -5,6 +5,19 @@ priv fn same_object(a: Value, b: Value) -> bool {
     a == b
 }
 
+// A call to super from eql? has already selected the native method.
+// Looking up eql? again here would recurse into the overriding method.
+priv fn object_eql(vm: Vm, left: Value, right: Value) -> bool {
+    if left == right { return true }
+    if left is .Object(id) && (vm.heap.cells[id].klass == vm.method_class || vm.heap.cells[id].klass == vm.unbound_class) {
+        return same_method(vm, id, right)
+    }
+    if left is .Object(id) && (vm.heap.cells[id].regexp || vm.heap.cells[id].matched || vm.heap.cells[id].sequence) {
+        return value_equal(vm.heap, left, right, 0)
+    }
+    return false
+}
+
 // Native operators can compare scalars without executing Ruby. Container
 // operations also have to honor #== (or #eql? for keys) on user values.
 priv fn ruby_equal(mut vm: Vm, left: Value, right: Value, strict: bool) -> bool needs { RubyRuntime } {
@@ -14,13 +27,7 @@ priv fn ruby_equal(mut vm: Vm, left: Value, right: Value, strict: bool) -> bool 
         if vm.code.symbols.lookup(name) is .Some(sym) && find_method(vm, left, sym) is .Some(method) {
             return truth(invoke_method(mut vm, method, left, [right], .Nil))
         }
-        if left is .Object(id) && (vm.heap.cells[id].klass == vm.method_class || vm.heap.cells[id].klass == vm.unbound_class) {
-            return same_method(vm, id, right)
-        }
-        if left is .Object(id) && (vm.heap.cells[id].regexp || vm.heap.cells[id].matched || vm.heap.cells[id].sequence) {
-            return value_equal(vm.heap, left, right, 0)
-        }
-        return false
+        return object_eql(vm, left, right)
     }
     if !strict && left is .String(_) && !(right is .String(_)) {
         // A string-like object owns the reverse comparison. Never

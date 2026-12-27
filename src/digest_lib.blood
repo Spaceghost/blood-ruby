@@ -360,24 +360,29 @@ module OpenSSL
     attr_reader :name, :key_len
 
     def self.ciphers
-      ["aes-128-gcm", "aes-256-gcm"]
+      names = ["aes-128-gcm", "aes-256-gcm"]
+      names << "aes-128-cbc" if OpenSSL.__cbc_available(16)
+      names << "aes-256-cbc" if OpenSSL.__cbc_available(32)
+      names
     end
 
     def initialize(algorithm)
       @name = ::Digest.__string(algorithm).upcase.freeze
       case @name
-      when "AES-128-GCM" then @key_len = 16
-      when "AES-256-GCM" then @key_len = 32
-      else
+      when "AES-128-GCM", "AES-128-CBC" then @key_len = 16
+      when "AES-256-GCM", "AES-256-CBC" then @key_len = 32
+      end
+      @cbc = @name.end_with?("-CBC")
+      if !@key_len || (@cbc && !OpenSSL.__cbc_available(@key_len))
         raise RuntimeError, "unsupported cipher algorithm: #{@name}"
       end
       @encrypting = nil
       reset
     end
 
-    def iv_len; 12; end
-    def block_size; 1; end
-    def authenticated?; true; end
+    def iv_len; @cbc ? 16 : 12; end
+    def block_size; @cbc ? 16 : 1; end
+    def authenticated?; !@cbc; end
 
     def reset
       @iv = nil
@@ -404,7 +409,7 @@ module OpenSSL
     end
     def iv=(input)
       value = ::Digest.__string(input).b
-      raise ArgumentError, "iv must be 12 bytes" unless value.bytesize == iv_len
+      raise ArgumentError, "iv must be #{iv_len} bytes" unless value.bytesize == iv_len
       @iv = value.freeze
     end
     def random_key
@@ -414,10 +419,12 @@ module OpenSSL
       self.iv = OpenSSL::Random.random_bytes(iv_len)
     end
     def auth_data=(data)
+      raise CipherError, "cipher does not support authenticated data" if @cbc
       raise CipherError, "auth_data must precede message data" unless @input.empty? && !@finished
       @auth_data = ::Digest.__string(data).b.freeze
     end
     def auth_tag=(tag)
+      raise CipherError, "cipher does not support an authentication tag" if @cbc
       raise CipherError, "authentication tag must be set before final" if @finished || @encrypting
       bytes = ::Digest.__string(tag).b
       raise CipherError, "expected a 16 byte GCM authentication tag" unless bytes.bytesize == 16
@@ -440,7 +447,9 @@ module OpenSSL
       ready
       @finished = true
       begin
-        if @encrypting
+        if @cbc
+          OpenSSL.__cbc(@key, @iv, @input, @encrypting)
+        elsif @encrypting
           sealed = OpenSSL.__gcm(@key, @iv, @auth_data, @input, true)
           @tag = sealed.byteslice(-16,16).freeze
           sealed.byteslice(0, sealed.bytesize - 16)

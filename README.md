@@ -247,6 +247,16 @@ these bridges. Neither bridge is available in the browser.
   against the same gems under CRuby. The application check includes
   Rails' source annotation extractor.
 
+### Rails message encryption on Linux
+
+In development builds, `OpenSSL::Cipher` can use the system's
+[OpenSSL 3 EVP interface](https://docs.openssl.org/3.0/man3/EVP_EncryptInit/)
+for AES-128-CBC and AES-256-CBC. The VM lists each cipher only if the local
+provider supplies it. Like the GCM wrapper, it buffers input until `final`.
+The CBC wrapper uses the library's default padding. For Rails messages,
+[Active Support](https://api.rubyonrails.org/v7.2.4/classes/ActiveSupport/MessageEncryptor.html)
+also signs and verifies the ciphertext. CBC alone provides no authentication.
+
 ### Files and standard libraries
 
 `File.read` and `File.write` operate on UTF-8 text. `require "json"` provides

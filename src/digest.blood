@@ -115,12 +115,31 @@ priv fn gcm_call(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
     digest_result(mut vm, result.view_of())
 }
 
+priv fn cbc_call(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 4 { return wrong_count(mut vm, args.len(), 4) }
+    let key = digest_bytes(mut vm, args[0])
+    if vm.signal.kind != .Normal { return .Nil }
+    let iv = digest_bytes(mut vm, args[1])
+    if vm.signal.kind != .Normal { return .Nil }
+    let data = digest_bytes(mut vm, args[2])
+    if vm.signal.kind != .Normal { return .Nil }
+    if HostFiles.cbc(truth(args[3]), key, iv, data) is .Some(bytes) {
+        return encoded_value(mut vm.heap, bytes, .Binary)
+    }
+    problem(mut vm, "OpenSSL::Cipher::CipherError", "cipher operation failed")
+}
+
 priv fn openssl_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     match name {
         "__fixed_compare" => digest_compare(mut vm, args),
         "__hmac" => hmac_call(mut vm, args),
         "__pbkdf2" => pbkdf_call(mut vm, args),
         "__gcm" => gcm_call(mut vm, args),
+        "__cbc" => cbc_call(mut vm, args),
+        "__cbc_available" => {
+            let length = int_or(arg_at(args, 0), 0)
+            boolean((length == 16 || length == 32) && HostFiles.cbc_available(length.to_i32()))
+        },
         _ => no_method(mut vm, .Class(k), name),
     }
 }

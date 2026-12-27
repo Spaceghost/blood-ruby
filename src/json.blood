@@ -52,6 +52,18 @@ priv fn json_value(mut vm: Vm, node: std.json.Value, depth: u64) -> Value {
     }
 }
 
+// Binary strings store one code point per byte in the VM. A JSON
+// document in an ASCII-8BIT string still carries UTF-8 on the wire.
+priv fn json_text(mut vm: Vm, value: Value, error: str) -> str {
+    if value is .String(id) && vm.heap.cells[id].octets && (vm.heap.cells[id].encoding is .Binary | .Utf8) {
+        let bytes = string_bytes(vm.heap.cells[id])
+        if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return text }
+        let _ = problem(mut vm, error, "invalid UTF-8 in JSON")
+        return ""
+    }
+    show_value(vm, value, false)
+}
+
 priv fn json_write(mut vm: Vm, v: Value, mut out: str, depth: u64) {
     if depth > 100 {
         let _ = problem(mut vm, "JSON::NestingError", "too deeply nested")
@@ -78,7 +90,8 @@ priv fn json_write(mut vm: Vm, v: Value, mut out: str, depth: u64) {
             for i in 0..vm.heap.cells[id].items.len()/2 {
                 if i > 0 { out.push(",") }
                 let key = vm.heap.cells[id].items[2*i]
-                let name = show_value(vm, key, false)
+                let name = json_text(mut vm, key, "JSON::GeneratorError")
+                if vm.signal.kind != .Normal { return }
                 out.push(std.json.encode(name))
                 out.push(":")
                 let x = vm.heap.cells[id].items[2*i+1]
@@ -88,7 +101,8 @@ priv fn json_write(mut vm: Vm, v: Value, mut out: str, depth: u64) {
             out.push("}")
         },
         _ => {
-            let text = show_value(vm, v, false)
+            let text = json_text(mut vm, v, "JSON::GeneratorError")
+            if vm.signal.kind != .Normal { return }
             out.push(std.json.encode(text))
         },
     }
@@ -98,10 +112,13 @@ priv fn json_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
     if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
     if name == "parse" {
         let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a JSON string") }
-        let node = std.json.Value.parse(vm.heap.cells[id].text) catch {
-            std.json.Bad { .. } => { return problem(mut vm, "JSON::ParserError", "invalid JSON") }
-        }
-        return json_value(mut vm, node, 0)
+        let node = if vm.heap.cells[id].octets {
+            let text = json_text(mut vm, args[0], "JSON::ParserError")
+            if vm.signal.kind != .Normal { return .Nil }
+            try std.json.Value.parse(text)
+        } else { try std.json.Value.parse(vm.heap.cells[id].text) }
+        let .Ok(parsed) = node else { return problem(mut vm, "JSON::ParserError", "invalid JSON") }
+        return json_value(mut vm, parsed, 0)
     }
     if name == "generate" {
         let out = ""

@@ -331,7 +331,11 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             .Some(boolean(if name == "instance_of?" { actual == k } else { object_is_a(vm, recv, k) }))
         },
         "equal?" => .Some(boolean(same_object(recv, first))),
-        "eql?" => .Some(boolean(ruby_equal(mut vm, recv, first, true))),
+        "eql?" => {
+            if args.len() != 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }
+            if recv is .Object(_) | .Class(_) { return .Some(boolean(object_eql(vm, recv, first))) }
+            .Some(boolean(ruby_equal(mut vm, recv, first, true)))
+        },
         "object_id" | "__id__" => .Some(.Int(object_id(recv))),
         "hash" => .Some(.Int(key_hash(vm.heap, recv).to_i64())),
         "status" | "success?" if recv is .Object(_) && inherits(vm, class_of(vm, recv), vm.system_exit_class) => {
