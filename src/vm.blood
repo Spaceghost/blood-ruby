@@ -470,7 +470,7 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 let recv = vm.regs[base + y]
                 let key = vm.regs[base + z]
                 let value = if recv is .Object(_) | .Proc(_) | .Class(_) ||
-                                (vm.custom_index && find_method(vm, recv, ins.w).is_some()) {
+                                (vm.custom_index && custom_index(mut vm, recv, ins.w, false)) {
                     send(mut vm, recv, ins.w, [key], .Nil)
                 } else if recv is .Symbol(sym) {
                     let s = symbol_name_value(mut vm, sym)
@@ -488,7 +488,7 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 let recv = vm.regs[x]
                 let key = vm.regs[base + y]
                 let value = vm.regs[base + z]
-                if recv is .Object(_) | .Class(_) | .String(_) || (vm.custom_index && find_method(vm, recv, ins.w).is_some()) {
+                if recv is .Object(_) | .Class(_) | .String(_) || (vm.custom_index && custom_index(mut vm, recv, ins.w, true)) {
                     let _ = send(mut vm, recv, ins.w, [key, value], .Nil)
                 } else {
                     let _ = index_write(mut vm, recv, key, value)

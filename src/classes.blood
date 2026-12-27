@@ -540,7 +540,6 @@ priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value
         let .Some(m) = import_method(vm, k, old_key) else {
             return problem(mut vm, "NameError", "undefined method '$old'")
         }
-        if new_name is "[]" | "[]=" { vm.custom_index = true }
         write_method(mut vm, k, key, m)
         method_hook(mut vm, k, key, "added")
     } else {

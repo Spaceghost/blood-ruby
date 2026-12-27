@@ -23,11 +23,13 @@ priv fn invalidate_calls(mut vm: Vm) {
         for i in 0..vm.call_sites.len() { vm.call_sites[i].epoch = 0 }
         vm.method_epoch = 0
     }
+    vm.builtin_indexes = 0
     vm.method_epoch += 1
 }
 
 priv fn write_method(mut vm: Vm, owner: u64, sym: u64, method: Method) {
     invalidate_calls(mut vm)
+    if vm.code.names[sym] is "[]" | "[]=" { vm.custom_index = true }
     invalidate_numeric(mut vm, owner, sym)
     vm.classes[owner].methods.insert(sym, method)
 }
@@ -54,7 +56,9 @@ priv fn call_shape(vm: Vm, recv: Value, target: CallTarget, ins: Instruction) ->
     } else if target is .Builtin {
         let name = vm.code.names[ins.y]
         if ins.z == 0 {
-            if recv is .Array(_) {
+            if recv is .Symbol(_) && name == "name" { return .SymbolName }
+            if recv is .String(_) && (name is "to_sym" | "intern") { return .Intern }
+            if recv is .Array(_) | .Hash(_) {
                 if name is "length" | "size" { return .Length }
                 if name == "empty?" { return .Empty }
             }
@@ -62,6 +66,7 @@ priv fn call_shape(vm: Vm, recv: Value, target: CallTarget, ins: Instruction) ->
             if name == "nil?" && inherits(vm, class_of(vm, recv), 0) { return .IsNil }
         } else if ins.z == 1 {
             if recv is .Array(_) && (name is "push" | "append") { return .Append }
+            if recv is .Hash(_) && (name is "key?" | "has_key?" | "member?" | "include?") { return .HasKey }
             if name == "equal?" { return .Identity }
         }
     }
@@ -93,12 +98,13 @@ priv fn quick_send(mut vm: Vm, shape: Shape, recv: Value, x: u64, slot: u64) -> 
             set_field(mut vm, recv, m.id, value)
         },
         .Length => {
-            let .Array(id) = recv else { return false }
-            Value.Int(vm.heap.cells[id].items.len().to_i64())
+            if recv is .Hash(i) { Value.Int((vm.heap.cells[i].items.len() / 2).to_i64()) }
+            else if recv is .Array(i) { Value.Int(vm.heap.cells[i].items.len().to_i64()) }
+            else { return false }
         },
         .Empty => {
-            let .Array(id) = recv else { return false }
-            boolean(vm.heap.cells[id].items.is_empty())
+            if !(recv is .Array(_) | .Hash(_)) { return false }
+            boolean(vm.heap.cells[cell_id(recv)].items.is_empty())
         },
         .Append => {
             let .Array(id) = recv else { return false }
@@ -106,6 +112,21 @@ priv fn quick_send(mut vm: Vm, shape: Shape, recv: Value, x: u64, slot: u64) -> 
             if vm.heap.cells[id].frozen || (value is .Hash(h) && vm.heap.cells[h].keywords) { return false }
             vm.heap.cells[id].items.push(value)
             recv
+        },
+        .HasKey => {
+            let .Hash(id) = recv else { return false }
+            let key = vm.regs[x+1]
+            // Complex keys can invoke arbitrary Ruby #hash and #eql? callbacks.
+            if key is .Object(_) | .Class(_) | .Array(_) | .Hash(_) { return false }
+            boolean(dict_find(vm.heap, id, key) != NO_SLOT)
+        },
+        .SymbolName => {
+            let .Symbol(sym) = recv else { return false }
+            symbol_name_value(mut vm, sym)
+        },
+        .Intern => {
+            let .String(id) = recv else { return false }
+            intern_string(mut vm, id)
         },
         .ClassOf => Value.Class(class_of(vm, recv)),
         .IsNil => boolean(recv == .Nil),
@@ -402,4 +423,21 @@ test "include, prepend and extend respect the full ancestor chain" {
         """)?
     assert output.err == ""
     assert output.out == ":base\n:mark\n[:prefix, :mark]\n[:solo, [:prefix, :mark], :solo]\n[:prefix, :changed]\n[:prefix, :changed]\n[:prefix, :changed]\n"
+}
+// Defining [] on an unrelated class (including Thread) must not send
+// every subsequent collection access through the ancestor search. Cache
+// only unmodified, unrefined Array/Hash reads and writes, independently.
+// invalidate_calls clears these bits for every change in method lookup.
+priv fn custom_index(mut vm: Vm, recv: Value, sym: u64, write: bool) -> bool {
+    let bit: u64 = if recv is .Array(_) { 1 } else if recv is .Hash(_) { 4 } else { 0 }
+    if bit != 0 {
+        let id = cell_id(recv)
+        if vm.heap.cells[id].klass != 0 || vm.heap.cells[id].singleton != NO_SLOT ||
+           (!vm.refinement_scopes.is_empty() && current_refinements(vm) != 0) { bit = 0 }
+        if write { bit *= 2 }
+        if (vm.builtin_indexes & bit) != 0 { return false }
+    }
+    if find_method(vm, recv, sym).is_some() || native_hidden(vm, recv, sym) { return true }
+    vm.builtin_indexes |= bit
+    false
 }

@@ -57,7 +57,6 @@ priv fn method_hook(mut vm: Vm, k: u64, name: u64, event: str) needs { RubyRunti
 
 priv fn define_singleton(mut vm: Vm, obj: Value, name: u64, fun: u64, lexical: u64) needs { RubyRuntime } {
     let owner = singleton_owner(mut vm, obj)
-    if vm.code.names[name] is "[]" | "[]=" { vm.custom_index = true }
     let refinements = current_refinements(vm)
     if owner != NO_SLOT && !class_locked(mut vm, owner) {
         write_method(mut vm, owner, name, Method { owner, id: fun, lexical, refinements })
@@ -67,7 +66,6 @@ priv fn define_singleton(mut vm: Vm, obj: Value, name: u64, fun: u64, lexical: u
 
 priv fn install_method(mut vm: Vm, k: u64, name: u64, method: Method) needs { RubyRuntime } {
     if class_locked(mut vm, k) { return }
-    if vm.code.names[name] is "[]" | "[]=" { vm.custom_index = true }
     let visibility = if vm.frames.is_empty() { Visibility.Public } else { vm.frames[vm.frames.len() - 1].visibility }
     if visibility == .ModuleFunction {
         let owner = singleton_owner(mut vm, .Class(k))

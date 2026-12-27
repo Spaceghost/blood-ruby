@@ -145,6 +145,7 @@ priv struct Vm {
     weak_map_class: u64 = NO_SLOT
     masked: Map<u64, bool> = Map.new()
     custom_index: bool = false
+    builtin_indexes: u64 = 0
     set_loaded: bool = false
     time_loaded: bool = false
     decimal_util: bool = false

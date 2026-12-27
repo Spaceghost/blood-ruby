@@ -1,0 +1,136 @@
+namespace blood_ruby
+
+test "hash membership respects identity and never runs the default proc" {
+    check_ruby(r##"
+        def probe(h,k)
+          [h.has_key?(k),h.key?(k),h.include?(k),h.member?(k),h.size,h.empty?, h[k]]
+        end
+        h={:a=>2,"other"=>5}
+        12.times { probe(h,:a) }
+        p probe(h,nil)
+        p probe(h,:a)
+        p probe(h,"other")
+        h.compare_by_identity
+        p probe(h,"other".dup)
+        h.clear
+        h.default_proc = proc { |db,k| db[k]=3 }
+        p probe(h,:z)
+        p probe(h,:z)
+        "##, "[false, false, false, false, 2, false, nil]\n[true, true, true, true, 2, false, 2]\n[true, true, true, true, 2, false, 5]\n[false, false, false, false, 2, false, nil]\n[false, false, false, false, 0, true, 3]\n[true, true, true, true, 1, false, 3]\n")?
+}
+
+test "warmed hash lookup reenters user hash code and honors singleton overrides" {
+    check_ruby(r##"
+        class Token
+          def hash
+            GC.start
+            42
+          end
+          def eql?(other); true; end
+        end
+        h={Token.new=>5}
+        def probe(h,key); h.key?(key); end
+        10.times { probe(h,:a) }
+        p probe(h,Token.new)
+        class Broken
+          def hash; raise "oh"; end
+        end
+        begin
+          probe(h,Broken.new)
+        rescue RuntimeError => e
+          p e.message
+        end
+        def h.key?(k); "yes"; end
+        p probe(h,:b)
+        "##, "true\n\"oh\"\n\"yes\"\n")?
+}
+
+test "array and hash indexing recheck method and singleton changes" {
+    check_ruby(r##"
+        def touch(a,i)
+          a[i] = 17
+          a[i]
+        end
+        h={}
+        a=[0,0]
+        12.times { touch(a,0); touch(h,:i) }
+        def a.[](i)
+          :special
+        end
+        p touch(a,0)
+        p touch([1],0)
+        class Array
+          alias saved_read []
+          alias saved_write []=
+          def [](i); saved_read(i)+1; end
+          def []=(i,x); saved_write(i,x+1); end
+        end
+        p touch([1],-1)
+        class Array
+          alias [] saved_read
+          alias []= saved_write
+        end
+        p touch([1],-1)
+        class Hash
+          alias saved []
+          def [](key); :custom; end
+        end
+        p touch(h,:i)
+        class Hash
+          alias [] saved
+        end
+        p touch(h,:i)
+        "##, ":special\n17\n19\n17\n:custom\n17\n")?
+}
+
+test "undefining an index operator invalidates warmed accesses" {
+    check_ruby(r##"
+        def get(a); a[0]; end
+        def set(a); a[0]=1; end
+        h={}
+        10.times {set(h); get(h)}
+        class Hash
+          undef_method :[]
+        end
+        begin
+          p get(h)
+        rescue NoMethodError
+          p :hidden
+        end
+        a=[]
+        10.times { set(a) }
+        class Array
+          undef_method :[]=
+        end
+        begin
+          set(a)
+        rescue NoMethodError
+          p :no_write
+        end
+        "##, ":hidden\n:no_write\n")?
+}
+
+test "symbol names keep encoding and identity across warmed conversions" {
+    check_ruby(r##"
+        def round_trip(s)
+          s.name.to_sym
+        end
+        10.times { round_trip(:a) }
+        p [round_trip(:a),round_trip(:π)]
+        a=:hello.name
+        GC.start
+        p [a.frozen?,a.equal?(:hello.name)]
+        class Symbol
+          def name
+            "changed"
+          end
+        end
+        p round_trip(:hi)
+        class String
+          def to_sym
+            :hook
+          end
+        end
+        p round_trip(:hi)
+        "##, "[:a, :π]\n[true, true]\n:changed\n:hook\n")?
+}
