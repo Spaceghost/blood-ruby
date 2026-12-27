@@ -223,12 +223,12 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Object(i) && vm.heap.cells[i].klass == vm.match_class && match_api(name) {
         return match_method(mut vm, i, name, args)
     }
-    if recv is .Object(i) && vm.classes[vm.heap.cells[i].klass].parent == vm.struct_class &&
+    if recv is .Object(i) &&
        (name == "[]" || name == "[]=" || name == "members" || name == "length" || name == "size" ||
         name == "deconstruct" || name == "deconstruct_keys" ||
         name == "to_a" || name == "values" || name == "to_h" || name == "each" || name == "each_pair") {
-        let k = vm.heap.cells[i].klass
-        return struct_method(mut vm, recv, k, name, args, block)
+        let k = struct_layout(vm, vm.heap.cells[i].klass)
+        if k != NO_SLOT { return struct_method(mut vm, recv, k, name, args, block) }
     }
     if recv is .Object(i) && !vm.heap.cells[i].regexp &&
        (name is "source" | "options" | "encoding" | "fixed_encoding?" | "casefold?") &&

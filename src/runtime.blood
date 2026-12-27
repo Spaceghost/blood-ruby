@@ -328,6 +328,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     vm.method_class = create_class(mut vm, "Method", 0, false)
     vm.unbound_class = create_class(mut vm, "UnboundMethod", 0, false)
     vm.struct_class = create_class(mut vm, "Struct", 0, false)
+    native_methods(mut vm, vm.struct_class, "initialize", .Private)
     vm.binding_class = create_class(mut vm, "Binding", 0, false)
     let script_error = create_class(mut vm, "ScriptError", exc, false)
     let _ = create_class(mut vm, "NotImplementedError", script_error, false)

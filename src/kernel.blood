@@ -124,7 +124,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if (name is "backtrace" | "backtrace_locations" | "set_backtrace" | "message" | "cause") &&
        obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.exception_class) { return true }
     if name == "path" && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.load_error_class) { return true }
-    if obj is .Object(id) && vm.classes[vm.heap.cells[id].klass].parent == vm.struct_class &&
+    if obj is .Object(id) && struct_layout(vm, vm.heap.cells[id].klass) != NO_SLOT &&
        (name is "deconstruct" | "deconstruct_keys") { return true }
     if name == "sqrt" && obj is .Class(k) && vm.classes[k].name == "Integer" { return true }
     if name == "try_convert" && obj is .Class(k) && !conversion_method(vm.classes[k].name).is_empty() { return true }

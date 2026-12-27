@@ -126,7 +126,6 @@ priv fn construct(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value need
     }
     if k == vm.stat_class { return file_query(mut vm, "stat", args) }
     if k == vm.struct_class { return new_struct(mut vm, args, block) }
-    if vm.classes[k].parent == vm.struct_class { return struct_instance(mut vm, k, args) }
     let name = vm.classes[k].name.clone()
     match name {
         "Class" | "Module" => {
@@ -234,10 +233,13 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if k == vm.complex_class && (name is "rect" | "rectangular" | "polar") {
         return complex_construct(mut vm, name, args)
     }
-    if vm.classes[k].parent == vm.struct_class {
-        if name == "[]" { return struct_instance(mut vm, k, args) }
-        if name == "members" { return struct_method(mut vm, .Class(k), k, name, args, block) }
-        if name == "keyword_init?" { return vm.classes[k].keyword_init }
+    if name is "[]" | "members" | "keyword_init?" {
+        let layout = struct_layout(vm, k)
+        if layout != NO_SLOT {
+            if name == "[]" { return construct(mut vm, k, args, block) }
+            if name == "members" { return struct_method(mut vm, .Class(k), layout, name, args, block) }
+            return vm.classes[layout].keyword_init
+        }
     }
     if k == vm.dir_class && (name == "new" || name == "open") {
         return open_directory(mut vm, k, args, if name == "open" { block } else { .Nil })

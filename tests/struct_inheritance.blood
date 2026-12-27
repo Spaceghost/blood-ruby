@@ -1,0 +1,40 @@
+namespace blood_ruby
+
+test "struct descendants resolve inherited readers through super and retain their class" {
+    check_ruby(r##"
+        class Options < Struct.new(:name, :priority)
+          def initialize(name, priority)
+            super
+            @original = name
+          end
+          def label; @original; end
+          def name; super.upcase; end
+        end
+        class More < Options; end
+        v = More["test", 1]
+        p [v.name, v[0], v[:priority],v.label]
+        p [More.members, v.members, v.to_a, v.size, v.class]
+        v[:priority] = 3
+        p v.priority
+        "##, "[\"TEST\", \"test\", 1, \"test\"]\n[[:name, :priority], [:name, :priority], [\"test\", 1], 2, More]\n3\n")?
+}
+
+test "custom struct initialization dispatches super and resets missing members" {
+    check_ruby(r##"
+        Entry = Struct.new(:first,:last) do
+          def initialize(x,y=10); super(x*2,y); end
+        end
+        x = Entry.new(3)
+        p x.to_a
+        p x.send(:initialize,7,6)
+        p x.to_a
+        y=Struct.new(:x,:y).new(1,2)
+        y.send(:initialize,7)
+        p y.to_a
+        class Keyword < Struct.new(:kind, :id, keyword_init: true)
+          def initialize(**args); super; end
+        end
+        p Keyword.new(id: 1,kind:"A").to_a
+        p Keyword.keyword_init?
+        "##, "[6, 10]\nnil\n[14, 6]\n[7, nil]\n[\"A\", 1]\ntrue\n")?
+}

@@ -52,12 +52,26 @@ priv fn member_index(vm: Vm, k: u64, key: Value) -> u64 {
     NO_SLOT
 }
 
-priv fn struct_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
+// Subclasses inherit the member layout and keyword policy of the class
+// created by Struct.new, but keep their own methods and identity.
+priv fn struct_layout(vm: Vm, klass: u64) -> u64 {
+    let k = klass
+    while k != 0 && k != vm.basic {
+        if vm.classes[k].parent == vm.struct_class { return k }
+        k = vm.classes[k].parent
+    }
+    NO_SLOT
+}
+
+priv fn struct_initialize(mut vm: Vm, obj: Value, args: [Value]) -> Value {
+    let k = struct_layout(vm, class_of(vm, obj))
+    if k == NO_SLOT { return problem(mut vm, "TypeError", "uninitialized struct") }
+    if vm.heap.cells[cell_id(obj)].frozen { return problem(mut vm, "FrozenError", "can't modify frozen struct") }
     let size = vm.classes[k].members.len()
-    let obj = Value.Object(alloc(mut vm.heap, Cell { klass: k }))
     let keywords = vm.classes[k].keyword_init
     if args.len() == 1 && args[0] is .Hash(id) &&
        (keywords == .True || (keywords == .Nil && vm.heap.cells[id].keywords)) {
+        for member in vm.classes[k].members.clone() { let _ = set_field(mut vm, obj, member.field, .Nil) }
         let i: u64 = 0
         while i < vm.heap.cells[id].items.len() {
             let index = member_index(vm, k, vm.heap.cells[id].items[i])
@@ -71,12 +85,12 @@ priv fn struct_instance(mut vm: Vm, k: u64, args: [Value]) -> Value {
         if args.len() > size || (keywords == .True && !args.is_empty()) {
             return problem(mut vm, "ArgumentError", "invalid struct arguments")
         }
-        for i in 0..args.len() {
+        for i in 0..size {
             let field = vm.classes[k].members[i].field
-            let _ = set_field(mut vm, obj, field, args[i])
+            let _ = set_field(mut vm, obj, field, arg_at(args, i))
         }
     }
-    obj
+    .Nil
 }
 
 priv fn struct_method(mut vm: Vm, obj: Value, k: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {

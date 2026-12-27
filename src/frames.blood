@@ -307,6 +307,9 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
         if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
         return mutex_method(mut vm, id, name)
     }
+    if m.kind == .Native && m.owner == vm.struct_class && vm.code.names[m.id] == "initialize" {
+        return struct_initialize(mut vm, recv, args)
+    }
     if m.kind == .Native && m.owner == vm.zlib_class {
         let name = vm.code.names[m.id].clone()
         return zlib_transform(mut vm, name, args)
