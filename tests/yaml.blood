@@ -81,3 +81,41 @@ test "YAML syntax trees retain style and anchors independently from loaded objec
         p YAML.parse("--- ✔").to_ruby
         "##, "2\n\"Psych::Nodes::Mapping\"\n[\"Psych::Nodes::Scalar\", \"Psych::Nodes::Sequence\", \"Psych::Nodes::Scalar\", \"Psych::Nodes::Alias\"]\n\"x\"\n2\n{\"a\" => [1, \"yes\"], \"b\" => [1, \"yes\"]}\n\"thing\"\nfalse\n\"✔\"\n")?
 }
+test "Psych built-in and domain types receive canonical tags and ordered pairs" {
+    check_ruby(r##"
+        require "yaml"
+        h = YAML.add_builtin_type("omap") { |type, seq| [type, seq.map { |kv| kv.to_a.first }] }
+        p [h.class, Psych.domain_types.keys.sort]
+        p YAML.load("--- !!omap\n- a: 2\n- b: 3\n")
+        p YAML.safe_load("--- !omap [{a: 1}, {b: 2}]")
+        p YAML.load("--- !<tag:yaml.org,2002:omap> [{a: 1}]")
+        p YAML.safe_load("list: !omap [{x: 1}, {y: 3}]", symbolize_names: true)
+        p YAML.load("--- !pills [3,4]")
+        Psych.add_domain_type("example.test,2026","clock") { |type, val| [type, val] }
+        p Psych.domain_types.keys.sort
+        p YAML.safe_load("--- !<tag:example.test,2026:clock> {a: 1}")
+        p YAML.safe_load("--- !clock 300")
+        p YAML.load("--- !clock [a,b]")
+        p YAML.load("--- !!clock 10")
+        p Psych.remove_type("tag:yaml.org,2002:omap").class
+        p Psych.domain_types.keys.sort
+        p YAML.load("--- !!omap\n- a: 2\n- b: 3\n")
+        p YAML.load("--- !omap\n- x: 1\n")
+        "##, "[Array, [\"tag:yaml.org,2002:omap\"]]\n[\"tag:yaml.org,2002:omap\", [\"a\", \"b\"]]\n{\"a\" => 1, \"b\" => 2}\n[\"tag:yaml.org,2002:omap\", [\"a\"]]\n{list: {\"x\" => 1, \"y\" => 3}}\n[3, 4]\n[\"tag:clock\", \"tag:example.test,2026:clock\", \"tag:yaml.org,2002:omap\"]\n[\"tag:example.test,2026:clock\", {\"a\" => 1}]\n[\"tag:example.test,2026:clock\", 300]\n[\"tag:example.test,2026:clock\", [\"a\", \"b\"]]\n10\nArray\n[\"tag:clock\", \"tag:example.test,2026:clock\"]\n{\"a\" => 2, \"b\" => 3}\n{\"x\" => 1}\n")?
+}
+test "Psych preserves anchors across tag callbacks and propagates exceptions" {
+    check_ruby(r##"
+        require "yaml"
+        ["!omap", "!!omap", "!<tag:yaml.org,2002:omap>", "!ordinary"].each do |tag|
+          source = "--- #{tag} [{a: 1}, {b: 2}]"
+          p [YAML.parse(source).root.tag,YAML.safe_load(source).class,YAML.safe_load(source)]
+        end
+        Psych.add_builtin_type("box") { |kind, value| GC.start; [kind, value] }
+        a = YAML.safe_load("a: &list !!box [1, 2]\nb: *list", aliases: true)
+        p [a, a["a"].equal?(a["b"])]
+        p YAML.load_stream("--- [!!box yes, !!box 35]\n--- [!box yes, !box 35]\n")
+        p YAML.parse("--- !!box {key: [a, b]}").to_ruby
+        Psych.add_builtin_type("fail") { raise "invalid value" }
+        begin YAML.load("--- !!fail false");rescue => e;p [e.class,e.message];end
+        "##, "[\"!omap\", Psych::Omap, {\"a\" => 1, \"b\" => 2}]\n[\"tag:yaml.org,2002:omap\", Psych::Omap, {\"a\" => 1, \"b\" => 2}]\n[\"tag:yaml.org,2002:omap\", Psych::Omap, {\"a\" => 1, \"b\" => 2}]\n[\"!ordinary\", Array, [{\"a\" => 1}, {\"b\" => 2}]]\n[{\"a\" => [\"tag:yaml.org,2002:box\", [1, 2]], \"b\" => [1, 2]}, false]\n[[[\"tag:yaml.org,2002:box\", true], [\"tag:yaml.org,2002:box\", 35]], [true, 35]]\n[\"tag:yaml.org,2002:box\", {\"key\" => [\"a\", \"b\"]}]\n[RuntimeError, \"invalid value\"]\n")?
+}

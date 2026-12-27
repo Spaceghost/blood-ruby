@@ -11,6 +11,7 @@ priv struct YamlRead {
     parse_symbols: bool = true
     allowed_symbols: Value = .Nil
     frozen: bool = false
+    tagged: bool = false
     alias_budget: u64 = 10000
     pairs_left: u64 = 1000000
 }
@@ -65,7 +66,7 @@ priv fn yaml_scalar(mut vm: Vm, doc: yaml.Doc, node: yaml.NodeId, read: YamlRead
         return encoded_value(mut vm.heap, bytes, .Binary)
     }
     if tag is "!ruby/symbol" | "!ruby/sym" { return yaml_symbol(mut vm, read, text) }
-    if (tag.is_empty() && doc.scalar_style(node) == .Plain) ||
+    if (doc.scalar_style(node) == .Plain && !(tag is "!!str" | "tag:yaml.org,2002:str" | "!")) ||
        (tag is "!!int" | "!!float" | "!!bool" | "!!null") {
         if text.is_empty() || (text is "~" | "null" | "Null" | "NULL") { return .Nil }
         if text is "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" { return .True }
@@ -111,7 +112,7 @@ priv fn yaml_merge(mut vm: Vm, mut read: YamlRead, into: u64, source: Value) -> 
     false
 }
 
-priv fn yaml_value(mut vm: Vm, doc: yaml.Doc, mut read: YamlRead, node: yaml.NodeId) -> Value {
+priv fn yaml_value(mut vm: Vm, doc: yaml.Doc, mut read: YamlRead, node: yaml.NodeId) -> Value needs { RubyRuntime } {
     let slot = node.idx.to_u64()
     let kind = doc.kind(node)
     if kind == .Alias {
@@ -130,6 +131,9 @@ priv fn yaml_value(mut vm: Vm, doc: yaml.Doc, mut read: YamlRead, node: yaml.Nod
         else if kind == .Map { Value.Hash(alloc(mut vm.heap, Cell {})) }
         else { yaml_scalar(mut vm, doc, node, read, tag) }
     if vm.signal.kind != .Normal { return .Nil }
+    // A registered handler can trigger GC while the surrounding mapping,
+    // its current key and earlier document anchors are still under construction.
+    if read.tagged && cell_id(value) != NO_SLOT { vm.roots.push(value) }
     if doc.anchor(node).is_some() { read.anchors.insert(slot, value) }
     if kind == .Map || kind == .Seq {
         let id = cell_id(value)
@@ -160,11 +164,25 @@ priv fn yaml_value(mut vm: Vm, doc: yaml.Doc, mut read: YamlRead, node: yaml.Nod
             dict_put(mut vm.heap, id, entry, field)
         }
     }
+    if !tag.is_empty() {
+        let psych = vm.constants.lookup("Psych") ?? Value.Nil
+        let label = string_value(mut vm.heap, tag)
+        value = send_named(mut vm, psych, "__tagged_value", [label, value])
+        if vm.signal.kind != .Normal { return .Nil }
+        if cell_id(value) != NO_SLOT { vm.roots.push(value) }
+    }
     if read.frozen && cell_id(value) != NO_SLOT { vm.heap.cells[cell_id(value)].frozen = true }
     value
 }
 
 priv fn decode_yaml(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    let base = vm.roots.len()
+    let result = decode_yaml_stream(mut vm, args)
+    vm.roots.truncate(base)
+    result
+}
+
+priv fn decode_yaml_stream(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
     if args.len() != 4 { return wrong_count(mut vm, args.len(), 4) }
     let .String(id) = implicit_string(mut vm, args[0]) else { return .Nil }
     let options = args[1]
@@ -189,6 +207,7 @@ priv fn decode_yaml(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
     }
     if args[3] == .Nil { return yaml_tree(mut vm, doc, id) }
     let read = YamlRead {
+        tagged: source.contains("!"),
         aliases: truth(pack_option(vm, options, "aliases")),
         frozen: truth(pack_option(vm, options, "freeze")),
         symbol_keys: truth(pack_option(vm, options, "symbolize_names")),

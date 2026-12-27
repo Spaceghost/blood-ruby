@@ -19,6 +19,52 @@ module Psych
   class AliasesNotEnabled < BadAlias; end
   class AnchorNotDefined < BadAlias; end
 
+  class Omap < Hash; end
+
+  class << self
+    attr_writer :domain_types
+
+    def domain_types
+      @domain_types ||= {}
+    end
+
+    def add_builtin_type(name, &block)
+      tag = "tag:yaml.org,2002:#{name}"
+      domain_types[tag] = [tag, block]
+    end
+
+    def add_domain_type(domain, name, &block)
+      tag = "tag:#{domain}:#{name}"
+      domain_types["tag:#{name}"] = domain_types[tag] = [tag, block]
+    end
+
+    def remove_type(name)
+      domain_types.delete(name)
+    end
+
+    def __tagged_value(tag, object)
+      if object.is_a?(Array) && (tag == "!!omap" || tag == "!omap" || tag == "tag:yaml.org,2002:omap")
+        pairs = Omap.new
+        object.each do |mapping|
+          key, value = mapping.first
+          pairs[key.is_a?(Symbol) ? key.to_s : key] = value
+        end
+        object = pairs
+      end
+      key = if tag.start_with?("!!")
+        "tag:yaml.org,2002:#{tag[2..-1]}"
+      elsif tag.start_with?("!<") && tag.end_with?(">")
+        tag[2...-1]
+      elsif tag.start_with?("!")
+        "tag:#{tag[1..-1]}"
+      else
+        tag
+      end
+      entry = domain_types[key]
+      entry ? entry.last.call(entry.first, object) : object
+    end
+  end
+
   def self.load_tags
     @load_tags ||= {}
   end
