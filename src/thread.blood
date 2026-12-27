@@ -309,9 +309,24 @@ class Thread
     pending.any? { |args| __interrupt_type(args) <= type }
   end
 
+  # A condition wait only finishes once the sleeper owns the mutex again.
+  # The fiber can suspend inside lock. Delay interrupts during that window
+  # so the caller's rescue and ensure clauses run with the lock held.
+  def __relock(mutex)
+    @schedule[:relocking] = true
+    begin
+      mutex.lock
+    ensure
+      @schedule[:relocking] = false
+    end
+    @fiber.kill if @schedule.delete(:kill_on_lock)
+    __deliver_interrupt(true)
+  end
+
   def __deliver_interrupt(blocking)
     pending = @schedule[:pending]
     return unless pending && !pending.empty?
+    return if @schedule[:relocking]
     i = 0
     while i < pending.size
       mode = __interrupt_mode(pending[i])
@@ -430,7 +445,7 @@ class Thread
       return nil
     end
     return Kernel.raise(*args) if self.equal?(Thread.current)
-    if @schedule[:executing] || equal?(Thread.main)
+    if @schedule[:executing] || equal?(Thread.main) || @schedule[:relocking]
       (@schedule[:pending] ||= []) << args
     else
       step(:raise, args)
@@ -441,6 +456,10 @@ class Thread
   def kill
     return self unless alive?
     return @fiber.kill if self.equal?(Thread.current)
+    if @schedule[:relocking]
+      @schedule[:kill_on_lock] = true
+      return self
+    end
     step(:kill)
   end
   alias terminate kill
@@ -507,7 +526,7 @@ class Thread::Mutex
     begin
       Thread.current.park(timeout)
     ensure
-      lock
+      Thread.current.__relock(self) unless try_lock
     end
   end
 end

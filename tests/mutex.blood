@@ -165,3 +165,75 @@ test "thread exit wakes blocked contenders" {
         p m.locked?
         "##, "7\nfalse\n")?
 }
+test "interrupts during condition wakeup wait for the mutex" {
+    check_ruby(r##"
+        [:kill, :raise].each do |stop|
+          mutex = Mutex.new
+          cond = ConditionVariable.new
+          ready = Queue.new
+          seen = []
+          thread = Thread.new do
+            mutex.synchronize do
+              ready << true
+              begin
+                cond.wait(mutex)
+                seen << :returned
+              rescue RuntimeError => ex
+                seen << ex.message
+              ensure
+                seen << mutex.owned?
+              end
+            end
+          end
+          ready.pop
+          mutex.synchronize do
+            cond.signal
+            Thread.pass
+            Thread.pass until thread.stop?
+            if stop == :kill
+              thread.kill
+            else
+              thread.raise("cancelled")
+            end
+            seen << mutex.owned?
+          end
+          thread.join
+          p [stop, seen, mutex.locked?]
+        end
+        "##, "[:kill, [true, true], false]\n[:raise, [true, \"cancelled\", true], false]\n")?
+}
+test "sleep reacquires the mutex even across repeated cancellation" {
+    check_ruby(r##"
+        [:kill, :raise, :double].each do |stop|
+          mutex = Mutex.new
+          ready = Queue.new
+          seen = []
+          waiter = Thread.new do
+            mutex.synchronize do
+              ready << true
+              begin
+                mutex.sleep
+                seen << :returned
+              rescue RuntimeError => ex
+                seen << ex.message
+              ensure
+                seen << mutex.owned?
+              end
+            end
+          end
+          ready.pop
+          mutex.synchronize do
+            if stop == :raise
+              waiter.raise("interrupt")
+            else
+              waiter.kill
+              Thread.pass
+              waiter.kill if stop == :double
+            end
+            seen << mutex.owned?
+          end
+          waiter.join
+          p [stop, seen, mutex.locked?]
+        end
+        "##, "[:kill, [true, true], false]\n[:raise, [true, \"interrupt\", true], false]\n[:double, [true, true], false]\n")?
+}
