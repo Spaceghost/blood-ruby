@@ -195,7 +195,10 @@ priv fn sorted(mut vm: Vm, items: Vec<Value>, keys: Vec<Value>, block: Value) ->
 }
 
 priv fn enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
-    let .Some(it) = iteration(vm, recv, name, args) else { return no_method(mut vm, recv, name) }
+    let .Some(it) = iteration(vm, recv, name, args) else {
+        if name == "each" && recv is .Range(id) { return discrete_each(mut vm, id, args, block) }
+        return no_method(mut vm, recv, name)
+    }
     if it.step == 0 { return problem(mut vm, "ArgumentError", "step can't be 0") }
     let first = arg_at(args, 0)
     let windows = name == "each_slice" || name == "each_cons"

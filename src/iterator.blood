@@ -230,6 +230,7 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
         vm.signal = Signal { kind: .Suspend, value: values }
         return .Nil
     }
+    if mode == .Minmax { return minmax_accept(mut vm, id, args) }
     if mode == .Cycle { return cycle_accept(mut vm, id, args) }
     if mode == .Collect {
         let values = array_value(mut vm.heap, args.to_vec())

@@ -52,7 +52,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
             """,
         "Array" => """
              pack product transpose values_at bsearch bsearch_index assoc rassoc sort_by! length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
-             delete include? first last clear sort reverse replace concat << slice slice! at delete_at fill cycle
+             delete include? first last clear sort reverse replace concat << slice slice! at delete_at fill cycle minmax
             """,
         "File" => """
              path to_path to_io autoclose? stat lstat binmode? chmod flock close close_read close_write closed? binmode
@@ -75,8 +75,8 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Enumerator::Chain" | "Enumerator::Product" => " each size rewind inspect ",
         "Enumerator::Generator" => " each ",
         "Enumerator" => " + size each each_with_object with_index with_object next next_values peek peek_values feed rewind ",
-        "Enumerable" =>  " cycle chain each_entry zip chunk chunk_while slice_after slice_before slice_when lazy to_h entries first take drop member? map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
-        "Range" => " bsearch begin end exclude_end? each include? to_a step % ",
+        "Enumerable" =>  " minmax minmax_by cycle chain each_entry zip chunk chunk_while slice_after slice_before slice_when lazy to_h entries first take drop member? map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
+        "Range" => " minmax bsearch begin end exclude_end? each include? to_a step % ",
         "Complex" => " + - * / ** -@ <=> == eql? abs abs2 angle arg coerce conj conjugate denominator fdiv finite? hash imag imaginary infinite? inspect magnitude numerator phase polar quo rationalize real real? rect rectangular to_c to_f to_i to_r to_s ",
         "Numeric" => " step i to_c real? real imag imaginary rect rectangular polar conj conjugate arg angle phase quo fdiv numerator denominator coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",
         "Integer" => " size chr bit_length allbits? anybits? nobits? even? odd? times [] to_i to_f succ next pred upto downto ",

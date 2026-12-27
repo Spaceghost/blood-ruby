@@ -412,6 +412,9 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         for x in args { inputs.push(x) }
         return new_composite(mut vm, vm.chain_class, inputs)
     }
+    if (name is "minmax" | "minmax_by") && object_is_a(vm, recv, vm.enumerable) {
+        return minmax(mut vm, recv, args, block, name == "minmax_by")
+    }
     if name == "cycle" && object_is_a(vm, recv, vm.enumerable) { return cycle_each(mut vm, recv, args, block) }
     if name == "each_entry" && object_is_a(vm, recv, vm.enumerable) { return each_entry(mut vm, recv, args, block) }
     if name == "zip" && object_is_a(vm, recv, vm.enumerable) { return zip_values(mut vm, recv, args, block) }

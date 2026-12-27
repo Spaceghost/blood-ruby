@@ -1,0 +1,34 @@
+namespace blood_ruby
+
+// Integer and String ranges use the specialized iterators. A discrete
+// Ruby endpoint supplies its own ordering and successor. Keep the current
+// value live across both callbacks, without materializing the range.
+priv fn discrete_each(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if block == .Nil { return enumerator(mut vm, .Range(id), "each", []) }
+    let item = vm.heap.cells[id].items[0]
+    let last = vm.heap.cells[id].items[1]
+    let exclusive = vm.heap.cells[id].flag
+    if !responds(vm, item, "succ") && !(item is .Int(_) | .Big(_) | .Symbol(_) | .String(_)) {
+        return problem(mut vm, "TypeError", "can't iterate from ${class_name(vm, item)}")
+    }
+    let top = vm.roots.len()
+    vm.roots.push(item)
+    let succ = symbol_id(mut vm, "succ")
+    loop {
+        let cmp: i64 = -1
+        if last != .Nil {
+            let result = compare_receiver(mut vm, item, last)
+            if vm.signal.kind != .Normal || result == .Nil { break }
+            cmp = order_sign(mut vm, result)
+            if vm.signal.kind != .Normal || cmp > 0 || (cmp == 0 && exclusive) { break }
+        }
+        let _ = call_block(mut vm, block, [item])
+        if vm.signal.kind != .Normal || cmp == 0 { break }
+        item = send(mut vm, item, succ, [], .Nil)
+        if vm.signal.kind != .Normal { break }
+        vm.roots[top] = item
+    }
+    vm.roots.truncate(top)
+    .Range(id)
+}

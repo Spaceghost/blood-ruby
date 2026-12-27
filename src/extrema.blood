@@ -1,0 +1,109 @@
+namespace blood_ruby
+
+// Store each candidate beside its sort key in the callback cell, where
+// both survive a collecting comparator. Compare candidates in pairs and
+// keep the first object on ties, including ties within the first pair.
+priv fn compare_extremes(mut vm: Vm, id: u64, left: u64, right: u64) -> i64 needs { RubyRuntime } {
+    let a = vm.heap.cells[id].items[left+1]
+    let b = vm.heap.cells[id].items[right+1]
+    let block = if vm.heap.cells[id].flag { Value.Nil } else { vm.heap.cells[id].extra }
+    if block != .Nil { return order_values(mut vm, a, b, block) }
+    let cmp = if a is .Object(_) && !inherits(vm, class_of(vm, a), 0) { send_named(mut vm, a, "<=>", [b]) }
+              else { compare_receiver(mut vm, a, b) }
+    if cmp == .Nil && vm.signal.kind == .Normal {
+        let _ = problem(mut vm, "ArgumentError", "comparison of ${class_name(vm, a)} with ${class_name(vm, b)} failed")
+        return 0
+    }
+    order_sign(mut vm, cmp)
+}
+
+priv fn keep_extreme(mut vm: Vm, id: u64, dest: u64, src: u64) {
+    let item = vm.heap.cells[id].items[src]
+    let key = vm.heap.cells[id].items[src+1]
+    vm.heap.cells[id].items[dest] = item
+    vm.heap.cells[id].items[dest+1] = key
+}
+
+priv fn compare_pair_extremes(mut vm: Vm, id: u64, single: bool) needs { RubyRuntime } {
+    let size = vm.heap.cells[id].items.len()
+    let first = size <= 4
+    let low: u64 = if first { 0 } else { 4 }
+    let high = low
+    if !single {
+        let cmp = compare_extremes(mut vm, id, low, low+2)
+        if vm.signal.kind != .Normal { return }
+        if cmp < 0 { high += 2 }
+        else if cmp > 0 { low += 2 }
+    }
+    if first {
+        if single {
+            let a = vm.heap.cells[id].items[0]
+            let k = vm.heap.cells[id].items[1]
+            vm.heap.cells[id].items.push(a)
+            vm.heap.cells[id].items.push(k)
+        } else if low == 2 {
+            let item = vm.heap.cells[id].items[0]
+            let key = vm.heap.cells[id].items[1]
+            keep_extreme(mut vm, id, 0, 2)
+            vm.heap.cells[id].items[2] = item
+            vm.heap.cells[id].items[3] = key
+        } else if high == 0 { keep_extreme(mut vm, id, 2, 0) }
+        return
+    }
+    if compare_extremes(mut vm, id, low, 0) < 0 { keep_extreme(mut vm, id, 0, low) }
+    if vm.signal.kind != .Normal { return }
+    if compare_extremes(mut vm, id, high, 2) > 0 { keep_extreme(mut vm, id, 2, high) }
+    vm.heap.cells[id].items.truncate(4)
+}
+
+priv fn minmax_accept(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let item = if args.len() > 1 { array_value(mut vm.heap, args.to_vec()) } else { arg_at(args, 0) }
+    vm.heap.cells[id].items.push(item)
+    let key = item
+    if vm.heap.cells[id].flag {
+        let block = vm.heap.cells[id].extra
+        key = call_block(mut vm, block, [item])
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    vm.heap.cells[id].items.push(key)
+    if vm.heap.cells[id].items.len() % 4 == 0 { compare_pair_extremes(mut vm, id, false) }
+    .Nil
+}
+
+priv fn minmax(mut vm: Vm, recv: Value, args: [Value], block: Value, by: bool) -> Value needs { RubyRuntime } {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    if by && block == .Nil { return enumerator(mut vm, recv, "minmax_by", []) }
+    if !by && recv is .Range(r) {
+        let lo = vm.heap.cells[r].items[0]
+        let hi = vm.heap.cells[r].items[1]
+        let exclusive = vm.heap.cells[r].flag
+        if lo == .Nil { return problem(mut vm, "RangeError", "cannot get the minimum of beginless range") }
+        if hi == .Nil { return problem(mut vm, "RangeError", "cannot get the maximum of endless range") }
+        if block == .Nil {
+            let cmp = order_values(mut vm, lo, hi, .Nil)
+            if vm.signal.kind != .Normal { return .Nil }
+            if cmp > 0 || (cmp == 0 && exclusive) { return array_value(mut vm.heap, [.Nil, .Nil]) }
+            if !exclusive { return array_value(mut vm.heap, [lo, hi]) }
+            if numeric(hi) {
+                if !(hi is .Int(_) | .Big(_)) { return problem(mut vm, "TypeError", "cannot exclude non Integer end value") }
+                if !(lo is .Int(_) | .Big(_)) { return problem(mut vm, "TypeError", "cannot exclude end value with non Integer begin value") }
+                hi = operator_value(mut vm, .Sub, hi, .Int(1))
+                return array_value(mut vm.heap, [lo, hi])
+            }
+        }
+    }
+    let callback = Value.Proc(alloc(mut vm.heap, Cell { callback: .Minmax, extra: block, flag: by }))
+    let id = cell_id(callback)
+    let top = vm.roots.len()
+    vm.roots.push(callback)
+    let each = symbol_id(mut vm, "each")
+    let _ = send(mut vm, recv, each, [], callback)
+    if vm.signal.kind == .Normal && vm.heap.cells[id].items.len() % 4 != 0 {
+        compare_pair_extremes(mut vm, id, true)
+    }
+    vm.roots.truncate(top)
+    if vm.signal.kind != .Normal { return .Nil }
+    let low = arg_at(vm.heap.cells[id].items, 0)
+    let high = arg_at(vm.heap.cells[id].items, 2)
+    array_value(mut vm.heap, [low, high])
+}
