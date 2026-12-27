@@ -24,6 +24,7 @@ priv struct Klass {
     is_module: bool = false
     frozen: bool = false
     methods: Map<u64, Method> = Map.new()
+    case_epoch: u64 = 0
     eigen: u64 = NO_SLOT
     attached: Value = .Nil
     discarded: bool = false

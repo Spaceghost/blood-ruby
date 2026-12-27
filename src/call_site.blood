@@ -21,6 +21,7 @@ priv struct CallSite {
 priv fn invalidate_calls(mut vm: Vm) {
     if vm.method_epoch == NO_SLOT {
         for i in 0..vm.call_sites.len() { vm.call_sites[i].epoch = 0 }
+        for i in 0..vm.classes.len() { vm.classes[i].case_epoch = 0 }
         vm.method_epoch = 0
     }
     vm.builtin_indexes = 0
@@ -440,4 +441,13 @@ priv fn custom_index(mut vm: Vm, recv: Value, sym: u64, write: bool) -> bool {
     if find_method(vm, recv, sym).is_some() || native_hidden(vm, recv, sym) { return true }
     vm.builtin_indexes |= bit
     false
+}
+// Cache only the absence of a custom Module#===. Always ask for current
+// membership because the object's mixins or singleton may have changed.
+priv fn class_case_equal(mut vm: Vm, k: u64, value: Value, sym: u64, scope: u64) -> Value needs { RubyRuntime } {
+    let klass = Value.Class(k)
+    if find_method(vm, klass, sym) is .Some(m) { return invoke_method(mut vm, m, klass, [value], .Nil) }
+    if native_hidden(vm, klass, sym) { return no_method(mut vm, klass, "===") }
+    if scope == 0 { vm.classes[k].case_epoch = vm.method_epoch }
+    boolean(object_is_a(vm, value, k))
 }

@@ -1,0 +1,76 @@
+namespace blood_ruby
+
+test "class case dispatch sees singleton method addition and removal" {
+    check_ruby(r##"
+        class Node;end
+        def classify(value)
+          case value
+          when Node; :node
+          when Hash; :hash
+          when Array; :array
+          else :other
+          end
+        end
+        20.times { classify("nil") }
+        p [classify(Node.new),classify([]),classify({}),classify(nil)]
+        class Node
+          def self.===(x)
+            x.nil?
+          end
+        end
+        p [classify(Node.new),classify([]),classify({}),classify(nil)]
+        class << Node
+          remove_method :===
+        end
+        p [classify(Node.new),classify(nil)]
+        "##, "[:node, :array, :hash, :other]\n[:other, :array, :hash, :node]\n[:node, :other]\n")?
+}
+
+test "module membership follows include and extend after warmup" {
+    check_ruby(r##"
+        module Tag;end
+        class Base
+        end
+        def tagged(x)
+          Tag === x
+        end
+        b = Base.new
+        10.times { tagged(b) }
+        p tagged(b)
+        Base.include(Tag)
+        p tagged(b)
+        s = Object.new
+        s.extend(Tag)
+        p tagged(s)
+        class << Tag
+          def ===(arg)
+            GC.start
+            :override
+          end
+        end
+        p tagged(b)
+        "##, "false\ntrue\ntrue\n:override\n")?
+}
+
+test "case dispatch respects a hidden native triple equals" {
+    check_ruby(r##"
+        class Hidden;end
+        def match(x)
+          case x
+          when Hidden
+            :hit
+          else
+            :no
+          end
+        end
+        10.times { match(1) }
+        class << Hidden
+          undef_method :===
+        end
+        begin
+          p match(Hidden.new)
+        rescue NoMethodError
+          p :missing
+        end
+        "##, ":missing\n")?
+}

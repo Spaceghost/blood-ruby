@@ -85,7 +85,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Proc" => " call refined yield [] arity parameters source_location lambda? to_proc curry ruby2_keywords ",
         "Fiber" => " resume alive? blocking? storage storage= raise kill ",
         "Module" => """
-             name singleton_class? autoload autoload? ancestors included_modules include prepend include? const_get const_set const_defined?
+             === name singleton_class? autoload autoload? ancestors included_modules include prepend include? const_get const_set const_defined?
              class_eval module_eval method_defined? private_method_defined? protected_method_defined?
              public_method_defined? instance_methods private_instance_methods public_instance_methods
              protected_instance_methods

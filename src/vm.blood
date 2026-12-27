@@ -542,6 +542,12 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 let scope = vm.frames[fi].refinements
                 let result = if scope != 0 && ins.w != 0 && refined_lookup(vm, scope, dispatch_class(vm, a), ins.w) is .Some(m) {
                     invoke_method(mut vm, m, a, [b], .Nil)
+                } else if ins.op == .CaseEq && a is .Class(k) && ins.w != 0 {
+                    if scope == 0 && vm.classes[k].case_epoch == vm.method_epoch {
+                        boolean(object_is_a(vm, b, k))
+                    } else {
+                        class_case_equal(mut vm, k, b, ins.w, scope)
+                    }
                 } else if ins.w != 0 && ((vm.float_overrides && a is .Float(_)) ||
                           (vm.integer_overrides && (a is .Int(_) | .Big(_)))) {
                     numeric_send(mut vm, ins, a, b)
