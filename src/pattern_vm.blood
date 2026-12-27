@@ -39,6 +39,6 @@ priv fn pattern_errors(mut vm: Vm, standard_error: u64) {
     for field in ["key", "matchee"] {
         let method = symbol_id(mut vm, field)
         let attr = symbol_id(mut vm, "@$field")
-        install_method(mut vm, missing, method, Method { kind: .Reader, owner: missing, id: attr })
+        vm.classes[missing].methods.insert(method, Method { kind: .Reader, owner: missing, id: attr })
     }
 }

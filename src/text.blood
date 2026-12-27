@@ -103,13 +103,6 @@ priv fn string_parts(mut vm: Vm, id: u64, name: str, text: str, args: [Value]) -
             items.push(string_like(mut vm.heap, id, text[i..end].clone()))
             i = end
         }
-    } else if name == "lines" || name == "each_line" {
-        let i: u64 = 0
-        while i < text.len() {
-            let end = if (try text.find_from("\n", i)) is .Ok(j) { j + 1 } else { text.len() }
-            items.push(string_like(mut vm.heap, id, text[i..end].clone()))
-            i = end
-        }
     } else if name == "bytes" || name == "each_byte" {
         if vm.heap.cells[id].octets {
             for c in text.chars() { items.push(.Int(c.to_i64())) }
@@ -228,6 +221,7 @@ priv fn text_matches(a: Cell, b: Cell, method: str) -> bool {
 priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.String(id)
     let first = arg_at(args, 0)
+    if name is "partition" | "rpartition" { return string_partition(mut vm, id, args, name == "rpartition") }
     if name is "index" | "rindex" | "byteindex" | "byterindex" {
         return string_search(mut vm, id, args, name is "rindex" | "byterindex", name is "byteindex" | "byterindex")
     }
@@ -322,7 +316,7 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
     let s = vm.heap.cells[id].text.clone()
     let needle = if first is .String(i) { vm.heap.cells[i].text.clone() } else { "" }
     match name {
-        "dump" => string_value(mut vm.heap, quoted_text(s)),
+        "dump" | "undump" => string_dump(mut vm, id, name, args),
         "to_str" => if vm.heap.cells[id].klass != 0 { string_copy(mut vm.heap, id) } else { recv },
         "succ" | "succ!" | "next" | "next!" => changed_text(mut vm, id, name, string_successor(s)),
         "to_i" => string_integer(mut vm, s, int_or(first, 10), false),
@@ -379,11 +373,12 @@ priv fn string_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         },
         "split" | "lines" | "chars" | "bytes" | "codepoints" | "grapheme_clusters" | "each_grapheme_cluster" | "each_line" | "each_char" | "each_byte" | "each_codepoint" => {
             if name.starts_with("each_") && block == .Nil { return enumerator(mut vm, recv, name, args) }
-            let result = string_parts(mut vm, id, name, s, args)
+            let result = if name is "lines" | "each_line" { string_records(mut vm, id, args) }
+                         else { string_parts(mut vm, id, name, s, args) }
             if vm.signal.kind != .Normal { return .Nil }
             if block != .Nil {
                 vm.roots.push(result)
-                let _ = enumerate(mut vm, result, "each", args, block)
+                let _ = enumerate(mut vm, result, "each", [], block)
                 return recv
             }
             result

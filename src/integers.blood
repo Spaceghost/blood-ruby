@@ -79,3 +79,28 @@ test "large integers widen on overflow and shrink on cancellation" {
     assert result.err == ""
     assert result.out == "[1267650600228229401496703205377, -422550200076076467165567735126, 1, -1, 2]\ntrue\n265252859812191058636308480000000\n[9223372036854775808, \"ffffffffffffffff\", -1]\n[Integer, 8, -1]\n"
 }
+// Start above the root. Newton's iteration stops decreasing at floor(sqrt(n)),
+// including the two-cycle just below a perfect square. No float conversion.
+priv fn integer_sqrt(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let n = implicit_int(mut vm, args[0])
+    if vm.signal.kind != .Normal { return .Nil }
+    if n is .Int(x) && x >= 0 {
+        if x < 2 { return n }
+        let root = 4294967296i64
+        loop {
+            let next = (root+x/root)/2
+            if next >= root { return .Int(root) }
+            root = next
+        }
+    }
+    let value = wide(vm.heap, n)
+    if value.is_neg() { return problem(mut vm, "Math::DomainError", "Numerical argument is out of domain - isqrt") }
+    let root = std.bigint.BigInt.one().shl((value.bit_len()+1)/2)
+    loop {
+        let qr = value.div_rem(root) catch { std.DivByZero { .. } => { return zero_division(mut vm) } }
+        let next = root.add(qr.0).shr(1)
+        if next >= root { return large_value(mut vm.heap, root) }
+        root = next
+    }
+}

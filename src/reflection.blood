@@ -11,7 +11,7 @@ priv fn method_visible_as(query: str, visibility: Visibility) -> bool {
 // Ruby definitions so undef_method can stop the walk before reaching a base.
 priv fn kernel_functions() -> str {
     """
-     puts p print require load require_relative eval raise fail binding caller caller_locations
+     puts p print gets readline readlines require load require_relative eval raise fail binding caller caller_locations
      sleep loop block_given? lambda proc exit exit! abort fork system warn format sprintf printf
      Integer Float Array Hash String Rational Complex __callee__ __method__ __dir__ at_exit catch throw
      gem local_variables rand srand
@@ -22,8 +22,8 @@ priv fn native_names(owner: str, private_names: bool) -> str {
     if private_names {
         if owner == "Complex" { return " marshal_dump " }
         if owner == "Class" { return " inherited initialize " }
-        if owner == "BasicObject" { return " initialize " }
-        if owner == "Module" { return " ruby2_keywords using refine " }
+        if owner == "BasicObject" { return " initialize singleton_method_added singleton_method_removed singleton_method_undefined " }
+        if owner == "Module" { return " ruby2_keywords using refine method_added method_removed method_undefined " }
         if owner == "Refinement" { return " import_methods " }
         if owner == "Kernel" { return "${kernel_functions()} respond_to_missing?" }
         return ""
@@ -39,26 +39,27 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              to_s class inspect nil? object_id dup clone respond_to? freeze frozen? instance_variable_get
              instance_variable_set instance_variable_defined? instance_variables tap then extend send
              is_a? kind_of? instance_of? method public_method public_send itself eql? hash
-             singleton_class methods public_methods private_methods protected_methods singleton_methods
+             define_singleton_method singleton_class methods public_methods private_methods protected_methods singleton_methods
             """,
         "Struct" => " [] []= deconstruct deconstruct_keys members size length to_a to_h each each_pair values ",
         "String" => """
-             unpack unpack1 + * delete delete! count tr! tr_s tr_s! squeeze squeeze! length size empty? == === [] []= encoding bytesize getbyte valid_encoding?
+             dump undump partition rpartition unpack unpack1 + * delete delete! count tr! tr_s tr_s! squeeze squeeze! length size empty? == === [] []= encoding bytesize getbyte valid_encoding?
              index rindex byteindex byterindex force_encoding encode encode! byteslice setbyte ascii_only? scrub scrub! to_str to_s to_i to_f chars lines split upcase downcase bytes include? gsub
              sub match? start_with? end_with? strip replace to_sym intern succ tr << concat dump prepend append_as_bytes
              insert slice! gsub! sub! clear slice b reverse swapcase strip! downcase! upcase! capitalize
              capitalize! swapcase! casecmp casecmp? center ljust rjust to_r to_c
             """,
         "Array" => """
-             pack product sort_by! length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
+             pack product transpose values_at assoc rassoc sort_by! length size empty? [] []= deconstruct to_a to_ary each map select push pop join shift unshift
              delete include? first last clear sort reverse replace concat <<
             """,
         "File" => """
-             path to_path to_io autoclose? stat lstat binmode? chmod close close_read close_write closed? binmode
+             path to_path to_io autoclose? stat lstat binmode? chmod flock close close_read close_write closed? binmode
              external_encoding internal_encoding set_encoding read readpartial sysread getbyte getc readbyte readchar
              write syswrite puts print printf putc << seek pos tell pos= rewind lineno lineno= size truncate eof? eof
              flush fsync sync sync= tty? isatty fileno pid gets readline readlines each_line each each_byte each_char
             """,
+        "Exception" => " backtrace backtrace_locations set_backtrace message cause ",
         "KeyError" => " key receiver ",
         "Hash" => """
              compare_by_identity compare_by_identity? rehash length size empty? [] []= deconstruct_keys to_a to_h to_hash
@@ -66,7 +67,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
              default= default_proc default_proc= values_at fetch_values compact compact! except slice
             """,
         "Enumerator" => " size each with_index with_object ",
-        "Enumerable" =>  " to_h entries map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
+        "Enumerable" =>  " to_h entries first take drop member? map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
         "Range" => " begin end exclude_end? each include? to_a ",
         "Complex" => " + - * / ** -@ <=> == eql? abs abs2 angle arg coerce conj conjugate denominator fdiv finite? hash imag imaginary infinite? inspect magnitude numerator phase polar quo rationalize real real? rect rectangular to_c to_f to_i to_r to_s ",
         "Numeric" => " i to_c real? real imag imaginary rect rectangular polar conj conjugate arg angle phase quo fdiv numerator denominator coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",
@@ -85,8 +86,9 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "BasicObject" => " equal? __id__ __send__ instance_eval instance_exec == != ! ",
         "#<Class:Kernel>" => kernel_functions(),
         "#<Class:Module>" => " nesting ",
-        "#<Class:Array>" => " [] ",
-        "#<Class:Hash>" => " [] ",
+        "#<Class:Array>" | "#<Class:Hash>" => " [] try_convert ",
+        "#<Class:IO>" | "#<Class:Regexp>" | "#<Class:String>" => " try_convert ",
+        "#<Class:Integer>" => " try_convert sqrt ",
         "Method" => " name arity parameters owner receiver call [] === unbind source_location ",
         "UnboundMethod" => " name arity parameters owner bind bind_call source_location ",
         "SystemExit" => " status success? ",
@@ -96,6 +98,11 @@ priv fn native_names(owner: str, private_names: bool) -> str {
 
 priv fn native_visibility(vm: Vm, owner: u64, name: str) -> Option<Visibility> {
     if name.is_empty() || name.contains(" ") { return .None }
+    if (owner == vm.io_class || owner == vm.stringio_class) && stream_name(name, owner == vm.io_class) {
+        return .Some(.Public)
+    }
+    if (vm.classes[owner].attached == .Class(vm.io_class) || vm.classes[owner].attached == .Class(vm.file_class)) &&
+       (name is "read" | "binread" | "readlines" | "foreach" | "copy_stream" | "write" | "binwrite") { return .Some(.Public) }
     if vm.classes[owner].attached == .Class(vm.dir_class) && (name is "mkdir" | "delete" | "unlink" |
        "rmdir" | "entries" | "children" | "foreach" | "each_child" | "pwd" | "getwd" | "chdir" | "open" | "glob" | "[]") {
         return .Some(.Public)

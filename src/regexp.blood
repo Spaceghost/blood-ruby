@@ -141,6 +141,7 @@ priv fn sweep_patterns(mut vm: Vm) {
 }
 
 priv fn read_global(vm: Vm, name: str, sym: u64) -> Value {
+    if name == "$$$$" { return .Int(vm.pid) }
     if name == "$!" { return vm.exception }
     if name == "$~" { return vm.last_match }
     if name == "$&" { return match_group(vm, vm.last_match, .Int(0)) }

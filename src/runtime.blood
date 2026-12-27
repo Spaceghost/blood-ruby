@@ -40,7 +40,7 @@ priv struct Klass {
 }
 
 @derive(Copy, Eq)
-priv enum Flow { Normal, Return, Break, Next, Raise, Exit, Throw, Jump, OuterBreak, OuterNext, OuterRedo, Suspend, Cancel }
+priv enum Flow { Normal, Return, Break, Next, Raise, Exit, Throw, IterationEnd, Jump, OuterBreak, OuterNext, OuterRedo, Suspend, Cancel }
 
 @derive(Copy)
 priv struct Signal {
@@ -148,6 +148,9 @@ priv struct Vm {
     stringio_class: u64 = NO_SLOT
     zlib_class: u64 = NO_SLOT
     files: Map<u64, OpenStream> = Map.new()
+    input: InputBuffer = InputBuffer {}
+    stdin: u64 = NO_SLOT
+    argf_loaded: bool = false
     temporary: Map<u64, Temporary> = Map.new()
     comparisons: Vec<(u64,u64)> = []
     equalities: Vec<(u64,u64)> = []
@@ -176,6 +179,7 @@ priv struct Vm {
     deprecated: Map<str, bool> = Map.new()
     warnings: Map<str, bool> = Map.new()
     globals: Map<u64, Value> = Map.new()
+    global_aliases: Map<u64, u64> = Map.new()
     regs: Vec<Value> = []
     frames: Vec<Frame> = []
     roots: Vec<Value> = []
@@ -251,6 +255,7 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let _ = create_class(mut vm, "FloatDomainError", std_error + 5, false)
     let _ = create_class(mut vm, "SystemStackError", exc, false)
     let _ = create_class(mut vm, "Math", 0, true)
+    let _ = create_class(mut vm, "Math::DomainError", std_error, false)
     vm.constants.insert("Float::INFINITY", .Float(std.f64.INFINITY))
     vm.constants.insert("Float::NAN", .Float(std.f64.NAN))
     vm.constants.insert("Float::EPSILON", .Float(std.f64.EPSILON))
@@ -350,6 +355,13 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
         vm.constants.insert("Errno::${item.0}::Errno", .Int(item.1))
     }
     vm.constants.insert("Errno::EWOULDBLOCK", vm.constants.lookup("Errno::EAGAIN") ?? .Nil)
+    vm.stdin = alloc(mut vm.heap, Cell { klass: vm.io_class, text: "<STDIN>" })
+    vm.files.insert(vm.stdin, OpenStream { input: true, autoclose: false, encoding: vm.external })
+    vm.constants.insert("STDIN", .Object(vm.stdin))
+    let stdin = symbol_id(mut vm, "$$stdin")
+    vm.globals.insert(stdin, .Object(vm.stdin))
+    let line = symbol_id(mut vm, "$$.")
+    vm.globals.insert(line, .Int(0))
     vm.stdout_id = symbol_id(mut vm, "$$stdout")
     vm.stderr_id = symbol_id(mut vm, "$$stderr")
     let stdout = Value.Object(alloc(mut vm.heap, Cell { klass: vm.io_class }))
@@ -362,6 +374,13 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     for arg in args { argv.push(string_value(mut vm.heap, arg.clone())) }
     let vector = array_value(mut vm.heap, argv)
     vm.constants.insert("ARGV", vector)
+    let star = symbol_id(mut vm, "$$*")
+    vm.globals.insert(star, vector)
+    let output = symbol_id(mut vm, "$$>")
+    vm.global_aliases.insert(output, vm.stdout_id)
+    let record = symbol_id(mut vm, "$$/")
+    let newline = string_value(mut vm.heap, "\n")
+    vm.globals.insert(record, newline)
     let engine = string_value(mut vm.heap, "blood-ruby")
     vm.constants.insert("RUBY_ENGINE", engine)
     let version = string_value(mut vm.heap, ENGINE_VERSION.clone())
@@ -377,6 +396,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     let file = string_value(mut vm.heap, vm.code.file.clone())
     let zero = symbol_id(mut vm, "$0")
     vm.globals.insert(zero, file)
+    let program = symbol_id(mut vm, "$$PROGRAM_NAME")
+    vm.global_aliases.insert(program, zero)
     vm
 }
 
@@ -443,6 +464,7 @@ priv fn find_method(vm: Vm, recv: Value, name: u64) -> Option<Method> {
 }
 
 priv fn raise_value(mut vm: Vm, value: Value) -> Value {
+    remember_exception(mut vm, value)
     let file = if vm.frames.is_empty() { 0 } else { vm.code.functions[vm.frames[vm.frames.len()-1].fun].file }
     vm.signal = Signal { kind: .Raise, value, line: vm.line, file }
     .Nil
@@ -507,6 +529,7 @@ priv fn collect_live(mut vm: Vm, snapshot: bool) -> Vec<Value> needs { RubyRunti
     mark(mut work, vm.exception)
     mark(mut work, vm.signal.value)
     mark(mut work, vm.last_match)
+    if vm.stdin != NO_SLOT { mark(mut work, .Object(vm.stdin)) }
     let objects = sweep(mut vm.heap, mut vm.classes, work, snapshot)
     if vm.files.len() > 0 || vm.temporary.len() > 0 {
         for i in 0..vm.heap.free.len() {

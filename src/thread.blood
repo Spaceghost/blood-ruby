@@ -136,6 +136,14 @@ class Thread
       false
     end
 
+    # Waiting for flock must leave the scheduler free to run the owner.
+    def __wait_for_lock(file, flags)
+      loop do
+        current.park(0.005)
+        return 0 if file.flock(flags | File::LOCK_NB)
+      end
+    end
+
     def __checkpoint
       current.checkpoint
     end

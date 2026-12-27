@@ -85,10 +85,17 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         if find_method(vm, obj, id).is_some() { return true }
         if native_hidden(vm, obj, id) { return false }
     }
-    if obj is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) { return true }
+    if obj is .Object(id) && (input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) { return true }
+    if (name is "backtrace" | "backtrace_locations" | "set_backtrace" | "message" | "cause") &&
+       obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.exception_class) { return true }
     if name == "path" && obj is .Object(i) && inherits(vm, vm.heap.cells[i].klass, vm.load_error_class) { return true }
     if obj is .Object(id) && vm.classes[vm.heap.cells[id].klass].parent == vm.struct_class &&
        (name is "deconstruct" | "deconstruct_keys") { return true }
+    if name == "sqrt" && obj is .Class(k) && vm.classes[k].name == "Integer" { return true }
+    if name == "try_convert" && obj is .Class(k) && !conversion_method(vm.classes[k].name).is_empty() { return true }
+    if obj is .Object(i) && vm.heap.cells[i].klass == vm.io_class &&
+       (name is "write" | "close" | "closed?" | "fileno" | "to_io" | "tty?" | "isatty" | "reopen" | "flush") { return true }
+    if (name is "first" | "take" | "drop" | "member?" | "include?") && object_is_a(vm, obj, vm.enumerable) { return true }
     if obj == .Class(7) && name == "all_symbols" { return true }
     if obj == .Class(vm.file_class) && name == "for_fd" { return true }
     if obj is .Object(i) && vm.heap.cells[i].matched && match_api(name) { return true }
@@ -102,7 +109,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
     if obj == .Class(vm.kernel) && kernel_functions().split_whitespace().contains(name) { return true }
     if obj is .Class(k) && stream_class(vm, k) && (name == "open" || name == "new") { return true }
     if obj is .Class(k) && (k == vm.file_class || vm.classes[k].name == "FileTest") && file_test(name) { return true }
-    if (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && (name is "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") { return true }
+    if (obj == .Class(vm.file_class) || obj == .Class(vm.io_class)) && (name is "copy_stream" | "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") { return true }
     if obj == .Class(vm.file_class) && (name is "fnmatch" | "fnmatch?" | "join" | "basename" | "dirname" | "expand_path" | "realpath" | "realdirpath" |
         "unlink" | "delete" | "rename" | "stat" | "lstat" | "ftype" |
         "extname" | "split" | "path" | "symlink" | "readlink" | "link" | "absolute_path" | "absolute_path?" | "umask" | "chmod") { return true }
@@ -146,7 +153,7 @@ priv fn responds(vm: Vm, obj: Value, name: str) -> bool {
         "to_i" | "to_f" => numeric(obj) || (obj is .Nil | .String(_) | .Complex(_)),
         "to_a" => obj is .Array(_) | .Hash(_) | .Range(_) | .Nil,
         "encoding" | "valid_encoding?" | "scrub" | "scrub!" | "append_as_bytes" | "bytesize" | "getbyte" | "force_encoding" | "to_str" | "chars" | "grapheme_clusters" | "each_grapheme_cluster" | "lines" | "split" | "upcase" | "downcase" | "bytes" => obj is .String(_),
-        "unpack" | "unpack1" | "dump" => obj is .String(_),
+        "unpack" | "unpack1" | "dump" | "undump" => obj is .String(_),
         "pack" => obj is .Array(_),
         "compare_by_identity" | "compare_by_identity?" | "rehash" => obj is .Hash(_),
         "each" | "map" | "select" | "inject" | "reduce" => obj is .Array(_) | .Hash(_) | .Range(_),
@@ -356,8 +363,11 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
                 return .Some(problem(mut vm, "ArgumentError", "missing method name"))
             }
             let sym = symbol_id(mut vm, text)
-            if name == "public_send" && find_method(vm, recv, sym) is .Some(m) && m.visibility != .Public {
-                return .Some(no_method(mut vm, recv, text))
+            if name == "public_send" {
+                let owner = if recv is .Class(_) { singleton_owner(mut vm, recv) } else { dispatch_class(vm, recv) }
+                if instance_definition(vm, owner, sym) is .Some(m) && m.visibility != .Public {
+                    return .Some(no_method(mut vm, recv, text))
+                }
             }
             .Some(send(mut vm, recv, sym, args[1..], block))
         },
@@ -388,6 +398,15 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             let field = symbol_id(mut vm, "@path")
             .Some(get_field(vm, recv, field))
         },
+        "backtrace" | "backtrace_locations" | "cause" | "set_backtrace" if recv is .Object(id) && inherits(vm, vm.heap.cells[id].klass, vm.exception_class) => {
+            if name == "set_backtrace" {
+                if args.len() != 1 { return .Some(wrong_count(mut vm, args.len(), 1)) }
+                return .Some(set_exception_trace(mut vm, recv, first))
+            }
+            if !args.is_empty() { return .Some(wrong_count(mut vm, args.len(), 0)) }
+            if name == "cause" { return .Some(item_at(vm.heap.cells[cell_id(recv)].items, 0)) }
+            .Some(exception_trace(mut vm, recv, name == "backtrace_locations"))
+        },
         "message" if recv is .Object(_) => {
             let text = vm.heap.cells[cell_id(recv)].text.clone()
             .Some(string_value(mut vm.heap, text))
@@ -395,13 +414,17 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
         "method" | "public_method" => {
             let text = method_text(vm, first)
             let sym = symbol_id(mut vm, text)
-            let valid = responds(vm, recv, text)
+            // Object#method can bind private Kernel functions, including
+            // for passing as a block. public_method checks native visibility too.
+            let owner = if recv is .Class(_) { singleton_owner(mut vm, recv) } else { dispatch_class(vm, recv) }
+            let native = instance_definition(vm, owner, sym)
+            let valid = responds(vm, recv, text) || (name == "method" && native.is_some())
             if !valid && vm.code.symbols.lookup("respond_to_missing?") is .Some(hook) && find_method(vm, recv, hook) is .Some(method) {
                 let result = invoke_method(mut vm, method, recv, [.Symbol(sym), boolean(name == "method")], .Nil)
                 if vm.signal.kind != .Normal { return .Some(.Nil) }
                 valid = truth(result)
             }
-            if !valid || (name == "public_method" && find_method(vm, recv, sym) is .Some(m) && m.visibility != .Public) {
+            if !valid || (name == "public_method" && native is .Some(m) && m.visibility != .Public) {
                 return .Some(problem(mut vm, "NameError", "undefined method '$text'"))
             }
             if find_method(vm, recv, sym) is .Some(entry) {
@@ -412,8 +435,7 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
                 let entry = Method { owner, id: sym, kind: .Native }
                 return .Some(method_object(mut vm, sym, entry, recv, true))
             }
-            let owner = dispatch_class(vm, recv)
-            let entry = instance_definition(vm, owner, sym) ?? Method { owner, id: sym, kind: .Native }
+            let entry = native ?? Method { owner, id: sym, kind: .Native }
             .Some(method_object(mut vm, sym, entry, recv, true))
         },
         "refined" if recv is .Proc(_) => .Some(refined_proc(mut vm, recv, args)),

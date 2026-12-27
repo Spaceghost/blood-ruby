@@ -1,9 +1,16 @@
 namespace blood_ruby
 
+// Aliases share the original storage slot. Resolve just one edge so
+// re-aliasing a name never retargets its earlier aliases.
+priv fn global_slot(vm: Vm, name: u64) -> u64 {
+    vm.global_aliases.lookup(name) ?? name
+}
+
 priv fn variable_trace(mut vm: Vm, name: str, args: [Value], block: Value) -> Value {
     let key = method_text(vm, arg_at(args, 0))
     if !key.starts_with("$") { return problem(mut vm, "NameError", "expected a global variable") }
-    let sym = symbol_id(mut vm, key)
+    let id = symbol_id(mut vm, key)
+    let sym = global_slot(vm, id)
     let callbacks = vm.traces.lookup(sym) ?? Value.Nil
     if name == "untrace_var" {
         let _ = vm.traces.remove(sym)

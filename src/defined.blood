@@ -88,7 +88,7 @@ priv fn defined_constant(vm: Vm, f: Frame, name: str) -> Option<Value> {
 }
 
 priv fn is_defined(vm: Vm, f: Frame, ins: Instruction) -> bool {
-    let key = ins.y
+    let key = if vm.code.names[ins.z] == "global-variable" { global_slot(vm, ins.y) } else { ins.y }
     let text = vm.code.names[key]
     match vm.code.names[ins.z] {
         "instance-variable" => has_field(vm, f.receiver, key),

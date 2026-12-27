@@ -68,24 +68,115 @@ priv fn caller_trace(mut vm: Vm, args: [Value], locations: bool) -> Value needs 
         let line = if index == 0 { current } else if f.pc == 0 { 1 } else { vm.code.functions[fn_id].code[f.pc-1].line }
         let formatted = string_value(mut vm.heap, "$path:$line:in '${labels.0}'")
         if locations {
-            let fields: Vec<Value> = []
-            let label = string_value(mut vm.heap, labels.0)
-            let base = string_value(mut vm.heap, labels.1)
-            let absolute = if vm.code.functions[fn_id].eval_source || path.starts_with("-") || path.starts_with("<") || path.starts_with("(") {
-                Value.Nil
-            } else {
-                let file = std.path.resolve(path) ?? path.clone()
-                string_value(mut vm.heap, file)
-            }
-            let relative = string_value(mut vm.heap, path)
-            trace_field(mut vm, mut fields, "@label", label)
-            trace_field(mut vm, mut fields, "@base_label", base)
-            trace_field(mut vm, mut fields, "@path", relative)
-            trace_field(mut vm, mut fields, "@absolute_path", absolute)
-            trace_field(mut vm, mut fields, "@lineno", .Int(line.to_i64()))
-            trace_field(mut vm, mut fields, "@description", formatted)
-            items.push(.Object(alloc(mut vm.heap, Cell { klass: cls, fields })))
+            items.push(trace_location(mut vm, cls, fn_id, path, line, labels, formatted))
         } else { items.push(formatted) }
     }
     array_value(mut vm.heap, items)
+}
+
+priv fn trace_location(mut vm: Vm, cls: u64, fn_id: u64, move path: str, line: u64, move labels: (str, str), formatted: Value)
+    -> Value needs { std.sys.Fs } {
+    let fields: Vec<Value> = []
+    let label = string_value(mut vm.heap, labels.0)
+    let base = string_value(mut vm.heap, labels.1)
+    let absolute = if vm.code.functions[fn_id].eval_source || path.starts_with("-") || path.starts_with("<") || path.starts_with("(") {
+        Value.Nil
+    } else {
+        let file = std.path.resolve(path) ?? path.clone()
+        string_value(mut vm.heap, file)
+    }
+    let relative = string_value(mut vm.heap, path)
+    trace_field(mut vm, mut fields, "@label", label)
+    trace_field(mut vm, mut fields, "@base_label", base)
+    trace_field(mut vm, mut fields, "@path", relative)
+    trace_field(mut vm, mut fields, "@absolute_path", absolute)
+    trace_field(mut vm, mut fields, "@lineno", .Int(line.to_i64()))
+    trace_field(mut vm, mut fields, "@description", formatted)
+    .Object(alloc(mut vm.heap, Cell { klass: cls, fields }))
+}
+// Exception payloads keep the cause and the two Ruby-visible arrays in
+// slots 0..2. Capture labels before the stack unwinds. Formatting strings,
+// resolving paths and loading Thread::Backtrace::Location can wait until read.
+priv fn remember_exception(mut vm: Vm, error: Value) {
+    let .Object(id) = error else { return }
+    if !inherits(vm, vm.heap.cells[id].klass, vm.exception_class) { return }
+    let cause = if vm.exception == error { Value.Nil } else { vm.exception }
+    if vm.heap.cells[id].items.is_empty() {
+        vm.heap.cells[id].items = [cause, .Nil, .Nil]
+    } else {
+        if vm.heap.cells[id].items.len() != 3 { return }
+        if vm.heap.cells[id].items[0] == .Nil { vm.heap.cells[id].items[0] = cause }
+        if vm.heap.cells[id].items[1] != .Nil { return }
+    }
+    let i = vm.frames.len()
+    while i > vm.fiber_start {
+        i -= 1
+        let f = vm.frames[i]
+        let line = if i == vm.frames.len()-1 { vm.line }
+                   else if f.pc == 0 || f.pc > vm.code.functions[f.fun].code.len() { 1 }
+                   else { vm.code.functions[f.fun].code[f.pc-1].line }
+        let labels = trace_label(vm, i)
+        let same = labels.0 == labels.1
+        let label = string_value(mut vm.heap, labels.0)
+        let base = if same { label } else { string_value(mut vm.heap, labels.1) }
+        vm.heap.cells[id].items.push(.Int(f.fun.to_i64()))
+        vm.heap.cells[id].items.push(.Int(line.to_i64()))
+        vm.heap.cells[id].items.push(label)
+        vm.heap.cells[id].items.push(base)
+    }
+}
+
+priv fn exception_trace(mut vm: Vm, error: Value, locations: bool) -> Value needs { RubyRuntime } {
+    let .Object(id) = error else { return .Nil }
+    let slot: u64 = if locations { 2 } else { 1 }
+    let cached = item_at(vm.heap.cells[id].items, slot)
+    if cached != .Nil || vm.heap.cells[id].items.len() <= 3 { return cached }
+    let cls: u64 = 0
+    if locations {
+        ensure_threads(mut vm)
+        let .Some(.Class(k)) = vm.constants.lookup("Thread::Backtrace::Location") else { return .Nil }
+        cls = k
+    }
+    let out: Vec<Value> = []
+    let pos: u64 = 3
+    while pos+3 < vm.heap.cells[id].items.len() {
+        let fn_id = int_or(vm.heap.cells[id].items[pos], 0).to_u64()
+        let line = int_or(vm.heap.cells[id].items[pos+1], 0).to_u64()
+        let label = vm.heap.cells[cell_id(vm.heap.cells[id].items[pos+2])].text.clone()
+        let base = vm.heap.cells[cell_id(vm.heap.cells[id].items[pos+3])].text.clone()
+        let path = vm.code.names[vm.code.functions[fn_id].file].clone()
+        let formatted = string_value(mut vm.heap, "$path:$line:in '$label'")
+        if locations { out.push(trace_location(mut vm, cls, fn_id, path, line, (label, base), formatted)) }
+        else { out.push(formatted) }
+        pos += 4
+    }
+    let value = array_value(mut vm.heap, out)
+    vm.heap.cells[id].items[slot] = value
+    value
+}
+
+priv fn set_exception_trace(mut vm: Vm, error: Value, value: Value) -> Value {
+    let .Object(id) = error else { return problem(mut vm, "ArgumentError", "$$! not set") }
+    let cause = item_at(vm.heap.cells[id].items, 0)
+    let strings = value
+    let locations = Value.Nil
+    let msg = "backtrace must be an Array of String or Thread::Backtrace::Location"
+    if value is .String(_) { strings = array_value(mut vm.heap, [value]) }
+    else if value is .Array(rows) {
+        let descriptions: Vec<Value> = []
+        let cls = vm.constants.lookup("Thread::Backtrace::Location") ?? Value.Nil
+        let key = symbol_id(mut vm, "@description")
+        for item in vm.heap.cells[rows].items {
+            if item is .Object(loc) && cls == .Class(vm.heap.cells[loc].klass) {
+                descriptions.push(get_field(vm, item, key))
+            } else if !(item is .String(_)) { return problem(mut vm, "TypeError", msg) }
+        }
+        if !descriptions.is_empty() {
+            if descriptions.len() != vm.heap.cells[rows].items.len() { return problem(mut vm, "TypeError", msg) }
+            locations = value
+            strings = array_value(mut vm.heap, descriptions)
+        }
+    } else if value != .Nil { return problem(mut vm, "TypeError", msg) }
+    vm.heap.cells[id].items = [cause, strings, locations]
+    strings
 }

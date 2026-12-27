@@ -9,6 +9,7 @@ priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value n
         let path: Vec<u64> = []
         return stream_output(mut vm, stream, name, args, mut path)
     }
+    if stream is .Object(id) && vm.heap.cells[id].extra == .True { return problem(mut vm, "IOError", "closed stream") }
     let err = if stream is .Object(i) && vm.heap.cells[i].klass == vm.io_class { vm.heap.cells[i].flag } else { name == "warn" }
     let written: u64 = 0
     let path: Vec<u64> = []
@@ -30,8 +31,18 @@ priv fn print_args(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value n
     array_value(mut vm.heap, args.to_vec())
 }
 
-priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Value) -> Value needs { RubyRuntime } {
+    // An empty keyword splat disappears at the call boundary. Preserve
+    // positional empty hashes, including those passed via ordinary splats.
+    let n = supplied.len()
+    if n > 0 && supplied[n-1] is .Hash(h) && vm.heap.cells[h].keywords && vm.heap.cells[h].items.is_empty() { n -= 1 }
+    let args = supplied[..n]
     let first = arg_at(args, 0)
+    if (name is "singleton_method_added" | "singleton_method_removed" | "singleton_method_undefined") ||
+       (recv is .Class(_) && (name is "method_added" | "method_removed" | "method_undefined")) {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        return .Nil
+    }
     if recv is .String(id) && vm.heap.cells[id].extra is .Symbol(_) &&
        (name.ends_with("!") || (name is "[]=" | "<<" | "append_as_bytes" | "clear" | "concat" | "force_encoding" |
                                 "insert" | "prepend" | "replace" | "setbyte")) {
@@ -57,7 +68,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.dir_class && directory_name(name) {
         return directory_method(mut vm, id, name, args, block)
     }
-    if recv is .Object(id) && stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class) {
+    if recv is .Object(id) && (input_method(vm, id, name) || (stream_class(vm, vm.heap.cells[id].klass) && stream_name(name, vm.heap.cells[id].klass == vm.file_class))) {
         return stream_method(mut vm, id, name, args, block)
     }
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.stat_class {
@@ -186,7 +197,21 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
             let file = vm.file_class
             return stream_constructor(mut vm, file, args, block, false)
         },
+        "gets" | "readline" | "readlines" if recv != .Class(vm.file_class) && recv != .Class(vm.io_class) => {
+            return argf_call(mut vm, name, args)
+        },
         "p" | "puts" | "print" | "warn" => { return print_args(mut vm, recv, name, args) },
+        "to_io" if class_of(vm, recv) == vm.io_class => { return recv },
+        "close" if class_of(vm, recv) == vm.io_class => {
+            vm.heap.cells[cell_id(recv)].extra = .True
+            return .Nil
+        },
+        "closed?" if class_of(vm, recv) == vm.io_class => { return boolean(vm.heap.cells[cell_id(recv)].extra == .True) },
+        "fileno" if class_of(vm, recv) == vm.io_class => {
+            let id = cell_id(recv)
+            if vm.heap.cells[id].extra == .True { return problem(mut vm, "IOError", "closed stream") }
+            return if vm.heap.cells[id].flag { .Int(2) } else { .Int(1) }
+        },
         "write" if class_of(vm, recv) == vm.io_class => { return print_args(mut vm, recv, name, args) },
         "reopen" if class_of(vm, recv) == vm.io_class => {
             if class_of(vm, first) != vm.io_class { return problem(mut vm, "TypeError", "expected a stream") }
@@ -237,6 +262,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
             let text = if msg == .Nil { cls.clone() } else { show_value(vm, msg, false) }
             if first is .Class(k) && inherits(vm, k, vm.exception_class) {
                 let ex = Value.Object(alloc(mut vm.heap, Cell { klass: k, text }))
+                if args.len() > 2 {
+                    let _ = set_exception_trace(mut vm, ex, args[2])
+                    if vm.signal.kind != .Normal { return .Nil }
+                }
                 return raise_value(mut vm, ex)
             }
             return problem(mut vm, cls, text)
@@ -282,6 +311,7 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         "[]" if recv is .Hash(_) => { return hash_read(mut vm, cell_id(recv), first) },
         "[]" => { return index_read(mut vm, recv, first, arg_at(args, 1)) },
         "[]=" if recv is .String(_) => { return splice_string(mut vm, cell_id(recv), name, args) },
+        "[]=" if recv is .Array(_) && args.len() != 2 => { return splice_array(mut vm, cell_id(recv), args) },
         "[]=" => { return index_write(mut vm, recv, first, arg_at(args, 1)) },
         _ => (),
     }
@@ -308,6 +338,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, args: [Value], block: Value)
         vm.heap.cells[cell_id(result)].flag = true
         vm.heap.cells[cell_id(result)].items[0] = block
         return result
+    }
+    if (name is "first" | "take" | "drop" | "include?" | "member?") &&
+       (recv is .Object(_) || recv is .Class(_)) && object_is_a(vm, recv, vm.enumerable) {
+        return user_enumerate(mut vm, recv, name, args, block)
     }
     if recv is .Object(_) && object_is_a(vm, recv, vm.enumerable) &&
        (enumerable_name(name) || name == "with_index" || name == "with_object") {

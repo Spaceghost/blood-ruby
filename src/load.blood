@@ -237,7 +237,9 @@ priv fn load_feature(mut vm: Vm, feature: str, options: LoadOptions) -> Value ne
         if !home.starts_with("/") { return problem(mut vm, "ArgumentError", "non-absolute home") }
         search = "$home${feature[1..]}"
     }
-    let .Some(file) = find_feature(mut vm, search, relative, reload) else {
+    let internal: Option<str> = if relative && !reload { internal_relative(vm, feature) } else { .None }
+    let found: Option<str> = if internal is .Some(_) { .None } else { find_feature(mut vm, search, relative, reload) }
+    let .Some(file) = found else {
         if vm.signal.kind != .Normal { return .Nil }
         if !relative && !reload && listed_feature(vm, feature) { return .False }
         if !reload && !relative && (feature is "etc" | "etc.rb" | "etc.so") && std.os.target() is .Linux {
@@ -256,9 +258,12 @@ priv fn load_feature(mut vm: Vm, feature: str, options: LoadOptions) -> Value ne
         if !reload && !relative && (feature is "securerandom" | "securerandom.rb") {
             return require_secure_random(mut vm)
         }
+        if !reload && (!relative || internal is .Some(_)) {
+            if require_standard(mut vm, internal ?? feature) is .Some(result) { return result }
+        }
         // Keep the requested feature on the exception. Package loaders
         // must distinguish a missing entry point from its missing imports.
-        let path = if relative && !feature.starts_with("/") {
+        let path = if internal is .Some(name) { name } else if relative && !feature.starts_with("/") {
             std.path.normalize(std.path.join(source_directory(vm), feature))
         } else { feature.clone() }
         let requested = if reload && original is .String(_) { original }

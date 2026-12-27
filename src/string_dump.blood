@@ -1,0 +1,146 @@
+namespace blood_ruby
+
+// String#dump describes Ruby source. ERB relies on the distinction between
+// escaped bytes in a binary template and Unicode escapes in a UTF-8 string.
+priv fn dump_hex(mut out: str, number: u64, digits: u64) {
+    let shift = 4*digits
+    while shift > 0 {
+        shift -= 4
+        out.push_scalar(std.enc.hex_digit_upper((number >> shift) & 15).to_u32())
+    }
+}
+
+priv fn string_dump(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value {
+    if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+    let enc = vm.heap.cells[id].encoding
+    if name == "undump" {
+        let text = vm.heap.cells[id].text.clone()
+        return string_undump(mut vm, text, enc)
+    }
+    let bytes = string_bytes(vm.heap.cells[id])
+    let out = "\""
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes[i]
+        let width = if c >= 128 && enc == .Utf8 { utf8_span(bytes, i) } else { 0 }
+        if width > 1 {
+            let scalar = (c & (127u8 >> width.to_u8())).to_u64()
+            for j in 1..width { scalar = (scalar << 6) | (bytes[i+j] & 63).to_u64() }
+            out.push("\\u")
+            if scalar <= 65535 { dump_hex(mut out, scalar, 4) }
+            else {
+                out.push("{")
+                dump_hex(mut out, scalar, if scalar <= 1048575 { 5 } else { 6 })
+                out.push("}")
+            }
+            i += width
+            continue
+        }
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            7 => out.push("\\a"),
+            8 => out.push("\\b"),
+            11 => out.push("\\v"),
+            12 => out.push("\\f"),
+            27 => out.push("\\e"),
+            '#' if i+1 < bytes.len() && (bytes[i+1] is '{' | '@' | '$') => out.push("\\#"),
+            _ if c < 32 || c >= 127 => {
+                out.push("\\x")
+                dump_hex(mut out, c.to_u64(), 2)
+            },
+            _ => out.push_scalar(c.to_u32()),
+        }
+        i += 1
+    }
+    out.push("\"")
+    let target = enc
+    if !ascii_compatible(enc) {
+        out.push(".dup.force_encoding(\"${encoding_name(enc)}\")")
+        target = .Binary
+    }
+    .String(alloc(mut vm.heap, Cell { text: out, encoding: target }))
+}
+
+priv fn dump_digit(c: u8) -> bool {
+    digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+// Decode Ruby's dump grammar without evaluating the supplied string.
+priv fn string_undump(mut vm: Vm, s: str, enc: Charset) -> Value {
+    if !ascii_compatible(enc) { return problem(mut vm, "Encoding::CompatibilityError", "ASCII incompatible encoding: ${encoding_name(enc)}") }
+    if !s.is_ascii() { return problem(mut vm, "RuntimeError", "non-ASCII character detected") }
+    if s.contains("\0") { return problem(mut vm, "RuntimeError", "string contains null byte") }
+    let invalid = "invalid dumped string"
+    let mixed = "hex escape and Unicode escape are mixed"
+    if !s.starts_with("\"") { return problem(mut vm, "RuntimeError", invalid) }
+    let bytes: Vec<u8> = []
+    let at: u64 = 1
+    let hex = false
+    let unicode = false
+    let target = enc
+    while at < s.len() && s.byte(at) != '"' {
+        let c = s.byte(at)
+        at += 1
+        if c != '\\' { bytes.push(c); continue }
+        if at == s.len() { return problem(mut vm, "RuntimeError", "unterminated dumped string") }
+        let tag = s.byte(at)
+        at += 1
+        match tag {
+            '"' | '\\' | '#' => bytes.push(tag),
+            'n' => bytes.push('\n'), 'r' => bytes.push('\r'), 't' => bytes.push('\t'),
+            'a' => bytes.push(7), 'b' => bytes.push(8), 'v' => bytes.push(11),
+            'f' => bytes.push(12), 'e' => bytes.push(27),
+            'x' => {
+                if unicode { return problem(mut vm, "RuntimeError", mixed) }
+                if !dump_digit(byte_at(s, at)) || !dump_digit(byte_at(s, at+1)) {
+                    return problem(mut vm, "RuntimeError", "invalid hex escape")
+                }
+                hex = true
+                let number = std.num.parse_u64_radix(s[at..at+2], 16) ?? 0
+                bytes.push(number.to_u8())
+                at += 2
+            },
+            'u' => {
+                if hex { return problem(mut vm, "RuntimeError", mixed) }
+                target = .Utf8
+                unicode = true
+                let braces = byte_at(s, at) == '{'
+                if braces { at += 1 }
+                loop {
+                    if braces {
+                        while byte_at(s, at) is ' ' | '\t' | '\n' | '\r' { at += 1 }
+                        if byte_at(s, at) == '}' { at += 1; break }
+                    }
+                    let start = at
+                    while dump_digit(byte_at(s, at)) && (braces || at-start < 4) { at += 1 }
+                    if start == at || (!braces && at-start < 4) {
+                        return problem(mut vm, "RuntimeError", "invalid Unicode escape")
+                    }
+                    let code = std.num.parse_u64_radix(s[start..at], 16) ?? 0x110000
+                    if code > 0x10ffff { return problem(mut vm, "RuntimeError", "invalid Unicode codepoint (too large)") }
+                    if code >= 0xd800 && code <= 0xdfff { return problem(mut vm, "RuntimeError", "invalid Unicode codepoint") }
+                    let _ = bytes.push_scalar(code.to_u32())
+                    if !braces { break }
+                }
+            },
+            _ => { bytes.push('\\'); bytes.push(tag) },
+        }
+    }
+    if at == s.len() { return problem(mut vm, "RuntimeError", "unterminated dumped string") }
+    at += 1
+    if at < s.len() {
+        let suffix = s[at..].strip_prefix(".dup") ?? s[at..].clone()
+        let .Ok(tail) = (try suffix.strip_prefix(".force_encoding(\"")) else { return problem(mut vm, "RuntimeError", invalid) }
+        let .Ok(label) = (try tail.strip_suffix("\")")) else { return problem(mut vm, "RuntimeError", invalid) }
+        if label.contains("\"") || label.is_empty() { return problem(mut vm, "RuntimeError", invalid) }
+        if unicode { return problem(mut vm, "RuntimeError", "dumped string contained Unicode escape but used force_encoding") }
+        let name = string_value(mut vm.heap, label)
+        let .Some(kind) = charset(vm, name) else { return problem(mut vm, "RuntimeError", "dumped string has unknown encoding name") }
+        target = kind
+    }
+    encoded_value(mut vm.heap, bytes, target)
+}

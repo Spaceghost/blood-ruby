@@ -6,7 +6,7 @@ priv fn method_text(vm: Vm, v: Value) -> str {
     ""
 }
 
-priv fn define_attributes(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
+priv fn define_attributes(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let names: Vec<Value> = []
     for arg in args {
         let attr = method_text(vm, arg)
@@ -15,11 +15,13 @@ priv fn define_attributes(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value
         if name != "attr_writer" {
             let key = symbol_id(mut vm, attr)
             install_method(mut vm, k, key, Method { kind: .Reader, owner: k, id: field })
+            if vm.signal.kind != .Normal { return .Nil }
             names.push(.Symbol(key))
         }
         if name != "attr_reader" {
             let key = symbol_id(mut vm, "$attr=")
             install_method(mut vm, k, key, Method { kind: .Writer, owner: k, id: field })
+            if vm.signal.kind != .Normal { return .Nil }
             names.push(.Symbol(key))
         }
     }
@@ -210,6 +212,11 @@ priv fn math_call(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
 }
 
 priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
+    if name == "sqrt" && vm.classes[k].name == "Integer" { return integer_sqrt(mut vm, args) }
+    if name == "try_convert" && !conversion_method(vm.classes[k].name).is_empty() {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        return try_conversion(mut vm, args[0], k)
+    }
     if name is "refine" | "refinements" | "used_refinements" | "used_modules" | "import_methods" | "target" {
         if refinement_api(mut vm, k, name, args, block) is .Some(value) { return value }
     }
@@ -388,6 +395,7 @@ priv fn class_method(mut vm: Vm, k: u64, name: str, args: [Value], block: Value)
     if k == vm.encoding_class { return encoding_class_method(mut vm, name, args) }
     if k == vm.dir_class { return dir_method(mut vm, k, name, args, block) }
     if vm.classes[k].name == "FileTest" && file_test(name) { return file_query(mut vm, name, args) }
+    if (k == vm.file_class || k == vm.io_class) && name == "copy_stream" { return copy_stream(mut vm, args) }
     if (k == vm.file_class || k == vm.io_class) && (name is "read" | "binread" | "readlines" | "foreach" | "write" | "binwrite" | "truncate") {
         return file_transfer(mut vm, k, name, args, block)
     }
@@ -494,7 +502,7 @@ priv fn constant_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value n
     problem(mut vm, "NameError", "uninitialized constant $key")
 }
 
-priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value {
+priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value needs { RubyRuntime } {
     let k = if recv is .Class(i) { i } else { class_of(vm, recv) }
     let new_name = method_text(vm, arg_at(args, 0))
     let key = symbol_id(mut vm, new_name)
@@ -506,6 +514,7 @@ priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value
         }
         if new_name is "[]" | "[]=" { vm.custom_index = true }
         vm.classes[k].methods.insert(key, m)
+        method_hook(mut vm, k, key, "added")
     } else {
         for arg in args {
             let old = method_text(vm, arg)
@@ -519,6 +528,8 @@ priv fn alias_method(mut vm: Vm, recv: Value, name: str, args: [Value]) -> Value
                 vm.masked.insert(id, true)
                 vm.classes[k].methods.insert(id, Method { owner: k, id: NO_SLOT })
             }
+            method_hook(mut vm, k, id, if name == "remove_method" { "removed" } else { "undefined" })
+            if vm.signal.kind != .Normal { return .Nil }
         }
     }
     .Symbol(key)

@@ -1,0 +1,40 @@
+namespace blood_ruby
+
+// Ordinary require searches the caller's load path and installed gems first.
+// require_relative in a bundled gem stays in its own virtual directory,
+// including when a method makes the call after the gem was loaded.
+priv fn internal_relative(vm: Vm, feature: str) -> Option<str> {
+    if feature.starts_with("/") || vm.frames.is_empty() { return .None }
+    let fun = vm.frames[vm.frames.len()-1].fun
+    let file = vm.code.names[vm.code.functions[fun].file]
+    if !file.starts_with("<internal:") || !file.ends_with(">") { return .None }
+    let parent = std.path.parent(file[10..file.len()-1]) ?? "."
+    .Some(std.path.normalize(std.path.join(parent, feature)))
+}
+
+priv fn require_standard(mut vm: Vm, feature: str) -> Option<Value> needs { RubyRuntime } {
+    let file = if feature.ends_with(".rb") { feature.clone() } else { "$feature.rb" }
+    if vm.features.loading.contains(file) || listed_feature(vm, file) { return .Some(.False) }
+    let .Some(source) = standard_source(file) else { return .None }
+    .Some(require_embedded(mut vm, file, source))
+}
+
+// Some gems open __FILE__ while testing the host's IO behavior.
+priv fn internal_source(path: str) -> Option<str> {
+    if !path.starts_with("<internal:") || !path.ends_with(">") { return .None }
+    standard_source(path[10..path.len()-1])
+}
+
+priv fn standard_source(file: str) -> Option<str> {
+    let data = packed_library(file)
+    if data.is_empty() { return .None }
+    let bytes = std.enc.base64_decode_vec(data.replace("\n", "").trim(), .Standard) catch {
+        std.Malformed { .. } => { return .None }
+    }
+    let options = std.compress.deflate.Options { max_out: 524288 }
+    let decoded = try std.compress.deflate.inflate_zlib(bytes, options)
+    let .Ok(inflated) = decoded else { return .None }
+    let decoded_source = try std.text.from_utf8(inflated)
+    let .Ok(source) = decoded_source else { return .None }
+    .Some(source)
+}

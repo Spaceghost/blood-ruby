@@ -31,6 +31,15 @@ priv fn flatten_array(vm: Vm, id: u64, depth: i64, mut path: Vec<u64>, mut out: 
 
 priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let recv = Value.Array(id)
+    if name == "values_at" { return array_values_at(mut vm, id, args) }
+    if name == "transpose" {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        return array_transpose(mut vm, id)
+    }
+    if name is "assoc" | "rassoc" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        return array_association(mut vm, id, if name == "assoc" { 0 } else { 1 }, args[0])
+    }
     if name == "pack" { return pack_array(mut vm, id, args) }
     let n = vm.heap.cells[id].items.len()
     let first = arg_at(args, 0)
@@ -442,4 +451,89 @@ priv fn array_product(mut vm: Vm, id: u64, args: [Value], block: Value) -> Value
             positions[j] = 0
         }
     }
+}
+priv fn array_association(mut vm: Vm, id: u64, index: u64, target: Value) -> Value needs { RubyRuntime } {
+    let i: u64 = 0
+    while i < vm.heap.cells[id].items.len() {
+        let item = vm.heap.cells[id].items[i]
+        let row = if item is .Array(_) { item } else { try_conversion(mut vm, item, 9) }
+        if vm.signal.kind != .Normal { break }
+        if row is .Array(r) && index < vm.heap.cells[r].items.len() {
+            vm.roots.push(row)
+            let value = vm.heap.cells[r].items[index]
+            let matched = ruby_equal(mut vm, value, target, false)
+            let _ = vm.roots.pop() ?? Value.Nil
+            if vm.signal.kind != .Normal { break }
+            if matched { return row }
+        }
+        i += 1
+    }
+    .Nil
+}
+
+priv fn array_transpose(mut vm: Vm, id: u64) -> Value needs { RubyRuntime } {
+    let n = vm.heap.cells[id].items.len()
+    let result = array_value(mut vm.heap, [])
+    let dst = cell_id(result)
+    vm.roots.push(result)
+    for i in 0..n {
+        let item = item_at(vm.heap.cells[id].items, i)
+        let row = if item is .Array(_) { item } else { implicit_conversion(mut vm, item, "to_ary", "Array") }
+        let .Array(r) = row else { break }
+        let count = vm.heap.cells[r].items.len()
+        let width = vm.heap.cells[dst].items.len()
+        if i > 0 && count != width {
+            let _ = problem(mut vm, "IndexError", "element size differs ($count should be $width)")
+            break
+        }
+        for j in 0..count {
+            if i == 0 {
+                let col = array_value(mut vm.heap, [])
+                vm.heap.cells[dst].items.push(col)
+            }
+            let col = cell_id(vm.heap.cells[dst].items[j])
+            let value = vm.heap.cells[r].items[j]
+            vm.heap.cells[col].items.push(value)
+        }
+    }
+    let _ = vm.roots.pop() ?? Value.Nil
+    if vm.signal.kind == .Normal { result } else { .Nil }
+}
+// Unlike a slice, values_at pads past the end with nil and processes
+// each range independently. Hold the output across user-defined to_int.
+priv fn array_values_at(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let result = array_value(mut vm.heap, [])
+    let dst = cell_id(result)
+    let n = vm.heap.cells[id].items.len()
+    vm.roots.push(result)
+    for arg in args {
+        if arg is .Range(r) {
+            let .Range(range) = slice_range(mut vm, r) else { break }
+            let first = vm.heap.cells[range].items[0]
+            let last = vm.heap.cells[range].items[1]
+            let start = if first is .Int(lo) { offset(n, lo) } else { 0 }
+            if start == NO_SLOT {
+                let _ = problem(mut vm, "RangeError", "${show_value(vm, arg, true)} out of range")
+                break
+            }
+            let stop = if last is .Int(hi) { offset(n, hi) } else { n }
+            if stop == NO_SLOT { continue }
+            if last != .Nil && !vm.heap.cells[range].flag { stop += 1 }
+            if stop <= start { continue }
+            if stop-start+vm.heap.cells[dst].items.len() > 16777216 {
+                let _ = problem(mut vm, "ArgumentError", "array size too big")
+                break
+            }
+            for i in start..stop {
+                let val = item_at(vm.heap.cells[id].items, i)
+                vm.heap.cells[dst].items.push(val)
+            }
+        } else {
+            let .Int(i) = slice_index(mut vm, arg) else { break }
+            let val = item_at(vm.heap.cells[id].items, offset(n, i))
+            vm.heap.cells[dst].items.push(val)
+        }
+    }
+    let _ = vm.roots.pop() ?? Value.Nil
+    if vm.signal.kind == .Normal { result } else { .Nil }
 }

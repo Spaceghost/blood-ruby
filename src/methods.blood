@@ -42,23 +42,41 @@ priv fn singleton_owner(mut vm: Vm, obj: Value) -> u64 {
     NO_SLOT
 }
 
-priv fn define_singleton(mut vm: Vm, obj: Value, name: u64, fun: u64, lexical: u64) {
+// A definition on an eigenclass reports to the attached object instead
+// of its singleton class. Hooks run after the new method is callable.
+priv fn method_hook(mut vm: Vm, k: u64, name: u64, event: str) needs { RubyRuntime } {
+    let target = vm.classes[k].attached
+    let hook = if target == .Nil { "method_$event" } else { "singleton_method_$event" }
+    let .Some(sym) = vm.code.symbols.lookup(hook) else { return }
+    if target == .Nil { target = .Class(k) }
+    if find_method(vm, target, sym) is .Some(callback) {
+        let _ = invoke_method(mut vm, callback, target, [.Symbol(name)], .Nil)
+    }
+}
+
+priv fn define_singleton(mut vm: Vm, obj: Value, name: u64, fun: u64, lexical: u64) needs { RubyRuntime } {
     let owner = singleton_owner(mut vm, obj)
     if vm.code.names[name] is "[]" | "[]=" { vm.custom_index = true }
     let refinements = current_refinements(vm)
-    if owner != NO_SLOT { vm.classes[owner].methods.insert(name, Method { owner, id: fun, lexical, refinements }) }
+    if owner != NO_SLOT {
+        vm.classes[owner].methods.insert(name, Method { owner, id: fun, lexical, refinements })
+        method_hook(mut vm, owner, name, "added")
+    }
 }
 
-priv fn install_method(mut vm: Vm, k: u64, name: u64, method: Method) {
+priv fn install_method(mut vm: Vm, k: u64, name: u64, method: Method) needs { RubyRuntime } {
     if vm.code.names[name] is "[]" | "[]=" { vm.custom_index = true }
     let visibility = if vm.frames.is_empty() { Visibility.Public } else { vm.frames[vm.frames.len() - 1].visibility }
     if visibility == .ModuleFunction {
         let owner = singleton_owner(mut vm, .Class(k))
         vm.classes[owner].methods.insert(name, method)
+        method_hook(mut vm, owner, name, "added")
+        if vm.signal.kind != .Normal { return }
         visibility = .Private
     }
     if vm.code.names[name] == "initialize" { visibility = .Private }
     vm.classes[k].methods.insert(name, Method { visibility, ..method })
+    method_hook(mut vm, k, name, "added")
 }
 
 priv fn visible(vm: Vm, method: Method, caller: Value) -> bool {
@@ -97,7 +115,7 @@ priv fn set_visibility(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
     if args.len() == 1 { args[0] } else { array_value(mut vm.heap, args.to_vec()) }
 }
 
-priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value {
+priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value needs { RubyRuntime } {
     let closure = if args.len() == 2 { args[1] } else { block }
     if args.len() == 1 && closure is .Symbol(_) {
         closure = .Proc(alloc(mut vm.heap, Cell { callback: .Bound, extra: closure, flag: true }))

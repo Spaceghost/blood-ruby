@@ -1,0 +1,318 @@
+namespace blood_ruby
+
+// Load only on first use. ARGF shares ARGV itself, while ARGF.class.new
+// owns its argument list. Opening is lazy so option parsing can run first.
+priv fn ensure_argf(mut vm: Vm) needs { RubyRuntime } {
+    if vm.argf_loaded { return }
+    vm.argf_loaded = true
+    eval_library(mut vm, "<internal:argf>", r##"
+ARGF = Class.new do
+  include Enumerable
+  attr_reader :argv
+
+  def initialize(*files)
+    @argv = files
+    @lineno = 0
+    @binary = false
+    @active = false
+    @started = false
+  end
+
+  def inspect
+    "ARGF"
+  end
+  alias to_s inspect
+
+  def file
+    advance
+    @io
+  end
+  alias to_io file
+
+  def filename
+    advance
+    @path
+  end
+  alias path filename
+
+  def lineno
+    @lineno
+  end
+
+  def lineno=(line)
+    @lineno = line.to_int
+    $. = @lineno if equal?(ARGF)
+    line
+  end
+
+  def fileno
+    stream.fileno
+  end
+  alias to_i fileno
+
+  def closed?
+    file.closed?
+  end
+
+  def close
+    advance
+    skip
+    self.lineno = 0
+    self
+  end
+
+  def skip
+    if @active && !@stdin
+      @io.close unless @io.closed?
+      @active = false
+    end
+    self
+  end
+
+  def eof?
+    file.eof?
+  end
+  alias eof eof?
+
+  def seek(*args)
+    stream.seek(*args)
+  end
+
+  def rewind
+    io = stream
+    lines = io.lineno
+    result = io.rewind
+    self.lineno = lineno - lines
+    result
+  end
+
+  def pos
+    stream.pos
+  end
+  alias tell pos
+
+  def pos=(value)
+    stream.pos = value
+  end
+
+  def binmode
+    @binary = true
+    stream.binmode
+    self
+  end
+
+  def binmode?
+    @binary
+  end
+
+  def set_encoding(*args)
+    stream.set_encoding(*args)
+    self
+  end
+
+  def external_encoding
+    file.external_encoding
+  end
+
+  def internal_encoding
+    file.internal_encoding
+  end
+
+  def gets(*args, **opts)
+    while advance
+      line = @io.public_send(:gets, *args, **opts)
+      if line
+        self.lineno = lineno + 1
+        return $_ = line
+      end
+      finish
+    end
+    $_ = nil
+  end
+
+  def readline(*args, **opts)
+    if advance && @stdin
+      line = @io.public_send(:readline, *args, **opts)
+      self.lineno = lineno + 1
+      return $_ = line
+    end
+    gets(*args, **opts) || raise(EOFError, "end of file reached")
+  end
+
+  def readlines(*args, **opts)
+    lines = []
+    while advance
+      part = @io.public_send(:readlines, *args, **opts)
+      self.lineno = lineno + part.length
+      lines.concat(part)
+      finish
+    end
+    lines
+  end
+  alias to_a readlines
+
+  def each_line(*args, **opts)
+    return enum_for(:each_line, *args, **opts) unless block_given?
+    while advance
+      @io.each_line(*args, **opts) do |line|
+        self.lineno = lineno + 1
+        yield line
+      end
+      finish
+    end
+    self
+  end
+  alias each each_line
+
+  def getc
+    while advance
+      ch = @io.getc
+      return ch if ch
+      finish
+    end
+    nil
+  end
+
+  def getbyte
+    while advance
+      byte = @io.getbyte
+      return byte if byte
+      finish
+    end
+    nil
+  end
+
+  def readchar
+    getc || raise(EOFError, "end of file reached")
+  end
+
+  def readbyte
+    getbyte || raise(EOFError, "end of file reached")
+  end
+
+  def each_byte
+    return enum_for(:each_byte) unless block_given?
+    while byte = getbyte
+      yield byte
+    end
+    self
+  end
+
+  def each_char
+    return enum_for(:each_char) unless block_given?
+    while ch = getc
+      yield ch
+    end
+    self
+  end
+
+  def each_codepoint
+    return enum_for(:each_codepoint) unless block_given?
+    each_char { |ch| yield ch.ord }
+    self
+  end
+
+  def read(length = nil, buffer = nil)
+    length = length.to_int unless length.nil?
+    raise ArgumentError, "negative length #{length} given" if length && length < 0
+    buffer.clear if buffer
+    result = nil
+    while advance
+      chunk = @io.read(length)
+      if chunk
+        if result
+          result << chunk
+        else
+          result = chunk
+        end
+        if length
+          length -= chunk.bytesize
+          break if length == 0
+        end
+      end
+      finish
+    end
+    result && buffer ? buffer.replace(result) : result
+  end
+
+  def readpartial(length, buffer = nil)
+    buffer.clear if buffer
+    raise EOFError, "end of file reached" unless advance
+    begin
+      @io.readpartial(length, buffer)
+    rescue EOFError
+      finish
+      raise if @argv.empty?
+      buffer || +""
+    end
+  end
+
+  def read_nonblock(length, buffer = nil, exception: true)
+    unless exception.equal?(true) || exception.equal?(false)
+      raise ArgumentError, "expected true or false"
+    end
+    if advance && @io.respond_to?(:read_nonblock)
+      return @io.read_nonblock(length, buffer, exception: exception)
+    end
+    readpartial(length, buffer)
+  rescue EOFError
+    raise if exception
+    nil
+  end
+
+  private
+
+  def stream
+    raise ArgumentError, "no stream" unless advance
+    @io
+  end
+
+  def advance
+    return true if @active
+    return false if @started && @argv.empty?
+    @started = true
+    path = @argv.empty? ? "-" : @argv.shift
+    path = path.to_path if path.respond_to?(:to_path)
+    @path = path
+    @stdin = path == "-"
+    @io = @stdin ? $stdin : File.open(path, "r")
+    @io.binmode if @binary
+    @active = true
+  end
+
+  def finish
+    @io.close unless @stdin || @io.closed?
+    @active = false
+  end
+end.new
+ARGF.instance_variable_set(:@argv, ARGV)
+"##)
+    if vm.constants.lookup("ARGF") is .Some(instance) {
+        let key = symbol_id(mut vm, "$$<")
+        vm.globals.insert(key, instance)
+        let k = class_of(vm, instance)
+        vm.classes[k].name = "ARGF.class"
+    }
+}
+
+priv fn argf_call(mut vm: Vm, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    ensure_argf(mut vm)
+    let .Some(instance) = vm.constants.lookup("ARGF") else { return .Nil }
+    send_named(mut vm, instance, name, args)
+}
+// Explicit assignment sets both counters. Reading another IO updates $.
+// without disturbing ARGF's cumulative count across file boundaries.
+priv fn set_input_line(mut vm: Vm, key: u64, value: Value) needs { RubyRuntime } {
+    let line = implicit_int(mut vm, value)
+    if line is .Big(_) {
+        let _ = problem(mut vm, "RangeError", "bignum too big to convert into 'long'")
+        return
+    }
+    if vm.signal.kind != .Normal { return }
+    ensure_argf(mut vm)
+    if vm.constants.lookup("ARGF") is .Some(instance) {
+        let field = symbol_id(mut vm, "@lineno")
+        let _ = set_field(mut vm, instance, field, line)
+    }
+    vm.globals.insert(key, line)
+}

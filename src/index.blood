@@ -149,7 +149,9 @@ priv fn index_write(mut vm: Vm, recv: Value, key: Value, value: Value) -> Value 
     let idx = cell_id(recv)
     if idx != NO_SLOT && vm.heap.cells[idx].frozen { return problem(mut vm, "FrozenError", "can't modify frozen value") }
     if recv is .Array(id) {
-        let .Int(x) = key else { return problem(mut vm, "TypeError", "array index must be an Integer") }
+        if key is .Range(_) { return splice_array(mut vm, id, [key, value]) }
+        let .Int(x) = slice_index(mut vm, key) else { return .Nil }
+        if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
         let i = offset(vm.heap.cells[id].items.len(), x)
         if i == NO_SLOT { return problem(mut vm, "IndexError", "index $x too small for array") }
         if i > 16777216 { return problem(mut vm, "IndexError", "array index too large") }
@@ -176,4 +178,48 @@ test "indexing respects UTF-8, negative offsets, nil padding and slices" {
     assert index_read(mut vm, a, .Int(2), .Nil) == .Nil
     let right = index_read(mut vm, a, .Int(2), .Int(3))
     assert show_value(vm, right, true) == "[nil, 4]"
+}
+priv fn splice_array(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+    let start: u64 = 0
+    let count: u64 = 0
+    if args.len() == 2 && args[0] is .Range(r) {
+        let .Range(range) = slice_range(mut vm, r) else { return .Nil }
+        let first = vm.heap.cells[range].items[0]
+        let last = vm.heap.cells[range].items[1]
+        let n = vm.heap.cells[id].items.len()
+        start = if first is .Int(lo) { offset(n, lo) } else { 0 }
+        if start == NO_SLOT { return problem(mut vm, "RangeError", "${show_value(vm,args[0],true)} out of range") }
+        let stop = if last is .Int(hi) { offset(n, hi) } else { n }
+        if stop != NO_SLOT {
+            if last != .Nil && !vm.heap.cells[range].flag { stop += 1 }
+            if stop > start { count = stop-start }
+        }
+    } else {
+        if args.len() != 3 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 2..3)") }
+        let .Int(lo) = slice_index(mut vm, args[0]) else { return .Nil }
+        let .Int(length) = slice_index(mut vm, args[1]) else { return .Nil }
+        if length < 0 { return problem(mut vm, "IndexError", "negative length ($length)") }
+        let n = vm.heap.cells[id].items.len()
+        start = offset(n, lo)
+        if start == NO_SLOT { return problem(mut vm, "IndexError", "index $lo too small for array; minimum: -$n") }
+        count = length.to_u64()
+    }
+    if start > 16777216 { return problem(mut vm, "IndexError", "array index too large") }
+    let value = args[args.len()-1]
+    let row = if value is .Array(_) { value } else { try_conversion(mut vm, value, 9) }
+    if vm.signal.kind != .Normal { return .Nil }
+    if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Array") }
+    // Build the replacement before changing self, including when the
+    // right-hand side is the same Array or returns it from to_ary.
+    let n = vm.heap.cells[id].items.len()
+    let next: Vec<Value> = []
+    for i in 0..start { next.push(item_at(vm.heap.cells[id].items, i)) }
+    if row is .Array(r) {
+        for entry in vm.heap.cells[r].items { next.push(entry) }
+    } else { next.push(value) }
+    let end = std.num.min(n, start+count)
+    for i in end..n { next.push(vm.heap.cells[id].items[i]) }
+    vm.heap.cells[id].items = next
+    value
 }

@@ -363,6 +363,14 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
     if at(p, "alias") || at(p, "undef") {
         let aliasing = at(p, "alias")
         p.pos += 1
+        if aliasing && kind(p) == .Global {
+            let a = variable(mut p)?
+            if kind(p) != .Global { fail unexpected(p, "a global variable") }
+            let source = p.tokens[p.pos].s
+            if digit(byte_at(source, 1)) && source != "$$0" { fail unexpected(p, "a named global variable") }
+            let b = variable(mut p)?
+            return add_node(mut p, Node { k: .GlobalAlias, line, a, b })
+        }
         let count: u64 = if aliasing { 2 } else { 1 }
         let list: Vec<u64> = []
         loop {

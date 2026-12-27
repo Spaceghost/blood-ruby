@@ -122,3 +122,24 @@ priv fn strict_float(input: str) -> Option<f64> {
     }
     .Some(if s.starts_with("-") { -n } else { n })
 }
+// Unlike implicit conversion for an argument, try_convert returns nil
+// for an absent method or a nil result. A broken conversion still raises.
+priv fn conversion_method(target: str) -> str {
+    match target {
+        "Array" => "to_ary", "String" => "to_str", "Integer" => "to_int",
+        "IO" => "to_io", "Regexp" => "to_regexp", "Hash" => "to_hash",
+        _ => "",
+    }
+}
+
+priv fn try_conversion(mut vm: Vm, obj: Value, k: u64) -> Value needs { RubyRuntime } {
+    if object_is_a(vm, obj, k) { return obj }
+    let target = vm.classes[k].name.clone()
+    if target == "Integer" && (obj is .Float(_) | .Rational(_)) { return implicit_int(mut vm, obj) }
+    let name = conversion_method(target)
+    let .Some(value) = conversion(mut vm, obj, name) else { return .Nil }
+    if vm.signal.kind != .Normal || value == .Nil { return .Nil }
+    if object_is_a(vm, value, k) { return value }
+    let source = class_name(vm, obj)
+    problem(mut vm, "TypeError", "can't convert $source into $target ($source#$name gives ${class_name(vm,value)})")
+}

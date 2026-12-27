@@ -1,0 +1,81 @@
+namespace blood_ruby
+
+priv fn input_separator(vm: Vm) -> Value {
+    let .Some(key) = vm.code.symbols.lookup("$$/") else { return .Nil }
+    vm.globals.lookup(global_slot(vm, key)) ?? .Nil
+}
+
+priv fn line_character(enc: Charset, code: u8) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    if wide_encoding(enc) { append_wide(mut bytes, enc, code.to_u32()) }
+    else { bytes.push(code) }
+    bytes
+}
+
+priv fn newline_at(bytes: [u8], at: u64, cr: [u8], lf: [u8]) -> u64 {
+    let pos = if matches_at(bytes, cr, at) { at + cr.len() } else { at }
+    if matches_at(bytes, lf, pos) { pos + lf.len() } else { at }
+}
+
+// String#lines and #each_line share the separator and chomp rules. Work
+// in encoded bytes so a delimiter cannot split a multibyte character.
+priv fn string_records(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    let n = args.len()
+    let chomp = false
+    if n != 0 && args[n-1] is .Hash(h) && vm.heap.cells[h].keywords {
+        n -= 1
+        chomp = truth(pack_option(vm, args[n], "chomp"))
+    }
+    if n > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given $n, expected 0..1)") }
+    let sep = if n == 0 { input_separator(vm) } else { args[0] }
+    if sep == .Nil {
+        let copy = string_copy(mut vm.heap, id)
+        return array_value(mut vm.heap, [copy])
+    }
+    let .String(s) = implicit_string(mut vm, sep) else { return .Nil }
+    let enc = vm.heap.cells[id].encoding
+    let bytes = string_bytes(vm.heap.cells[id])
+    let part = string_bytes(vm.heap.cells[s])
+    let newline = part.len() == 1 && part[0] == 10
+    if enc == .Utf7 && newline {
+        return problem(mut vm, "Encoding::ConverterNotFoundError", "code converter not found (US-ASCII to UTF-7)")
+    }
+    if !newline && !compatible_text(vm.heap.cells[id], vm.heap.cells[s]) {
+        let other = vm.heap.cells[s].encoding
+        return problem(mut vm, "Encoding::CompatibilityError", "incompatible character encodings: ${encoding_name(enc)} and ${encoding_name(other)}")
+    }
+    let lf = line_character(enc, 10)
+    let cr = line_character(enc, 13)
+    if newline { part = lf.clone() }
+    let items: Vec<Value> = []
+    let start: u64 = 0
+    let pos: u64 = 0
+    while pos < bytes.len() && !(enc is .Utf16 | .Utf32) {
+        let end = pos
+        if part.is_empty() {
+            let next = newline_at(bytes, pos, cr, lf)
+            if next > pos {
+                end = newline_at(bytes, next, cr, lf)
+                if end == next { pos = next; continue }
+            }
+        } else if matches_at(bytes, part, pos) { end = pos+part.len() }
+        if end == pos {
+            pos += std.num.max(1, encoded_span(bytes, pos, enc))
+            continue
+        }
+        let stop = if chomp { pos } else { end }
+        if chomp && newline && stop >= start+cr.len() && matches_at(bytes, cr, stop-cr.len()) { stop -= cr.len() }
+        items.push(encoded_value(mut vm.heap, bytes[start..stop], enc))
+        pos = end
+        if part.is_empty() {
+            while pos < bytes.len() {
+                let next = newline_at(bytes, pos, cr, lf)
+                if next == pos { break }
+                pos = next
+            }
+        }
+        start = pos
+    }
+    if start < bytes.len() { items.push(encoded_value(mut vm.heap, bytes[start..], enc)) }
+    array_value(mut vm.heap, items)
+}

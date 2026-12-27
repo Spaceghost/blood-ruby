@@ -5,7 +5,7 @@ namespace blood_ruby
 @derive(Copy, Eq, Show)
 priv enum Op {
     Nil, True, False, Int, Big, Float, Rational, Imaginary, Text, Octets, Symbol, Receiver, Move, CachedRegexp, Regexp,
-    Up, SetUp, Defined, Global, SetGlobal, Const, SetConst, Ivar, SetIvar,
+    Up, SetUp, Defined, Global, SetGlobal, GlobalAlias, Const, SetConst, Ivar, SetIvar,
     Array, Append, Extend, Hash, HashPut, HashMerge, Range, Join, Get, Set, Destructure, Rest,
     Add, Sub, Mul, Div, Mod, Pow, Eq, Ne, Lt, Le, Gt, Ge, Cmp,
     BitAnd, BitOr, Xor, Shl, Shr, CaseEq, CaseSplat, Match, NotMatch, Neg, Pos, Not, Invert,

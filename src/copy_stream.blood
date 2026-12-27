@@ -1,0 +1,70 @@
+namespace blood_ruby
+
+// Keep the calls to user-provided readers and writers ordinary Ruby calls.
+// Close only files we opened and restore a borrowed IO after an offset copy.
+priv fn copy_stream(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    let io = Value.Class(vm.io_class)
+    let sym = symbol_id(mut vm, "copy_stream")
+    if find_method(vm, io, sym).is_none() {
+        eval_library(mut vm, "<internal:io/copy_stream>", r##"
+class IO
+  def self.copy_stream(source, destination, length = nil, offset = nil)
+    unless length.nil?
+      length = Integer.try_convert(length)
+      raise TypeError, "no implicit conversion into Integer" if length.nil?
+      length = nil if length < 0
+    end
+    unless offset.nil?
+      offset = Integer.try_convert(offset)
+      raise TypeError, "no implicit conversion into Integer" if offset.nil?
+      offset = nil if offset < 0
+    end
+    input = output = previous = nil
+    begin
+      if !source.is_a?(IO) && (source.is_a?(String) || source.respond_to?(:to_path))
+        input = File.open(source, "rb")
+        source = input
+      end
+      if !destination.is_a?(IO) && (destination.is_a?(String) || destination.respond_to?(:to_path))
+        output = File.open(destination, "wb")
+        destination = output
+      end
+      if offset
+        raise ArgumentError, "cannot specify src_offset for non-IO" unless source.is_a?(IO)
+        previous = source.pos unless input
+        source.seek(offset)
+      end
+      copied = 0
+      buf = +"".b
+      partial = source.respond_to?(:readpartial)
+      while length.nil? || copied < length
+        count = length ? [length - copied, 16384].min : 16384
+        begin
+          part = partial ? source.readpartial(count, buf) : source.read(count, buf)
+        rescue EOFError
+          break
+        end
+        break if part.nil? || part.empty?
+        written = 0
+        while written < part.bytesize
+          bytes = written == 0 ? part : part.byteslice(written, part.bytesize - written)
+          size = destination.write(bytes)
+          raise IOError, "write failed" unless size.is_a?(Integer) && size > 0 && size <= bytes.bytesize
+          written += size
+        end
+        copied += written
+      end
+      copied
+    ensure
+      output.close if output
+      input.close if input
+      source.pos = previous if previous
+    end
+  end
+end
+"##)
+        if vm.signal.kind != .Normal { return .Nil }
+    }
+    let .Some(method) = find_method(vm, io, sym) else { return no_method(mut vm, io, "copy_stream") }
+    invoke_method(mut vm, method, io, args, .Nil)
+}

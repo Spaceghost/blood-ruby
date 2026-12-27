@@ -23,6 +23,7 @@ priv extern service PosixFiles {
 }
 
 priv service HostFiles {
+    fn input() -> Vec<u8> fails { std.sys.IoError }
     fn chdir(path: str) fails { std.sys.IoError }
     fn chmod(path: str, descriptor: Option<i32>, mode: u32) fails { std.sys.IoError }
     fn umask(mode: u32) -> Option<u32>
@@ -34,7 +35,12 @@ priv service HostFiles {
 
 priv bundle RubyRuntime = { std.sys.Fs, std.sys.Clock, HostFiles }
 
-pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles } {
+pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles, std.sys.Stdio } {
+    fn input() -> Vec<u8> fails { std.sys.IoError } {
+        let data = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut data)?
+        data.view_of().to_vec()
+    }
     fn sysconf(key: i32) -> Option<i64> {
         if !(std.os.target() is .Linux) { return .None }
         let value = PosixFiles.sysconf(key)
@@ -102,6 +108,7 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, PosixFiles } {
 }
 
 pub layer HostFiles.Memory: HostFiles {
+    fn input() -> Vec<u8> fails { std.sys.IoError } { [] }
     fn chdir(path: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn chmod(path: str, _descriptor: Option<i32>, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, path) }
     fn umask(_mode: u32) -> Option<u32> { .None }

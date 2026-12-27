@@ -179,3 +179,30 @@ priv fn search_regexp(mut vm: Vm, id: u64, pattern: Value, start: u64, reverse: 
     let .Object(match_id) = found else { return .Nil }
     .Int(capture_position(vm.heap, match_id, 0, bytes).to_i64())
 }
+priv fn string_partition(mut vm: Vm, id: u64, args: [Value], reverse: bool) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let regexp = is_regexp(vm, args[0])
+    let sep = if regexp { args[0] } else { implicit_string(mut vm, args[0]) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let found = string_search(mut vm, id, [sep], reverse, true)
+    if vm.signal.kind != .Normal { return .Nil }
+    let enc = vm.heap.cells[id].encoding
+    if found is .Int(at) {
+        if regexp && vm.last_match is .Object(m) {
+            let before = match_piece(mut vm, m, true)
+            let matched = match_group(vm, .Object(m), .Int(0))
+            let after = match_piece(mut vm, m, false)
+            return array_value(mut vm.heap, [before, matched, after])
+        }
+        let bytes = string_bytes(vm.heap.cells[id])
+        let limit = at.to_u64()+bytesize(vm.heap.cells[cell_id(sep)])
+        let before = encoded_value(mut vm.heap, bytes[..at.to_u64()], enc)
+        let after = encoded_value(mut vm.heap, bytes[limit..], enc)
+        return array_value(mut vm.heap, [before, sep, after])
+    }
+    let copy = string_copy(mut vm.heap, id)
+    let left = encoded_value(mut vm.heap, [], enc)
+    let right = encoded_value(mut vm.heap, [], enc)
+    if reverse { array_value(mut vm.heap, [left, right, copy]) }
+    else { array_value(mut vm.heap, [copy, left, right]) }
+}

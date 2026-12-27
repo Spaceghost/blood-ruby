@@ -1,0 +1,365 @@
+namespace blood_ruby
+
+test "query strings, embedded zero bytes, escaped HTML and ERB" {
+    check_ruby(r##"
+        require "uri"
+        require "base64"
+        require "cgi"
+        require "erb"
+        url = URI("https://spacegho.st:8443/blood-ruby?lang=ruby&lang=blood")
+        p [url.host, url.port, url.path, URI.decode_www_form(url.query)]
+        p Base64.strict_decode64(Base64.strict_encode64("A\0B")).bytes
+        p CGI.escapeHTML("<Ruby & Blood>")
+        p ERB.new("<h1><%= 6 * 7 %></h1>").result
+        "##, "[\"spacegho.st\", 8443, \"/blood-ruby\", [[\"lang\", \"ruby\"], [\"lang\", \"blood\"]]]\n[65, 0, 66]\n\"&lt;Ruby &amp; Blood&gt;\"\n\"<h1>42</h1>\"\n")?
+}
+
+test "CSV reads multiline quoted values into an OpenStruct and writes a row" {
+    check_ruby(r##"
+        require "csv"
+        require "ostruct"
+        rows = CSV.parse("id,note\n1,\"blood, ruby\"\n2,\"two\nlines\"\n", headers: true)
+        p rows.map(&:to_h)
+        p OpenStruct.new(rows.first.to_h).note
+        p CSV.generate_line(["one", "two,three", "four"])
+        "##, "[{\"id\" => \"1\", \"note\" => \"blood, ruby\"}, {\"id\" => \"2\", \"note\" => \"two\\nlines\"}]\n\"blood, ruby\"\n\"one,\\\"two,three\\\",four\\n\"\n")?
+}
+
+test "matrix arithmetic, prime enumeration and integer square root" {
+    check_ruby(r##"
+        require "matrix"
+        require "prime"
+        m = Matrix[[1,2,3],[4,5,6]]
+        p m.transpose.to_a
+        p (m*m.transpose).determinant
+        p Prime.each(13).to_a
+        p Integer.sqrt(10**100 - 1)
+        "##, "[[1, 4], [2, 5], [3, 6]]\n54\n[2, 3, 5, 7, 11, 13]\n99999999999999999999999999999999999999999999999999\n")?
+}
+
+test "Logger writes through a configurable formatter to a StringIO" {
+    check_ruby(r##"
+        require "stringio"
+        require "logger"
+        sink = StringIO.new
+        log = Logger.new(sink)
+        log.formatter = proc { |level, time, prog, message| "#{level}: #{message}\n" }
+        log.warn("ready")
+        p sink.string
+        "##, "\"WARN: ready\\n\"\n")?
+}
+
+test "a Net::HTTP request exposes its method, path and headers without connecting" {
+    check_ruby(r##"
+        require "net/http"
+        require "net/ftp"
+        request = Net::HTTP::Get.new(URI("https://spacegho.st/blood.rb"))
+        request["Accept"] = "application/json"
+        p [request.method, request.path, request["accept"], Net::FTP.name]
+        "##, "[\"GET\", \"/blood.rb\", \"application/json\", \"Net::FTP\"]\n")?
+}
+
+test "OptionParser consumes recognized options and puts remaining arguments back" {
+    check_ruby(r##"
+        require "optparse"
+        require "observer"
+        require "abbrev"
+        args = ["--count", "3", "data"]
+        options = OptionParser.new
+        options.on("--count N", Integer) { |n| p n }
+        options.parse!(args)
+        p args
+        p Abbrev.abbrev(%w[ruby rust])["rub"]
+        p Observable.name
+        "##, "3\n[\"data\"]\n\"ruby\"\n\"Observable\"\n")?
+}
+
+test "standard input, ARGF and English aliases share the active line and stream" {
+    check_ruby(r##"
+        require "stringio"
+        require "English"
+        $stdin = StringIO.new("a,b\nc,d\ne,f")
+        p [ARGF.argv.equal?(ARGV), $DEFAULT_INPUT.equal?(ARGF), $PID == Process.pid]
+        p [gets(chomp: true), $_, $NR, $FILENAME]
+        p [ARGF.read(3), $<.getc, readlines, $.]
+        "##, "[true, true, true]\n[\"a,b\", \"a,b\", 1, \"-\"]\n[\"c,d\", \"\\n\", [\"e,f\"], 2]\n")?
+}
+
+test "class callbacks observe definitions, aliases, accessors, removal and undef" {
+    check_ruby(r##"
+        class Collector
+          def self.method_added(name)
+            p [:added, name]
+          end
+          def self.method_removed(name)
+            p [:removed, name]
+          end
+          def self.method_undefined(name)
+            p [:undefined, name]
+          end
+          def token; 1; end
+          alias tag token
+          attr_accessor :path
+          define_method(:count) { 3 }
+          remove_method :token
+          undef_method :tag
+        end
+        p Collector.new.count
+        "##, "[:added, :token]\n[:added, :tag]\n[:added, :path]\n[:added, :path=]\n[:added, :count]\n[:removed, :token]\n[:undefined, :tag]\n3\n")?
+}
+
+test "exceptions retain their original frames through rescue and support replacement" {
+    check_ruby(r##"
+        def parse_record
+          raise ArgumentError, "bad row"
+        end
+        begin
+          parse_record
+        rescue => e
+          p [e.backtrace.first.include?("parse_record"),e.backtrace_locations.first.base_label, $@.equal?(e.backtrace)]
+          begin
+            raise "wrapped"
+          rescue => other
+            p [other.cause.equal?(e), other.backtrace.size]
+          end
+          e.set_backtrace(["one", "two"])
+          p e.backtrace.shift
+          p e.backtrace
+        end
+        "##, "[true, \"parse_record\", true]\n[true, 1]\n\"one\"\n[\"two\"]\n")?
+}
+
+test "conversion hooks compose with array associations and indexed ranges" {
+    check_ruby(r##"
+        class Row
+          def to_ary; [3, 4]; end
+          def to_str; "row"; end
+          def to_hash; nil; end
+        end
+        r = Row.new
+        p [String.try_convert(r), Hash.try_convert(r), Array.try_convert(r)]
+        p [[1, 2], r].transpose
+        p [[1, 2], r].assoc(3)
+        p [[1, 2], r].rassoc(4)
+        p [:a, :b, :c].values_at(..1, -1, 2..4)
+        p Integer.sqrt((2**120 - 1)**2 + 1)
+        "##, "[\"row\", nil, [3, 4]]\n[[1, 3], [2, 4]]\n[3, 4]\n[3, 4]\n[:a, :b, :c, :c, nil, nil]\n1329227995784915872903807060280344575\n")?
+}
+
+test "Enumerable first, take and member unwind early and run ensure" {
+    check_ruby(r##"
+        class Events
+          include Enumerable
+          def each
+            n = 0
+            begin
+              loop do
+                yield n, n*n
+                n += 1
+              end
+            ensure
+              p [:stopped, n]
+            end
+          end
+        end
+        events = Events.new
+        p events.first
+        p events.take(0)
+        p events.first(3)
+        p events.include?([2,4])
+        p events.member?([1,1])
+        "##, "[:stopped, 0]\n[0, 0]\n[]\n[:stopped, 2]\n[[0, 0], [1, 1], [2, 4]]\n[:stopped, 2]\ntrue\n[:stopped, 1]\ntrue\n")?
+}
+
+test "string partition retains match data, character boundaries and binary bytes" {
+    check_ruby(r##"
+        p "a雨b雨c".partition("雨")
+        p "a雨b雨c".rpartition(/雨/)
+        p [$&, $', $`]
+        p "a:b".rpartition("no")
+        p "abc".partition("")
+        p "\xff:\x00".b.partition(":").map(&:bytes)
+        "##, "[\"a\", \"雨\", \"b雨c\"]\n[\"a雨b\", \"雨\", \"c\"]\n[\"雨\", \"c\", \"a雨b\"]\n[\"\", \"\", \"a:b\"]\n[\"\", \"\", \"abc\"]\n[[255], [58], [0]]\n")?
+}
+
+test "alias binds the current global slot, including English regexp names" {
+    check_ruby(r##"
+        $box = "initial"
+        alias $shared $box
+        alias $early $shared
+        $shared = "new"
+        p [$box,$shared,$early]
+        $other = "later"
+        alias $shared $other
+        $shared = "second"
+        p [$box,$early,$shared,$other]
+        require "English"
+        p [$RS, $PROCESS_ID == Process.pid, $DEFAULT_OUTPUT.equal?($stdout)]
+        /(\d)([a-z])/ =~ "a6c!"
+        p [$MATCH, $PREMATCH, $POSTMATCH, $LAST_PAREN_MATCH]
+        "##, "[\"new\", \"new\", \"new\"]\n[\"new\", \"new\", \"second\", \"second\"]\n[\"\\n\", true, true]\n[\"6c\", \"a\", \"!\", \"c\"]\n")?
+}
+test "ordinary require honors load paths and embedded relative loads stay in the bundle" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("app/uri")?
+        std.sys.write_text("app/abbrev.rb", "Override = :local")?
+        std.sys.write_text("app/uri/common.rb", "raise 'relative load escaped the bundle'")?
+        let run = drive(["-Iapp", "-e", r##"
+            p [require("abbrev"), Override, require("abbrev.rb")]
+            p [require("uri"), require("uri.rb"), require("uri/common")]
+            p URI.parse("http://example.org/").host
+            File.open("<internal:uri.rb>") { |f| p [f.read.include?("require_relative"), f.eof?] }
+            begin
+              File.open("<internal:uri.rb>", "w") { |f| f.write("change") }
+            rescue Errno::EROFS
+              puts "read only"
+            end
+            begin
+              require_relative "matrix"
+            rescue LoadError => e
+              p e.path.end_with?("matrix")
+            end
+        "##], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "[true, :local, false]\n[true, false, false]\n\"example.org\"\n[true, true]\nread only\ntrue\n"
+    }
+}
+
+test "ARGF consumes command line files lazily across line and byte reads" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, HostFiles.Memory, std.sys.Stdio.Capture } {
+        std.sys.write_text("partA", "a\nb\n")?
+        std.sys.write_text("partB", "c\nd\n")?
+        let run = drive(["-e", r##"
+            p [ARGF.argv.equal?(ARGV), $FILENAME, ARGV]
+            p [gets, $_, $.]
+            p ARGF.read(3)
+            p [ARGF.filename, ARGV, ARGF.readlines, ARGF.lineno]
+        "##, "partA", "partB"], SearchPaths {})
+        assert run.err == ""
+        assert run.out == "[true, \"partA\", [\"partB\"]]\n[\"a\\n\", \"a\\n\", 1]\n\"b\\nc\"\n[\"partB\", [], [\"\\n\", \"d\\n\"], 3]\n"
+    }
+}
+
+test "every pinned gem entry point loads offline and is recorded once" {
+    check_ruby(r##"
+        all = %w[abbrev base64 cgi csv English erb find getoptlong logger matrix net/ftp
+                 net/http net/protocol observer optparse ostruct pp prettyprint prime timeout uri]
+        all.each { |file| require file }
+        p all.count { |file| !require("#{file}.rb") && $LOADED_FEATURES.count("#{file}.rb") == 1 }
+        "##, "21\n")?
+}
+test "ARGF rejects private input methods and an empty keyword splat adds no argument" {
+    check_ruby(r##"
+        $stdin = Object.new
+        [:gets, :readline, :readlines].each do |name|
+          begin
+            ARGF.class.new.public_send(name)
+          rescue NoMethodError
+            p name
+          end
+        end
+        def pass(*args, **opts)
+          f = Fiber.new { Fiber.yield }
+          f.resume
+          f.raise(*args, **opts)
+        end
+        begin
+          pass(ArgumentError, "abort")
+        rescue => e
+          p [e.class, e.message]
+        end
+        "##, ":gets\n:readline\n:readlines\n[ArgumentError, \"abort\"]\n")?
+}
+
+test "copy_stream honours source offsets and partial writes without taking ownership" {
+    check_ruby(r##"
+        File.write("input", "01234567")
+        data = +""
+        sink = Object.new
+        sink.define_singleton_method(:write) do |bytes|
+          data << bytes.byteslice(0,1)
+          1
+        end
+        File.open("input") do |source|
+          source.read(1)
+          p IO.copy_stream(source, sink, 4, 3)
+          p [source.pos, source.closed?, data]
+          p IO.copy_stream(source, "other")
+          p [source.pos, source.closed?, File.read("other")]
+        end
+        "##, "4\n[1, false, \"3456\"]\n7\n[8, false, \"1234567\"]\n")?
+}
+
+test "dump preserves template bytes and undump only accepts literal input" {
+    check_ruby(r##"
+        require "erb"
+        p ERB.new("é◆<%= 42 %>").result
+        bytes = (0..255).to_a.pack("C*")
+        p bytes.dump.undump == bytes
+        ["é◆😀", "é◆".b, "é◆".encode("UTF-16LE")].each do |s|
+          p [s.dump, s.dump.undump == s]
+        end
+        ['"hi".clear', '"\\x7"', '"\\u{d800}"', '"\\u{110000}"', '"abc'].each do |s|
+          begin
+            s.undump
+          rescue RuntimeError => e
+            p e.message.split(';').first
+          end
+        end
+        "##, "\"é◆42\"\ntrue\n[\"\\\"\\\\u00E9\\\\u25C6\\\\u{1F600}\\\"\", true]\n[\"\\\"\\\\xC3\\\\xA9\\\\xE2\\\\x97\\\\x86\\\"\", true]\n[\"\\\"\\\\xE9\\\\x00\\\\xC6%\\\".dup.force_encoding(\\\"UTF-16LE\\\")\", true]\n\"invalid dumped string\"\n\"invalid hex escape\"\n\"invalid Unicode codepoint\"\n\"invalid Unicode codepoint (too large)\"\n\"unterminated dumped string\"\n")?
+}
+
+test "readlines respects the default separator and distinguishes positional hashes" {
+    check_ruby(r##"
+        File.write("f", "one two\nthree")
+        $/ = " "
+        p File.readlines("f")
+        p File.readlines("f", 3, chomp: true)
+        p File.readlines("f", nil)
+        File.open("f") do |io|
+          [[{ chomp: true }], [2**128], [" ", 3, {chomp: true}]].each do |args|
+            begin
+              io.readlines(*args)
+            rescue => e
+              p e.class
+            end
+          end
+        end
+        "##, "[\"one \", \"two\\nthree\"]\n[\"one\", \"\", \"two\", \"\\nth\", \"ree\"]\n[\"one two\\nthree\"]\nTypeError\nRangeError\nArgumentError\n")?
+}
+
+test "file and ARGF counters diverge on file reads and span multiple inputs" {
+    check_ruby(r##"
+        file = "demo-in"
+        File.write(file, "one\ntwo\n")
+        File.open(file) do |f|
+          $. = 9
+          $_ = "last"
+          p [ARGF.lineno, $., f.lineno, $_]
+          p [f.gets, ARGF.lineno, $., f.lineno, $_]
+          f.lineno = 33
+          p [ARGF.lineno, $., f.lineno, $_]
+          p [f.readlines, ARGF.lineno, $., f.lineno, $_]
+          f.rewind
+          p [ARGF.lineno, $., f.lineno, $_]
+          f.each_line{|x|p [ARGF.lineno, $., f.lineno, $_]}
+          p [ARGF.lineno, $., f.lineno, $_]
+        end
+        File.foreach(file){|s| p [ARGF.lineno, $., $_]}
+        p [ARGF.lineno, $., $_]
+        ARGV.replace([file,file])
+        ARGF.each_line{|s|p [ARGF.lineno,$.,$_]}
+        p [ARGF.lineno,$.,$_]
+        "##, "[9, 9, 0, \"last\"]\n[\"one\\n\", 9, 1, 1, \"one\\n\"]\n[9, 1, 33, \"one\\n\"]\n[[\"two\\n\"], 9, 34, 34, \"one\\n\"]\n[9, 34, 0, \"one\\n\"]\n[9, 1, 1, \"one\\n\"]\n[9, 2, 2, \"one\\n\"]\n[9, 2, 2, \"one\\n\"]\n[9, 1, \"one\\n\"]\n[9, 2, \"two\\n\"]\n[9, 2, nil]\n[10, 10, nil]\n[11, 11, nil]\n[12, 12, nil]\n[13, 13, nil]\n[13, 13, nil]\n")?
+}
+
+test "record limits complete UTF-8 characters and paragraphs absorb surplus newlines" {
+    check_ruby(r##"
+        File.write("input", "朝日\n\n\nfinish")
+        File.open("input","r:utf-8") do |io|
+          p [io.gets(1),io.gets(1)]
+          io.rewind
+          p [io.gets(""),io.gets]
+        end
+        "##, "[\"朝\", \"日\"]\n[\"朝日\\n\\n\", \"finish\"]\n")?
+}

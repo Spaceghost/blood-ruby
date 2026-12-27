@@ -479,6 +479,11 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
             }
         },
         .Defined => gen_defined(mut b, mut prog, nodes, n.a, dst)?,
+        .GlobalAlias => {
+            let dest = intern(mut prog, nodes[n.a].text)
+            let source = intern(mut prog, nodes[n.b].text)
+            emit(mut b, .GlobalAlias, dst, dest, source, 0, ln)
+        },
         .Name | .Global | .Ivar | .Const => {
             if n.a != 0 { generate(mut b, mut prog, nodes, n.a, dst)? }
             read_var(mut b, mut prog, n, dst)?

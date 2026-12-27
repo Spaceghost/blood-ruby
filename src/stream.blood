@@ -7,6 +7,7 @@ namespace blood_ruby
 @derive(Copy)
 priv struct OpenStream {
     disk: bool = false
+    input: bool = false
     exclusive: bool = false
     raw: i32 = -1
     owner: u64 = NO_SLOT
@@ -217,7 +218,12 @@ priv fn initialize_stream(mut vm: Vm, k: u64, args: [Value], allow_descriptor: b
     let flags = stream_flags(mut vm, mode, options, mut state)
     let _ = vm.roots.pop() ?? Value.Nil
     let .Some(bits) = flags else { return .Nil }
-    if disk {
+    if disk && internal_source(path) is .Some(source) {
+        if state.writable || bits & 704 != 0 { return problem(mut vm, "Errno::EROFS", "Read-only file system - $path") }
+        state.disk = false
+        backing = string_value(mut vm.heap, source)
+        vm.heap.cells[cell_id(backing)].frozen = true
+    } else if disk {
         let perm = if n > 2 { args[2] } else { pack_option(vm, options, "perm") }
         let permissions: u32 = 438
         if perm != .Nil {
@@ -278,7 +284,8 @@ priv fn stream_error(mut vm: Vm, id: u64, kind: std.sys.IoKind) -> Value {
     file_problem(mut vm, kind, path)
 }
 
-priv fn read_bytes_at(vm: Vm, id: u64, state: OpenStream, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_bytes_at(mut vm: Vm, id: u64, state: OpenStream, limit: u64, mode: InputMode) -> Vec<u8> needs { std.sys.Fs, HostFiles } fails { std.sys.IoError } {
+    if state.input { return input_bytes(mut vm.input, state, limit, mode)? }
     let bytes: Vec<u8> = []
     if !state.disk {
         if vm.heap.cells[id].extra is .String(s) {
@@ -331,14 +338,15 @@ priv fn stream_read(mut vm: Vm, id: u64, name: str, args: [Value]) -> Value need
     if buf is .String(s) && vm.heap.cells[s].frozen { return problem(mut vm, "FrozenError", "can't modify frozen String") }
     let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     if !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
-    let bytes = read_bytes_at(vm, id, state, limit) catch {
+    let read_mode: InputMode = if unit { .Char } else if name is "readpartial" | "sysread" { .Partial } else { .Full }
+    let bytes = read_bytes_at(mut vm, id, state, limit, read_mode) catch {
         std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
     }
     if unit && !byte && !bytes.is_empty() {
         let width = encoded_span(bytes, 0, state.encoding)
         bytes.truncate(std.num.max(1, width))
     }
-    let eof = bytes.is_empty() && ((limit != NO_SLOT && limit > 0) || (!state.disk && vm.heap.cells[id].extra == .Nil))
+    let eof = bytes.is_empty() && ((limit != NO_SLOT && limit > 0) || (!state.disk && !state.input && vm.heap.cells[id].extra == .Nil))
     state.position += bytes.len()
     remember_stream(mut vm, id, state)
     if eof && (name is "readchar" | "readbyte" | "sysread" | "readpartial") { return problem(mut vm, "EOFError", "end of file reached") }
@@ -431,26 +439,35 @@ priv struct RecordMode {
 priv fn record_mode(mut vm: Vm, args: [Value]) -> Option<RecordMode> needs { RubyRuntime } {
     let mode = RecordMode {}
     let n = args.len()
-    if n > 0 && args[n-1] is .Hash(_) {
+    if n > 0 && args[n-1] is .Hash(h) && vm.heap.cells[h].keywords {
         n -= 1
         mode.chomp = truth(pack_option(vm, args[n], "chomp"))
     }
-    if n > 2 { let _ = wrong_count(mut vm, n, 2); return .None }
-    let value = arg_at(args, 0)
-    if n > 0 && (n == 2 || value == .Nil || value is .String(_) || responds(vm, value, "to_str")) {
-        if value == .Nil { mode.separator = [] }
-        else {
-            let .String(s) = implicit_string(mut vm, value) else { return .None }
-            mode.separator = string_bytes(vm.heap.cells[s])
-            if mode.separator.is_empty() { mode.paragraph = true; mode.separator = [10,10] }
+    if n > 2 {
+        let _ = problem(mut vm, "ArgumentError", "wrong number of arguments (given $n, expected 0..2)")
+        return .None
+    }
+    let sep = input_separator(vm)
+    let count = Value.Nil
+    if n == 2 { sep = args[0]; count = args[1] }
+    else if n == 1 {
+        if args[0] == .Nil || args[0] is .String(_) || responds(vm, args[0], "to_str") { sep = args[0] }
+        else { count = args[0] }
+    }
+    if sep == .Nil { mode.separator = [] }
+    else {
+        let .String(s) = implicit_string(mut vm, sep) else { return .None }
+        mode.separator = string_bytes(vm.heap.cells[s])
+        if mode.separator.is_empty() { mode.paragraph = true; mode.separator = [10,10] }
+    }
+    if count != .Nil {
+        let size = implicit_int(mut vm, count)
+        if size is .Big(_) {
+            let _ = problem(mut vm, "RangeError", "bignum too big to convert into 'long'")
+            return .None
         }
-    } else if n == 1 { n = 2; value = args[0] }
-    if n == 2 {
-        let arg = if args.len() == 1 || args[1] is .Hash(_) { value } else { args[1] }
-        if arg != .Nil {
-            let .Int(limit) = implicit_int(mut vm, arg) else { return .None }
-            if limit >= 0 { mode.limit = limit.to_u64() }
-        }
+        let .Int(limit) = size else { return .None }
+        if limit >= 0 { mode.limit = limit.to_u64() }
     }
     .Some(mode)
 }
@@ -462,7 +479,23 @@ priv fn ends_record(bytes: [u8], separator: [u8]) -> bool {
     true
 }
 
-priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { std.sys.Fs } {
+// A byte limit may land partway through a UTF-8 character. Follow the
+// trailing lead byte, never an invalid continuation sequence in the middle.
+priv fn record_incomplete(bytes: [u8]) -> bool {
+    let at = bytes.len()
+    while at > 0 && bytes.len()-at < 4 {
+        at -= 1
+        let c = bytes[at]
+        if c < 128 || c > 244 { return false }
+        if c >= 194 {
+            let width: u64 = if c < 224 { 2 } else if c < 240 { 3 } else { 4 }
+            return bytes.len()-at < width
+        }
+    }
+    false
+}
+
+priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { std.sys.Fs, HostFiles } {
     let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
     if !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
     if mode.limit == 0 { return encoded_value(mut vm.heap, [], state.encoding) }
@@ -470,7 +503,7 @@ priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { std.
     let found = false
     while !found && line.len() < mode.limit {
         let count = std.num.min(mode.limit-line.len(), 4096)
-        let chunk = read_bytes_at(vm, id, state, count) catch {
+        let chunk = read_bytes_at(mut vm, id, state, count, .Partial) catch {
             std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
         }
         for c in chunk {
@@ -479,9 +512,38 @@ priv fn next_record(mut vm: Vm, id: u64, mode: RecordMode) -> Value needs { std.
             line.push(c)
             if ends_record(line, mode.separator) { found = true; break }
         }
-        if chunk.len() < count { break }
+        if chunk.is_empty() || (!state.input && chunk.len() < count) { break }
     }
-    if !line.is_empty() { state.line = state.line.wrapping_add(1) }
+    if found && mode.paragraph {
+        loop {
+            let rest = read_bytes_at(mut vm, id, state, 4096, .Partial) catch {
+                std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+            }
+            let skip: u64 = 0
+            while skip < rest.len() && rest[skip] == 10 { skip += 1 }
+            state.position += skip
+            if rest.is_empty() || skip < rest.len() { break }
+        }
+    }
+    if !found && line.len() == mode.limit && state.encoding == .Utf8 {
+        let extra: u64 = 0
+        while extra < 16 && record_incomplete(line) {
+            let tail = read_bytes_at(mut vm, id, state, 1, .Partial) catch {
+                std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+            }
+            if tail.is_empty() { break }
+            line.push(tail[0])
+            state.position += 1
+            extra += 1
+        }
+    }
+    if !line.is_empty() {
+        state.line = state.line.wrapping_add(1)
+        if state.disk || state.input {
+            let line_key = symbol_id(mut vm, "$$.")
+            vm.globals.insert(line_key, .Int(state.line))
+        }
+    }
     remember_stream(mut vm, id, state)
     if line.is_empty() { return .Nil }
     if found && mode.chomp {
@@ -512,6 +574,10 @@ priv fn stream_each(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
         let item = if name == "each_char" { stream_read(mut vm, id, "getc", []) }
                    else if name == "each_byte" { stream_read(mut vm, id, "getbyte", []) }
                    else { next_record(mut vm, id, mode) }
+        if name == "foreach" && vm.signal.kind == .Normal {
+            let key = symbol_id(mut vm, "$$_")
+            vm.globals.insert(key, item)
+        }
         if item == .Nil || vm.signal.kind != .Normal { break }
         if all { values.push(item) }
         else {
@@ -615,7 +681,7 @@ priv fn stream_output(mut vm: Vm, target: Value, name: str, args: [Value], mut p
 }
 
 priv fn stream_name(name: str, disk: bool) -> bool {
-    if disk && (name is "autoclose?" | "path" | "to_path" | "to_io" | "stat" | "lstat" | "binmode?" | "chmod") { return true }
+    if disk && (name is "autoclose?" | "path" | "to_path" | "to_io" | "stat" | "lstat" | "binmode?" | "chmod" | "flock") { return true }
     if !disk && (name is "string" | "string=" | "closed_read?" | "closed_write?" | "length") { return true }
     name is "close" | "close_read" | "close_write" | "closed?" | "binmode" | "external_encoding" | "internal_encoding" |
         "set_encoding" | "read" | "readpartial" | "sysread" | "getbyte" | "getc" | "readbyte" | "readchar" |
@@ -633,6 +699,7 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         if vm.heap.cells[id].flag { return .Nil }
         return string_value(mut vm.heap, vm.heap.cells[id].text.clone())
     }
+    if name == "flock" { return file_lock(mut vm, id, args) }
     if name == "to_io" { return recv }
     if name == "string" { return vm.heap.cells[id].extra }
     if name == "closed?" || name == "closed_read?" || name == "closed_write?" {
@@ -640,6 +707,9 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         if name == "closed_read?" { return boolean(!s.readable) }
         if name == "closed_write?" { return boolean(!s.writable) }
         return boolean(!s.readable && !s.writable)
+    }
+    if id == vm.stdin && (name is "seek" | "rewind" | "pos" | "pos=" | "tell") {
+        return problem(mut vm, "Errno::ESPIPE", "Illegal seek")
     }
     if name == "close" && disk { return close_stream(mut vm, id) }
     if name is "read" | "readpartial" | "sysread" | "getbyte" | "getc" | "readbyte" | "readchar" {
@@ -657,6 +727,9 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
                 else if name == "string=" && arg != .Nil { implicit_string(mut vm, arg) } else { arg }
     if vm.signal.kind != .Normal { return .Nil }
     let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+    if disk && !state.disk && (name is "fileno" | "stat" | "lstat" | "chmod" | "fsync") {
+        return problem(mut vm, "IOError", "no descriptor for embedded file")
+    }
     match name {
         "string=" => {
             vm.heap.cells[id].extra = value
@@ -691,7 +764,7 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         },
         "binmode?" => { return boolean(state.binary) },
         "external_encoding" => {
-            if !disk && vm.heap.cells[id].extra == .Nil { return .Nil }
+            if !disk && !state.input && vm.heap.cells[id].extra == .Nil { return .Nil }
             if disk && !state.readable && !state.binary && state.encoding == .Utf8 { return .Nil }
             return vm.constants.lookup(encoding_key(state.encoding)) ?? .Nil
         },
@@ -717,13 +790,19 @@ priv fn stream_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Valu
         "sync" => { return boolean(state.sync) },
         "sync=" => { state.sync = !disk || truth(arg); remember_stream(mut vm, id, state); return arg },
         "autoclose?" => { return boolean(state.autoclose) },
-        "fileno" => { return if disk { .Int(state.raw.to_i64()) } else { .Nil } },
+        "fileno" => { return if state.input { .Int(0) } else if disk { .Int(state.raw.to_i64()) } else { .Nil } },
         "lineno" => { return .Int(state.line) },
         "lineno=" => { state.line = int_or(value, 0); remember_stream(mut vm, id, state); return value },
         "pos" | "tell" => { return .Int(state.position.to_i64()) },
         "size" | "length" | "eof" | "eof?" => {
             let eof = name == "eof" || name == "eof?"
             if eof && !state.readable { return problem(mut vm, "IOError", "not opened for reading") }
+            if state.input && eof {
+                let peek = input_bytes(mut vm.input, state, 1, .Partial) catch {
+                    std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) }
+                }
+                return boolean(peek.is_empty())
+            }
             let len = stream_size(vm, id, state) catch { std.sys.IoError { kind, .. } => { return stream_error(mut vm, id, kind) } }
             if eof { return boolean(state.position >= len) }
             return .Int(len.to_i64())
@@ -796,7 +875,7 @@ priv fn file_transfer(mut vm: Vm, k: u64, name: str, args: [Value], block: Value
         if truncate { result = stream_truncate(mut vm, id, args[1]) }
         else if writing { result = stream_write(mut vm, id, "write", [args[1]]) }
         else if lines {
-            result = stream_each(mut vm, id, if name == "foreach" { "each_line" } else { name }, args[1..], block)
+            result = stream_each(mut vm, id, name, args[1..], block)
             if name == "foreach" { result = .Nil }
         } else {
             let len = if n >= 2 { args[1] } else { Value.Nil }
@@ -855,4 +934,32 @@ priv fn wrap_descriptor(mut vm: Vm, k: u64, raw: i64, mode: Value, options: Valu
     let id = alloc(mut vm.heap, Cell { klass: k, text: path, flag: path_arg == .Nil, extra: .Object(base) })
     vm.files.insert(id, state)
     .Object(id)
+}
+// Let the filesystem arbitrate locks. A contended blocking request polls
+// cooperatively when Ruby threads share the VM. Release the borrowed handle
+// before reentering Ruby, since a different thread could close it.
+priv fn file_lock(mut vm: Vm, id: u64, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .Int(flags) = slice_index(mut vm, args[0]) else { return .Nil }
+    let .Some(state) = stream_state(vm, id) else { return problem(mut vm, "IOError", "closed stream") }
+    if !state.disk { return problem(mut vm, "IOError", "no descriptor for embedded file") }
+    let poll = vm.threads || flags & 4 != 0
+    let how: std.os.FlockMode = match flags {
+        1 | 5 => if poll { .SharedNonBlocking } else { .Shared },
+        2 | 6 => if poll { .ExclusiveNonBlocking } else { .Exclusive },
+        8 | 12 => .Unlock,
+        _ => { return problem(mut vm, "Errno::EINVAL", "Invalid argument") },
+    }
+    let fd = std.os.from_raw(state.raw)
+    let result = try std.sys.Fs.lock(fd, how)
+    let _ = std.os.into_raw(fd)
+    if result is .Err(error) {
+        if !(error.kind is .WouldBlock) { return stream_error(mut vm, id, error.kind) }
+        if flags & 4 != 0 { return .False }
+        if vm.threads && vm.constants.lookup("Thread") is .Some(thread) {
+            return send_named(mut vm, thread, "__wait_for_lock", [.Object(id), .Int(flags)])
+        }
+        return stream_error(mut vm, id, error.kind)
+    }
+    .Int(0)
 }

@@ -209,6 +209,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 write_outer(mut vm, f, y, z, value)
             },
             .Defined => {
+                if !vm.argf_loaded && (vm.code.names[y] is "ARGF" | "::ARGF" | "$$<" | "$$FILENAME") { ensure_argf(mut vm) }
                 if !vm.set_loaded && (vm.code.names[y] is "Set" | "::Set" | "to_set") { ensure_set(mut vm) }
                 if !vm.threads && (thread_name(vm.code.names[y]) || (ins.w != NO_SLOT && ins.w > 0 && thread_name(vm.code.names[ins.w-1]))) {
                     ensure_threads(mut vm)
@@ -225,8 +226,22 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 if vm.code.names[y].starts_with("@@") { let _ = set_class_var(mut vm, f.owner, y, value) }
                 else { let _ = set_field(mut vm, f.receiver, y, value) }
             },
+            .GlobalAlias => {
+                let target = global_slot(vm, z)
+                vm.global_aliases.insert(y, target)
+                vm.regs[x] = .Nil
+            },
             .Global => {
-                if vm.last_match is .Object(id) && (vm.code.names[y] is "$$`" | "$$'") {
+                y = global_slot(vm, y)
+                if !vm.argf_loaded && vm.code.names[y] == "$$<" { ensure_argf(mut vm) }
+                if vm.code.names[y] == "$$@" {
+                    let error = vm.exception
+                    let trace = exception_trace(mut vm, error, false)
+                    vm.regs[x] = trace
+                } else if vm.code.names[y] == "$$FILENAME" {
+                    let filename = argf_call(mut vm, "filename", [])
+                    vm.regs[x] = filename
+                } else if vm.last_match is .Object(id) && (vm.code.names[y] is "$$`" | "$$'") {
                     let before = vm.code.names[y] == "$$`"
                     vm.regs[x] = match_piece(mut vm, id, before)
                 } else {
@@ -238,11 +253,18 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 }
             },
             .SetGlobal => {
+                y = global_slot(vm, y)
                 let value = vm.regs[x]
-                vm.globals.insert(y, value)
+                if vm.code.names[y] == "$$@" {
+                    let error = vm.exception
+                    let _ = set_exception_trace(mut vm, error, value)
+                } else if vm.code.names[y] == "$$." {
+                    set_input_line(mut vm, y, value)
+                } else { vm.globals.insert(y, value) }
                 if vm.traces.contains(y) { trace_assignment(mut vm, y, value) }
             },
             .Const => {
+                if !vm.argf_loaded && (vm.code.names[y] is "ARGF" | "::ARGF") { ensure_argf(mut vm) }
                 if !vm.set_loaded && (vm.code.names[y] is "Set" | "::Set") { ensure_set(mut vm) }
                 if !vm.threads && thread_name(vm.code.names[y]) { ensure_threads(mut vm) }
                 let recv = vm.regs[x]
