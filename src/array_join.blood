@@ -1,0 +1,119 @@
+namespace blood_ruby
+
+// Accumulate bytes once. A join can begin with ASCII and switch to a
+// non-ASCII encoding when a later element or separator requires it.
+priv struct JoinBuffer {
+    bytes: Vec<u8> = []
+    enc: Charset = .Ascii
+    ascii: bool = true
+    path: Vec<u64> = []
+}
+
+priv fn join_string(mut vm: Vm, mut out: JoinBuffer, part: u64, first: bool) {
+    let enc = vm.heap.cells[part].encoding
+    let ascii = ascii_compatible(enc) && vm.heap.cells[part].text.is_ascii()
+    if first { out.enc = enc }
+    if vm.heap.cells[part].text.is_empty() { return }
+    if out.enc != enc {
+        if out.bytes.is_empty() && (!ascii || !ascii_compatible(out.enc)) {
+            out.enc = enc
+        } else if !ascii_compatible(out.enc) || !ascii_compatible(enc) || (!out.ascii && !ascii) {
+            let _ = problem(mut vm, "Encoding::CompatibilityError",
+                "incompatible character encodings: ${encoding_name(out.enc)} and ${encoding_name(enc)}")
+            return
+        } else if !ascii {
+            out.enc = enc
+        }
+    }
+    out.ascii = out.ascii && ascii
+    append_bytes(mut out.bytes, vm.heap.cells[part].text, vm.heap.cells[part].octets)
+}
+
+// The try-conversions accept nil as a request to try the next protocol.
+// A non-nil result of the wrong type is an error even if to_s would work.
+priv fn join_convert(mut vm: Vm, item: Value, string: bool) -> Value needs { RubyRuntime } {
+    let name = if string { "to_str" } else { "to_ary" }
+    let value = conversion(mut vm, item, name) ?? Value.Nil
+    if vm.signal.kind != .Normal || value == .Nil { return .Nil }
+    if (string && value is .String(_)) || (!string && value is .Array(_)) { return value }
+    let source = class_name(vm, item)
+    let dest = if string { "String" } else { "Array" }
+    problem(mut vm, "TypeError", "can't convert $source into $dest ($source#$name gives ${class_name(vm,value)})")
+}
+
+priv fn join_items(mut vm: Vm, id: u64, sep: Value, mut out: JoinBuffer) needs { RubyRuntime } {
+    if out.path.len() >= 96 || out.path.contains(id) {
+        let _ = problem(mut vm, "ArgumentError", "recursive array join")
+        return
+    }
+    let outer = out.path.is_empty()
+    out.path.push(id)
+    let i: u64 = 0
+    while i < vm.heap.cells[id].items.len() && vm.signal.kind == .Normal {
+        if i != 0 && sep is .String(s) {
+            join_string(mut vm, mut out, s, false)
+            if vm.signal.kind != .Normal { break }
+        }
+        let item = vm.heap.cells[id].items[i]
+        let first = outer && i == 0
+        i += 1
+        if item is .String(s) {
+            join_string(mut vm, mut out, s, first)
+            continue
+        }
+        // Conversion hooks may run GC, mutate the input, or return an
+        // otherwise unreferenced array that itself needs more callbacks.
+        let base = vm.roots.len()
+        vm.roots.push(item)
+        let part = item
+        if !(item is .Array(_)) {
+            part = join_convert(mut vm, item, true)
+            if part == .Nil && vm.signal.kind == .Normal { part = join_convert(mut vm, item, false) }
+            if part == .Nil && vm.signal.kind == .Normal { part = print_string(mut vm, 's', item, .Ascii) }
+        }
+        if vm.signal.kind == .Normal {
+            if part is .Array(other) {
+                vm.roots.push(part)
+                join_items(mut vm, other, sep, mut out)
+            } else if part is .String(s) {
+                join_string(mut vm, mut out, s, first)
+            }
+        }
+        vm.roots.truncate(base)
+    }
+    let _ = out.path.pop() ?? 0
+}
+
+priv fn join_array(mut vm: Vm, id: u64, separator: Value) -> Value needs { RubyRuntime } {
+    if vm.heap.cells[id].items.is_empty() { return .String(alloc(mut vm.heap, Cell { encoding: .Ascii })) }
+    let sep = separator
+    if sep == .Nil {
+        sep = global_value(vm, "$$,")
+        if sep != .Nil && (vm.warnings.lookup("deprecated") ?? false) {
+            let warning = string_value(mut vm.heap, "warning: $$, is set to non-nil value")
+            let _ = print_args(mut vm, .Nil, "warn", [warning])
+            if vm.signal.kind != .Normal { return .Nil }
+        }
+    }
+    if sep != .Nil { sep = implicit_string(mut vm, sep) }
+    if vm.signal.kind != .Normal { return .Nil }
+    let base = vm.roots.len()
+    vm.roots.push(sep)
+    // Ruby probes the first non-String while sizing the leading String
+    // run, then converts again when appending. Hooks can observe both.
+    let at: u64 = 0
+    while at < vm.heap.cells[id].items.len() {
+        let item = vm.heap.cells[id].items[at]
+        if !(item is .String(_)) {
+            vm.roots.push(item)
+            let _ = join_convert(mut vm, item, true)
+            break
+        }
+        at += 1
+    }
+    let out = JoinBuffer {}
+    if vm.signal.kind == .Normal { join_items(mut vm, id, sep, mut out) }
+    vm.roots.truncate(base)
+    if vm.signal.kind != .Normal { return .Nil }
+    encoded_value(mut vm.heap, out.bytes, out.enc)
+}

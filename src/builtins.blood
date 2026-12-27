@@ -326,7 +326,11 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
             }
             if custom_complex(vm.heap, recv) { return complex_display(mut vm, recv, name) }
             let text = show_value(vm, recv, name == "inspect")
-            if numeric(recv) { return .String(alloc(mut vm.heap, Cell { text, encoding: .Ascii })) }
+            if (recv is .True | .False) || (recv == .Nil && name == "to_s") {
+                let key = symbol_id(mut vm, text)
+                return symbol_name_value(mut vm, key)
+            }
+            if recv == .Nil || numeric(recv) { return .String(alloc(mut vm.heap, Cell { text, encoding: .Ascii })) }
             return string_value(mut vm.heap, text)
         },
         "nil?" => { return boolean(recv == .Nil) },

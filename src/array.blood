@@ -1,21 +1,5 @@
 namespace blood_ruby
 
-priv fn join_array(vm: Vm, id: u64, sep: str, mut path: Vec<u64>, mut out: str) -> bool {
-    if path.len() >= 96 || path.contains(id) { return false }
-    path.push(id)
-    for i in 0..vm.heap.cells[id].items.len() {
-        if i != 0 { out.push(sep) }
-        let item = vm.heap.cells[id].items[i]
-        if item is .Array(other) {
-            if !join_array(vm, other, sep, mut path, mut out) { return false }
-        } else {
-            out.push(show_value(vm, item, false))
-        }
-    }
-    let _ = path.pop() ?? 0
-    true
-}
-
 priv fn flatten_array(vm: Vm, id: u64, depth: i64, mut path: Vec<u64>, mut out: Vec<Value>) -> bool {
     if path.len() >= 96 || path.contains(id) { return false }
     path.push(id)
@@ -266,11 +250,8 @@ priv fn array_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value
             if name == "include?" { .False } else { found }
         },
         "join" => {
-            let sep = show_value(vm, first, false)
-            let path: Vec<u64> = []
-            let text = ""
-            if !join_array(vm, id, sep, mut path, mut text) { return problem(mut vm, "ArgumentError", "recursive array join") }
-            string_value(mut vm.heap, text)
+            if args.len() > 1 { return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)") }
+            join_array(mut vm, id, first)
         },
         "flatten" | "flatten!" | "compact" | "compact!" | "uniq" | "uniq!" | "reverse" | "reverse!" | "sort" | "sort!" => {
             let items: Vec<Value> = []

@@ -92,12 +92,7 @@ priv fn operator_value(mut vm: Vm, op: Op, a: Value, b: Value) -> Value needs { 
     if op == .Mul && a is .Array(id) && !(b is .Int(_)) {
         let sep = if b is .String(_) { b } else { conversion(mut vm, b, "to_str") ?? Value.Nil }
         if vm.signal.kind != .Normal { return .Nil }
-        if sep is .String(s) {
-            let path: Vec<u64> = []
-            let text = ""
-            if !join_array(vm, id, vm.heap.cells[s].text, mut path, mut text) { return problem(mut vm, "ArgumentError", "recursive array join") }
-            return string_value(mut vm.heap, text)
-        }
+        if sep is .String(_) { return join_array(mut vm, id, sep) }
         if sep != .Nil { return problem(mut vm, "TypeError", "to_str must return a String") }
         let count = implicit_int(mut vm, b)
         if vm.signal.kind != .Normal { return .Nil }

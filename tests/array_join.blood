@@ -1,0 +1,73 @@
+namespace blood_ruby
+
+test "Array join conversions, encodings and recursive paths survive hooks and GC" {
+    check_ruby(r##"
+        class JoinPart
+          def initialize(label)
+            @label = label
+          end
+          def to_str
+            $calls << :string
+            return "str" if @label == :str
+            return 3 if @label == :bad
+          end
+          def to_ary
+            $calls << :array
+            return [JoinPart.new(:str), [JoinPart.new(:last), (1..2).to_a]] if @label == :ary
+            return self if @label == :wrong
+          end
+          def to_s
+            $calls << :fallback
+            GC.start
+            "last"
+          end
+        end
+        $calls = []
+        ary = [JoinPart.new(:ary), JoinPart.new(:str)]
+        p ary.join("|")
+        p $calls
+        p [1, "second", [3,4]] * JoinPart.new(:str)
+        p [nil, "x", "", [], ["a","b"]].join(".")
+        $, = "!"
+        p [[1,2].join(nil), [1,2].join, [1,2].join("-")]
+        $, = nil
+        p [[],["ascii", "b".b], ["ascii".b, "b"],["a".b, "π"],["\xff".b, "a"]].map { |a| a.join.encoding.name }
+        p ["\xff".b,"x".b].join("\x80".b).bytes
+        a = []
+        a << a
+        [[a,nil], [[1],false], [[JoinPart.new(:bad)], nil], [[JoinPart.new(:wrong)],nil], [["\xff".b, "π"],nil]].each do |values,sep|
+          begin
+            values.join(sep)
+          rescue => e
+            p e.class
+          end
+        end
+        "##, "\"str|last|1|2|str\"\n[:string, :string, :array, :string, :string, :array, :fallback, :string]\n\"1strsecondstr3str4\"\n\".x...a.b\"\n[\"1!2\", \"1!2\", \"1-2\"]\n[\"US-ASCII\", \"UTF-8\", \"ASCII-8BIT\", \"UTF-8\", \"ASCII-8BIT\"]\n[255, 128, 120]\nArgumentError\nTypeError\nTypeError\nTypeError\nEncoding::CompatibilityError\n")?
+}
+test "An empty Array skips separator conversion and nil and booleans use ASCII" {
+    check_ruby(r##"
+        v=Object.new
+        def v.to_str
+          puts :sep
+          "#"
+        end
+        p [].join(v)
+        p [1].join(v)
+        begin
+          p [].join(false)
+        rescue => e
+          p e.class
+        end
+        p [nil, false, true].map { |a| [a.to_s.encoding.name, [a].join.encoding.name] }
+        p [nil, false, true].map { |a| [a, "word"].join.encoding.name }
+        "##, "\"\"\nsep\n\"1\"\n\"\"\n[[\"US-ASCII\", \"US-ASCII\"], [\"US-ASCII\", \"US-ASCII\"], [\"US-ASCII\", \"US-ASCII\"]]\n[\"US-ASCII\", \"US-ASCII\", \"US-ASCII\"]\n")?
+}
+test "Nil and boolean string conversions share the frozen name but nil inspect is mutable" {
+    check_ruby(r##"
+        [nil,true,false].each do |item|
+          p [item.to_s, item.to_s.encoding.name, item.to_s.frozen?, item.to_s.equal?(item.to_s)]
+          p [item.inspect, item.inspect.encoding.name, item.inspect.frozen?, item.inspect.equal?(item.inspect)]
+        end
+        p [nil.to_s.equal?(:"".name), true.to_s.equal?(:true.name), false.to_s.equal?(:false.name)]
+        "##, "[\"\", \"US-ASCII\", true, true]\n[\"nil\", \"US-ASCII\", false, false]\n[\"true\", \"US-ASCII\", true, true]\n[\"true\", \"US-ASCII\", true, true]\n[\"false\", \"US-ASCII\", true, true]\n[\"false\", \"US-ASCII\", true, true]\n[true, true, true]\n")?
+}
