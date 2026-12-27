@@ -16,6 +16,35 @@ module BloodRuby
       end
     end
 
+    if RUBY_ENGINE == "blood-ruby" && respond_to?(:shallow_keys)
+      module QueryMethods
+        def to_query(key)
+          name = key.to_param
+          unless String === name && name.instance_of?(String)
+            return "#{CGI.escape(name)}=#{CGI.escape(to_param.to_s)}"
+          end
+          # to_param may edit the original key before returning its value.
+          name = name.dup unless name.frozen?
+          value = to_param.to_s
+          BloodRuby::Inflector.query_pair(name, value) || "#{CGI.escape(name)}=#{CGI.escape(value)}"
+        end
+      end
+
+      module HashMethods
+        def stringify_keys
+          BloodRuby::Inflector.shallow_keys(self, false) || super
+        end
+
+        def symbolize_keys
+          BloodRuby::Inflector.shallow_keys(self, true) || super
+        end
+
+        def deep_dup
+          BloodRuby::Inflector.duplicate_hash(self) || super
+        end
+      end
+    end
+
     module StringMethods
       DEFAULT = Object.new.freeze
       private_constant :DEFAULT

@@ -30,6 +30,7 @@ module BloodRuby
       attach_function :bru_tidy_bytes, transform + [:uint8], :int64
       attach_function :bru_indent, transform + [:int64, :uint8], :int64
       attach_function :bru_remove, transform + input, :int64
+      attach_function :bru_query_pair, transform + input, :int64
       attach_function :bru_html_escape_once, transform, :int64
       attach_function :bru_dasherize, transform, :int64
       attach_function :bru_truncate, transform + [:int64], :int64
@@ -65,6 +66,16 @@ module BloodRuby
         return unless Hash === input
         result = copy_keys(input, symbols, 0)
         result unless UNSUPPORTED.equal?(result)
+      end
+
+      def query_pair(key, value)
+        name = snapshot(key)
+        field = snapshot(value)
+        return unless name && field
+        capacity = name.bytesize + field.bytesize + 64
+        return if capacity > 0x7fff_ffff
+        pair = with_buffer(:bru_query_pair, name, name.bytesize, capacity, field, field.bytesize)
+        pair&.force_encoding(Encoding::UTF_8)
       end
 
       def tidy_bytes(word, force)
@@ -342,6 +353,7 @@ module BloodRuby
                when :bru_truncate then Native.bru_truncate(s, n, buffer, capacity, a)
                when :bru_html_escape_once then Native.bru_html_escape_once(s, n, buffer, capacity)
                when :bru_dasherize then Native.bru_dasherize(s, n, buffer, capacity)
+               when :bru_query_pair then Native.bru_query_pair(s, n, buffer, capacity, a, b)
                when :bru_remove then Native.bru_remove(s, n, buffer, capacity, a, b)
                when :bru_inflect_number then Native.bru_inflect_number(s, n, buffer, capacity, a, b)
                when :bru_underscore then Native.bru_underscore(s, n, buffer, capacity)
@@ -359,8 +371,10 @@ module BloodRuby
         return unless Native.bru_last_trap_code.zero? && size >= 0
         if size > capacity
           # The private snapshot makes the reported length exact on retry.
-          return unless capacity == n + 128 && size <= 0x7fff_ffff
+          first = operation == :bru_query_pair ? n + b + 64 : n + 128
+          return unless capacity == first && size <= 0x7fff_ffff
           bound = case operation
+                  when :bru_query_pair then (n + b) * 3 + 1
                   when :bru_tidy_bytes then n * 3
                   when :bru_indent then n * (a + 1)
                   when :bru_json_escape, :bru_html_escape_once then n * 6

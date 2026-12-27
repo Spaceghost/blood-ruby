@@ -10,6 +10,8 @@ require "active_support/inflector"
 require "active_support/multibyte/unicode"
 require "active_support/core_ext/object/blank"
 require "active_support/core_ext/hash/keys"
+require "active_support/core_ext/object/deep_dup"
+require "active_support/core_ext/object/to_query"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/inflections"
 require "active_support/core_ext/string/indent"
@@ -51,7 +53,17 @@ string_issues = issues.map do |title, field, model|
     "fields" => [{ "name" => field, "values" => [title, nil] }, { "name" => "priority", "value" => 3 }],
     "labels" => { "雪" => "ruby" } }
 end
+flat_strings = subjects.each_with_index.map do |title, i|
+  fields.each_with_index.to_h { |field, j| [field, j.zero? ? title : values[(i + j) % values.size]] }
+end
+flat_symbols = flat_strings.map { |row| row.to_h { |name, value| [name.to_sym, value] } }
 jobs = {
+  "stringify_keys" => [flat_symbols, ->(h) { h.stringify_keys }],
+  "symbolize_keys" => [flat_strings, ->(h) { h.symbolize_keys }],
+  "deep_dup" => [symbol_issues, ->(h) { h.deep_dup }],
+  "to_query" => [symbol_issues, ->(h) { h.to_query }],
+  "to_query_flat" => [flat_symbols, ->(h) { h.to_query }],
+  "to_query_namespace" => [string_issues, ->(h) { h.to_query("issues[]") }],
   "deep_stringify_keys" => [symbol_issues, ->(h) { h.deep_stringify_keys }],
   "deep_symbolize_keys" => [string_issues, ->(h) { h.deep_symbolize_keys }],
   "pluralize" => [models, ->(s) { s.pluralize }],
@@ -137,6 +149,9 @@ jobs.to_a.shuffle(random: Random.new(Integer(ENV.fetch("ORDER_SEED", "7157")))).
   abort "empty #{key} workload" if inputs.empty?
   before = digest(inputs)
   expected = digest(inputs.map(&op))
+  abort "wrong flat strings" if key == "stringify_keys" && digest(flat_strings) != expected
+  abort "wrong flat symbols" if key == "symbolize_keys" && digest(flat_symbols) != expected
+  abort "wrong duplicate" if key == "deep_dup" && before != expected
   if key == "deep_stringify_keys" || key == "deep_symbolize_keys"
     reference = key == "deep_stringify_keys" ? string_issues : symbol_issues
     abort "wrong keys from #{key}" unless digest(reference) == expected

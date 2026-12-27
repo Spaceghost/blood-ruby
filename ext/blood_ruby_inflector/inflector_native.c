@@ -571,6 +571,7 @@ struct key_copy {
     VALUE result;
     int symbols;
     unsigned depth;
+    int shallow;
 };
 
 static VALUE copy_keys(VALUE input, int symbols, unsigned depth);
@@ -592,7 +593,7 @@ static int copy_pair(VALUE key, VALUE value, VALUE arg)
         goto fallback;
     }
 
-    VALUE child = copy_keys(value, state->symbols, state->depth + 1);
+    VALUE child = state->shallow ? value : copy_keys(value, state->symbols, state->depth + 1);
     if (child == Qundef)
         goto fallback;
     rb_hash_aset(state->result, key, child);
@@ -607,7 +608,7 @@ static VALUE copy_keys(VALUE input, int symbols, unsigned depth)
     if (RB_TYPE_P(input, T_HASH)) {
         if (depth >= 48 || RBASIC_CLASS(input) != rb_cHash)
             return Qundef;
-        struct key_copy state = {rb_hash_new(), symbols, depth};
+        struct key_copy state = {rb_hash_new(), symbols, depth, 0};
         rb_hash_foreach(input, copy_pair, (VALUE)&state);
         return state.result;
     }
@@ -656,6 +657,211 @@ static VALUE deep_keys(VALUE self, VALUE input, VALUE symbols)
     return result == Qundef ? Qnil : result;
 }
 
+/* Rails interpolates both escaped components into a UTF-8 string.
+ * Encode directly from byte snapshots. The output buffer never overlaps
+ * either input, and every borrow ends before Ruby code or GC can run. */
+static ID id_to_param, id_to_s;
+static VALUE query_methods;
+
+static int query_text(VALUE object)
+{
+    return plain_string(object) && supported(rb_enc_get_index(object)) &&
+           RSTRING_LEN(object) <= INT32_MAX;
+}
+
+/* saved is either NULL or a key snapshot on the caller's stack. Never
+ * keep a pointer into a Ruby string across an allocation. */
+static VALUE encoded_pair(VALUE key, const uint8_t *saved, long k, VALUE value)
+{
+    uint8_t bytes[512];
+    long n = RSTRING_LEN(value);
+    int64_t size = bru_query_pair(saved ? saved : (const uint8_t *)RSTRING_PTR(key), k,
+                                   bytes, sizeof(bytes), (const uint8_t *)RSTRING_PTR(value), n);
+    if (bru_last_trap_code() || size < 1 || size > LONG_MAX ||
+        size > 3 * ((int64_t)k + n) + 1)
+        return Qnil;
+    if (size <= (int64_t)sizeof(bytes))
+        return rb_utf8_str_new((const char *)bytes, (long)size);
+    VALUE answer = rb_utf8_str_new(NULL, (long)size);
+    if ((!saved && k != RSTRING_LEN(key)) || n != RSTRING_LEN(value))
+        return Qnil;
+    int64_t written = bru_query_pair(saved ? saved : (const uint8_t *)RSTRING_PTR(key), k,
+                                     (uint8_t *)RSTRING_PTR(answer), size,
+                                     (const uint8_t *)RSTRING_PTR(value), n);
+    if (bru_last_trap_code() || written != size)
+        return Qnil;
+    RB_GC_GUARD(key);
+    RB_GC_GUARD(value);
+    return answer;
+}
+
+static VALUE query_pair(VALUE self, VALUE key, VALUE value)
+{
+    if (!query_text(key) || !query_text(value))
+        return Qnil;
+    return encoded_pair(key, NULL, RSTRING_LEN(key), value);
+}
+
+static VALUE cgi_escape(VALUE text)
+{
+    VALUE cgi = rb_const_get(rb_cObject, rb_intern("CGI"));
+    return rb_funcallv_public(cgi, rb_intern("escape"), 1, &text);
+}
+
+static VALUE scalar_to_query(VALUE self, VALUE key)
+{
+    /* Custom query encoders still own their methods. Keep the conversion
+     * order of Object#to_query, even when to_param changes a mutable key. */
+    VALUE name = rb_funcallv_public(key, id_to_param, 0, NULL);
+    uint8_t saved[256];
+    long len = -1;
+    VALUE first = Qnil;
+    if (query_text(name) && rb_enc_get_index(name) != rb_ascii8bit_encindex() &&
+        RSTRING_LEN(name) <= (long)sizeof(saved)) {
+        len = RSTRING_LEN(name);
+        memcpy(saved, RSTRING_PTR(name), (size_t)len);
+    } else {
+        first = cgi_escape(name);
+    }
+    VALUE param = rb_funcallv(self, id_to_param, 0, NULL);
+    VALUE value = rb_funcallv_public(param, id_to_s, 0, NULL);
+    if (len >= 0) {
+        if (query_text(value)) {
+            VALUE pair = encoded_pair(Qnil, saved, len, value);
+            if (!NIL_P(pair))
+                return pair;
+        }
+        first = cgi_escape(rb_utf8_str_new((const char *)saved, len));
+    }
+    /* Let the running Ruby interpolate uncommon encodings. Its rules
+     * changed in 4.1. Never repeat a user-defined to_param callback. */
+    return rb_funcall(query_methods, rb_intern("join_escaped"), 2, first, cgi_escape(value));
+}
+
+/* Build Rails' parameter groups under the GVL. Keep each nested value's
+ * to_query dispatch, including application-defined encoders, nil behavior
+ * and escaped bytes. Only siblings at the same hash level are sorted. */
+static ID id_to_query, id_empty, id_include;
+struct query_group { VALUE parts, base, prefix; };
+
+static int query_entry(VALUE key, VALUE value, VALUE context)
+{
+    struct query_group *group = (struct query_group *)context;
+    if ((RB_TYPE_P(value, T_HASH) || RB_TYPE_P(value, T_ARRAY)) &&
+        RTEST(rb_funcallv_public(value, id_empty, 0, NULL)))
+        return ST_CONTINUE;
+
+    VALUE name = key;
+    if (RTEST(group->base)) {
+        /* Interpolation resolves the key before concatenating. A callback
+         * can mutate the namespace between entries or during key.to_s. */
+        VALUE part = rb_obj_as_string(key);
+        if (RTEST(group->prefix)) {
+            name = rb_str_dup(group->prefix);
+        } else {
+            name = rb_str_dup(group->base);
+            rb_str_cat(name, "[", 1);
+        }
+        rb_str_append(name, part);
+        rb_str_cat(name, "]", 1);
+    }
+    VALUE item = rb_funcallv_public(value, id_to_query, 1, &name);
+    if (RTEST(item))
+        rb_ary_push(group->parts, item);
+    return ST_CONTINUE;
+}
+
+static VALUE hash_to_query(int argc, VALUE *argv, VALUE self)
+{
+    VALUE name;
+    rb_scan_args(argc, argv, "01", &name);
+    if (!RB_TYPE_P(self, T_HASH) || RBASIC_CLASS(self) != rb_cHash ||
+        (RTEST(name) && (!plain_string(name) || rb_enc_get_index(name) != rb_utf8_encindex())))
+        return rb_call_super(argc, argv);
+
+    struct query_group group = {rb_ary_new_capa(RHASH_SIZE(self)), name, Qnil};
+    if (RTEST(name) && RB_OBJ_FROZEN(name)) {
+        group.prefix = rb_str_dup(name);
+        rb_str_cat(group.prefix, "[", 1);
+    }
+    rb_hash_foreach(self, query_entry, (VALUE)&group);
+    if (RARRAY_LEN(group.parts) > 1) {
+        VALUE brackets = rb_utf8_str_new_cstr("[]");
+        if (!RTEST(name) || !RTEST(rb_funcallv_public(name, id_include, 1, &brackets)))
+            rb_ary_sort_bang(group.parts);
+    }
+    return rb_ary_join(group.parts, rb_utf8_str_new_cstr("&"));
+}
+
+static VALUE array_to_query(VALUE self, VALUE name)
+{
+    if (!RB_TYPE_P(self, T_ARRAY) || RBASIC_CLASS(self) != rb_cArray ||
+        (!SYMBOL_P(name) && (!plain_string(name) || rb_enc_get_index(name) != rb_utf8_encindex())))
+        return rb_call_super(1, &name);
+    VALUE prefix = rb_utf8_str_new_cstr("");
+    rb_str_append(prefix, rb_obj_as_string(name));
+    rb_str_append(prefix, rb_utf8_str_new_cstr("[]"));
+    if (!RARRAY_LEN(self))
+        return rb_funcallv_public(Qnil, id_to_query, 1, &prefix);
+    VALUE parts = rb_ary_new_capa(RARRAY_LEN(self));
+    for (long i = 0; i < RARRAY_LEN(self); ++i) {
+        VALUE value = rb_ary_entry(self, i);
+        rb_ary_push(parts, rb_funcallv_public(value, id_to_query, 1, &prefix));
+    }
+    return rb_ary_join(parts, rb_utf8_str_new_cstr("&"));
+}
+
+/* Keep the hash's own copy semantics (identity comparison, default
+ * proc and instance variables). Dispatch deep_dup for every child so a
+ * custom implementation runs once, even after the adapter is installed. */
+static ID id_deep_dup;
+
+static int duplicate_pair(VALUE key, VALUE value, VALUE result)
+{
+    if (!SYMBOL_P(key) && !RB_TYPE_P(key, T_STRING)) {
+        rb_hash_delete(result, key);
+        key = rb_funcallv_public(key, id_deep_dup, 0, NULL);
+    }
+    VALUE child = rb_funcallv_public(value, id_deep_dup, 0, NULL);
+    rb_hash_aset(result, key, child);
+    return ST_CONTINUE;
+}
+
+static VALUE hash_deep_dup(VALUE self)
+{
+    if (!RB_TYPE_P(self, T_HASH) || RBASIC_CLASS(self) != rb_cHash ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("each_pair")) ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("[]=")) ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("delete")) ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("dup")))
+        return rb_call_super(0, NULL);
+    VALUE result = rb_obj_dup(self);
+    rb_hash_foreach(self, duplicate_pair, result);
+    return result;
+}
+
+static VALUE hash_shallow_keys(VALUE self, int symbols)
+{
+    if (!RB_TYPE_P(self, T_HASH) || RBASIC_CLASS(self) != rb_cHash ||
+        !rb_method_basic_definition_p(rb_cHash, rb_intern("transform_keys")) ||
+        !rb_method_basic_definition_p(rb_cString, symbols ? rb_intern("to_sym") : rb_intern("to_s")) ||
+        !core_symbol_method(symbols ? rb_intern("to_sym") : rb_intern("name")))
+        return rb_call_super(0, NULL);
+    struct key_copy state = {rb_hash_new(), symbols, 0, 1};
+    rb_hash_foreach(self, copy_pair, (VALUE)&state);
+    return state.result == Qundef ? rb_call_super(0, NULL) : state.result;
+}
+
+static VALUE hash_stringify_keys(VALUE self)
+{
+    return hash_shallow_keys(self, 0);
+}
+
+static VALUE hash_symbolize_keys(VALUE self)
+{
+    return hash_shallow_keys(self, 1);
+}
+
 RUBY_FUNC_EXPORTED void Init_inflector_native(void)
 {
     VALUE base = rb_define_module("BloodRuby");
@@ -685,6 +891,24 @@ RUBY_FUNC_EXPORTED void Init_inflector_native(void)
     rb_define_singleton_method(mod, "strip_heredoc", strip_heredoc, 1);
     rb_define_singleton_method(mod, "xml_name", xml_name, 1);
     rb_define_singleton_method(mod, "xml_name_escape", escape_xml, 1);
+
+    id_deep_dup = rb_intern("deep_dup");
+    VALUE hashes = rb_define_module_under(mod, "HashMethods");
+    id_to_param = rb_intern("to_param");
+    id_to_s = rb_intern("to_s");
+    rb_define_singleton_method(mod, "query_pair", query_pair, 2);
+    query_methods = rb_define_module_under(mod, "QueryMethods");
+    rb_global_variable(&query_methods);
+    rb_define_method(query_methods, "to_query", scalar_to_query, 1);
+    id_to_query = rb_intern("to_query");
+    id_empty = rb_intern("empty?");
+    id_include = rb_intern("include?");
+    VALUE arrays = rb_define_module_under(mod, "ArrayMethods");
+    rb_define_method(arrays, "to_query", array_to_query, 1);
+    rb_define_method(hashes, "to_query", hash_to_query, -1);
+    rb_define_method(hashes, "deep_dup", hash_deep_dup, 0);
+    rb_define_method(hashes, "stringify_keys", hash_stringify_keys, 0);
+    rb_define_method(hashes, "symbolize_keys", hash_symbolize_keys, 0);
 
     VALUE strings = rb_define_module_under(mod, "StringMethods");
     rb_define_method(strings, "indent", string_indent, -1);

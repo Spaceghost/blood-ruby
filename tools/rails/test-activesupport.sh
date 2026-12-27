@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the same eight upstream test files with Rails alone and with the
+# Run the same ten upstream test files with Rails alone and with the
 # locally installed adapter. No Rails sources are patched or vendored.
 set -euo pipefail
 case ${1:-} in
@@ -59,6 +59,8 @@ EOF
           require "core_ext/object/blank_test"
           require "core_ext/erb_util_test"
           require "core_ext/hash_ext_test"
+          require "core_ext/object/deep_dup_test"
+          require "core_ext/object/to_query_test"
           require "hash_with_indifferent_access_test"
           require "multibyte_chars_test"
           require "multibyte_proxy_test"

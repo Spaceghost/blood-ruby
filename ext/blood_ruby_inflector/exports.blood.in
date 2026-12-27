@@ -124,3 +124,8 @@ pub fn bru_truncate_bytes(input: [u8], mut out: [u8], limit: i64) -> i64 {
 
 // The package entry is empty. The C ABI exports are the library's roots.
 pub fn main() {}
+
+@export("bru_query_pair")
+pub fn bru_query_pair(key: [u8], mut out: [u8], value: [u8]) -> i64 {
+    query_pair_text(key, mut out, value)
+}

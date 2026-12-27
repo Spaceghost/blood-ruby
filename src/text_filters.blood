@@ -678,3 +678,42 @@ test "Rails XML names preserve safe input and use one underscore per invalid sca
     assert xml_name_text(" \t　", mut out) == -1
     assert xml_name_text("a∶", mut out[..1]) == -1
 }
+
+// Form encoding for the two parts of ActiveSupport's scalar to_query.
+// Operate on bytes, including NUL and malformed UTF-8. A short buffer only
+// receives the prefix, and the return value is always the full byte count.
+priv fn query_part(input: [u8], mut out: [u8], start: u64) -> u64 {
+    let hex = "0123456789ABCDEF"
+    let pos = start
+    for ch in input {
+        if inf_upper(ch) || inf_lower(ch) || inf_digit(ch) || (ch is '-' | '_' | '.' | '~' | ' ') {
+            if pos < out.len() { out[pos] = if ch == ' ' { '+' } else { ch } }
+            pos += 1
+        } else {
+            if pos+2 < out.len() {
+                out[pos] = '%'
+                out[pos+1] = hex.byte((ch >> 4).to_u64())
+                out[pos+2] = hex.byte((ch & 15).to_u64())
+            }
+            pos += 3
+        }
+    }
+    pos
+}
+
+priv fn query_pair_text(key: [u8], mut out: [u8], value: [u8]) -> i64 {
+    if key.len() > 0x7fffffff || value.len() > 0x7fffffff { return -1 }
+    let end_key = query_part(key, mut out, 0)
+    if end_key < out.len() { out[end_key] = '=' }
+    query_part(value, mut out, end_key+1).to_i64()
+}
+
+test "form pairs escape raw bytes and report their exact output size" {
+    let bytes: Vec<u8> = [0, 255, ' ', '+', '/', '~']
+    let out: Vec<u8> = []
+    let n = query_pair_text("items[雪]", mut out, bytes)
+    out.resize_u8(n.to_u64(), 0)
+    assert query_pair_text("items[雪]", mut out, bytes) == n
+    assert std.bytes.to_str(out)? == "items%5B%E9%9B%AA%5D=%00%FF+%2B%2F~"
+    assert query_pair_text("", mut out, "") == 1 && out[0] == '='
+}

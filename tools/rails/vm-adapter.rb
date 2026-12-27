@@ -5,8 +5,13 @@
 gem "activesupport", "7.2.4" if RUBY_ENGINE == "ruby" && !defined?(Bundler)
 require "cgi"
 require "erb"
+# I18n's map defaults write through the same map. The synchronized
+# concurrent-ruby fallback needs a non-locking default callback on this VM.
+require "blood_ruby/concurrent_map" if RUBY_ENGINE == "blood-ruby"
 require "active_support/inflector"
 require "active_support/core_ext/hash/keys"
+require "active_support/core_ext/object/deep_dup"
+require "active_support/core_ext/object/to_query"
 require "active_support/core_ext/string/inflections"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/string/strip"
@@ -30,6 +35,12 @@ def observe
   record :humanize, inflector.humanize("author_id")
   record :titleize, inflector.titleize("last_assigned_to")
   record :parameterize, inflector.parameterize("Patch #142 / Reopen")
+  record :composing, inflector.transliterate("Cafe\u0301 déjà vu")
+  record :decomposed, "A\u030Angstro\u0308m · Café".parameterize
+  record :locale_letters, "Øresund Straße".parameterize(separator: "_", preserve_case: true)
+  record :fallback, inflector.transliterate("é語한", "!!")
+  record :gb, inflector.transliterate("Crème 語".encode("GB18030")).encode("UTF-8")
+  record :hangul, "\u1100\u1161\u11A8".unicode_normalize
   unicode = ActiveSupport::Multibyte::Unicode
   ascii = "Issue 42".dup
   raise "ASCII copy" unless unicode.tidy_bytes(ascii).equal?(ascii)
@@ -79,6 +90,17 @@ def observe
   symbols = source.deep_symbolize_keys
   raise "lost nested value" unless strings["rows"][0]["label"].equal?(leaf) && symbols[:rows][0][:label].equal?(leaf)
   raise "changed source" unless source.size == 3 && !source[:rows].equal?(strings["rows"])
+  flat = source.stringify_keys
+  raise "shared shallow value lost" unless flat["rows"].equal?(source[:rows])
+  record :shallow_string, flat["id"]
+  record :shallow_symbol, source.symbolize_keys[:id]
+  duplicate = source.deep_dup
+  raise "shared nested copy" if duplicate[:rows].equal?(source[:rows])
+  duplicate[:rows][0]["label"] << "!"
+  record :duplicated, duplicate[:rows][0]["label"]
+  record :untouched, leaf
+  record :query, { labels: ["snow + 雪", nil, "queued"], count: 4, empty: [] }.to_query
+  record :query_namespace, { tag: "group[]", sort: [{ z: 3, b: nil }] }.to_query("items")
   record :key_collision, strings["id"]
   record :symbol_collision, symbols[:id]
   record :unicode_key, symbols[:rows][1][:"雪"]
@@ -92,8 +114,10 @@ if ARGV[0] == "adapter"
   adapter = BloodRuby::ActiveSupport
   raise "missing adapter" unless adapter.enabled?(:pluralize) && adapter.enabled?(:squish)
   adapter.install!(*adapter::METHODS)
-  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml]).size == 25 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
+  raise "incomplete installation" unless (adapter::METHODS - [:unwrapped_html_escape, :yaml]).size == 29 && adapter::METHODS.all? { |m| adapter.enabled?(m) }
   raise "missing key override" unless Hash.instance_method(:deep_stringify_keys).owner == adapter::FastKeys
+  raise "missing shallow override" unless Hash.instance_method(:stringify_keys).owner == adapter::FastHash
+  raise "missing query override" unless Object.instance_method(:to_query).owner == adapter::FastQuery
   raise "missing Unicode override" unless ActiveSupport::Multibyte::Unicode.method(:tidy_bytes).owner == adapter::FastUnicode
   raise "missing string override" unless "".method(:squish).owner == adapter::FastStrings
   raise "missing naming override" unless ActiveSupport::Inflector.method(:pluralize).owner == adapter::FastMethods

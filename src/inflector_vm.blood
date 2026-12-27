@@ -11,7 +11,7 @@ priv fn require_inflector(mut vm: Vm) -> Value {
         "same_rules?", "tidy_bytes", "indent", "blank?", "squish", "strip_heredoc", "underscore", "camelize",
         "humanize", "titleize", "parameterize", "dasherize", "inflect_number", "truncate",
         "truncate_words", "truncate_bytes", "truncate_with", "truncate_words_with", "truncate_bytes_with",
-        "deep_keys", "remove", "xml_name", "xml_name_escape", "json_escape", "html_escape_once",
+        "deep_keys", "shallow_keys", "duplicate_hash", "query_pair", "remove", "xml_name", "xml_name_escape", "json_escape", "html_escape_once",
     ]
     for name in methods {
         let id = symbol_id(mut vm, name)
@@ -83,7 +83,7 @@ priv fn inflector_truncate_with(mut vm: Vm, name: str, id: u64, args: [Value]) -
 // Ordinary hashes with String/Symbol keys can be rebuilt without calling
 // Ruby code for each pair. Defer whole operations on custom containers or
 // keys to Rails. Do not hold heap references across allocation or interning.
-priv fn inflector_deep_keys(mut vm: Vm, node: Value, symbols: bool, depth: u64) -> Option<Value> {
+priv fn inflector_keys(mut vm: Vm, node: Value, symbols: bool, deep: bool, depth: u64) -> Option<Value> {
     if !(node is .Hash(_) | .Array(_)) { return .Some(node) }
     let src = cell_id(node)
     if depth >= 48 || vm.heap.cells[src].klass != 0 || vm.heap.cells[src].singleton != NO_SLOT {
@@ -94,7 +94,7 @@ priv fn inflector_deep_keys(mut vm: Vm, node: Value, symbols: bool, depth: u64) 
         let entries: Vec<Value> = []
         for i in 0..n {
             let value = vm.heap.cells[src].items[i]
-            let .Some(child) = inflector_deep_keys(mut vm, value, symbols, depth+1) else { return .None }
+            let .Some(child) = inflector_keys(mut vm, value, symbols, true, depth+1) else { return .None }
             entries.push(child)
         }
         return .Some(array_value(mut vm.heap, entries))
@@ -112,18 +112,69 @@ priv fn inflector_deep_keys(mut vm: Vm, node: Value, symbols: bool, depth: u64) 
             }
             if symbols { key = intern_string(mut vm, s) }
         } else { return .None }
-        let .Some(child) = inflector_deep_keys(mut vm, value, symbols, depth+1) else { return .None }
+        let child = value
+        if deep {
+            let .Some(copy) = inflector_keys(mut vm, value, symbols, true, depth+1) else { return .None }
+            child = copy
+        }
         dict_put(mut vm.heap, dst, key, child)
         i += 2
     }
     .Some(.Hash(dst))
 }
 
-priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value {
-    if name == "deep_keys" {
+// Duplicate the hash table once, preserving its default and key identity.
+// Check all keys before the first callback. Returning nil after invoking
+// a user hook would cause Rails to run that hook again on fallback.
+priv fn duplicate_hash_values(mut vm: Vm, src: u64) -> Value needs { RubyRuntime } {
+    if vm.heap.cells[src].klass != 0 || vm.heap.cells[src].singleton != NO_SLOT { return .Nil }
+    let n = vm.heap.cells[src].items.len()
+    let i: u64 = 0
+    while i < n {
+        if !(vm.heap.cells[src].items[i] is .Symbol(_) | .String(_)) { return .Nil }
+        i += 2
+    }
+    let .Hash(dst) = duplicate(mut vm, .Hash(src), false) else { return .Nil }
+    let top = vm.roots.len()
+    vm.roots.push(.Hash(dst))
+    i = 1
+    while i < n {
+        let current = vm.heap.cells[dst].items[i]
+        let copy = send_named(mut vm, current, "deep_dup", [])
+        if vm.signal.kind != .Normal { break }
+        vm.heap.cells[dst].items[i] = copy
+        i += 2
+    }
+    vm.roots.truncate(top)
+    .Hash(dst)
+}
+
+priv fn inflector_method(mut vm: Vm, k: u64, name: str, args: [Value]) -> Value needs { RubyRuntime } {
+    if name == "query_pair" {
+        if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
+        for part in args {
+            let .String(i) = part else { return .Nil }
+            if vm.heap.cells[i].klass != 0 || vm.heap.cells[i].singleton != NO_SLOT ||
+               !(vm.heap.cells[i].encoding is .Ascii | .Binary | .Utf8) { return .Nil }
+        }
+        let key = string_bytes(vm.heap.cells[cell_id(args[0])])
+        let value = string_bytes(vm.heap.cells[cell_id(args[1])])
+        let buffer: Vec<u8> = []
+        let size = query_pair_text(key, mut buffer, value)
+        if size < 1 || size > 0x7fffffff { return .Nil }
+        buffer.resize_u8(size.to_u64(), 0)
+        if query_pair_text(key, mut buffer, value) != size { return .Nil }
+        return encoded_value(mut vm.heap, buffer, .Utf8)
+    }
+    if name == "duplicate_hash" {
+        if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+        let .Hash(id) = args[0] else { return .Nil }
+        return duplicate_hash_values(mut vm, id)
+    }
+    if name is "deep_keys" | "shallow_keys" {
         if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }
         if !(args[0] is .Hash(_)) { return .Nil }
-        return inflector_deep_keys(mut vm, args[0], truth(args[1]), 0) ?? Value.Nil
+        return inflector_keys(mut vm, args[0], truth(args[1]), name == "deep_keys", 0) ?? Value.Nil
     }
     if name == "same_rules?" {
         if args.len() != 2 { return wrong_count(mut vm, args.len(), 2) }

@@ -24,6 +24,9 @@ module BloodRuby
     METHODS = %i[pluralize singularize dasherize underscore camelize humanize titleize parameterize
                  blank? squish squish! indent indent! strip_heredoc truncate truncate_words truncate_bytes remove remove!
                  tidy_bytes xml_name_escape json_escape html_escape_once deep_stringify_keys deep_symbolize_keys]
+    HASH_METHODS = defined?(Inflector::HashMethods) ? %i[stringify_keys symbolize_keys deep_dup].freeze : [].freeze
+    METHODS.concat(HASH_METHODS)
+    METHODS << :to_query if defined?(Inflector::QueryMethods)
     # The ERB shipped with CRuby 3.1 copies even untouched ASCII strings.
     METHODS << :unwrapped_html_escape if RUBY_ENGINE == "ruby" && !RUBY_VERSION.start_with?("3.1.")
     # Psych 5.2.2 (shipped with CRuby 3.4) unconditionally searches for
@@ -59,6 +62,9 @@ module BloodRuby
     module FastUnicode; end
     module FastStream; end
     module FastKeys; end
+    module FastHash; end
+    module FastArray; end
+    module FastQuery; end
 
     module KeyMethods
       def deep_stringify_keys
@@ -209,11 +215,18 @@ module BloodRuby
         methods.each do |name|
           raise ArgumentError, "unsupported method #{name.inspect}" unless METHODS.include?(name)
         end
-        if methods.intersect?([:deep_stringify_keys, :deep_symbolize_keys])
+        keys = %i[stringify_keys symbolize_keys deep_stringify_keys deep_symbolize_keys]
+        if methods.intersect?(keys)
           require "active_support/core_ext/hash/keys"
-          if RUBY_ENGINE != "blood-ruby" && !standard_keys?
-            methods = methods - [:deep_stringify_keys, :deep_symbolize_keys]
-          end
+          methods = methods - keys if RUBY_ENGINE != "blood-ruby" && !standard_keys?
+        end
+        if methods.include?(:deep_dup)
+          require "active_support/core_ext/object/deep_dup"
+          methods = methods - [:deep_dup] if RUBY_ENGINE != "blood-ruby" && !rails_hash?(:deep_dup, "object/deep_dup")
+        end
+        if methods.include?(:to_query)
+          require "active_support/core_ext/object/to_query"
+          methods = methods - [:to_query] unless RUBY_ENGINE == "blood-ruby" || standard_query?
         end
         English.prepare if methods.intersect?([:pluralize, :singularize])
         require "active_support/multibyte/unicode" if methods.include?(:tidy_bytes)
@@ -230,6 +243,11 @@ module BloodRuby
         end
         select_methods(::ActiveSupport::Inflector.singleton_class, FastMethods, Naming, methods)
         select_methods(Hash, FastKeys, KeyMethods, methods)
+        select_methods(Hash, FastHash, Inflector::HashMethods, methods) unless HASH_METHODS.empty?
+        if defined?(Inflector::QueryMethods)
+          select_methods(Object, FastQuery, Inflector::QueryMethods, methods)
+          select_methods(Array, FastArray, Inflector::ArrayMethods, methods) if defined?(Inflector::ArrayMethods)
+        end
         select_methods(String, FastStrings, Inflector::StringMethods, methods)
         select_methods(defined?(::ERB::Util) && ::ERB::Util.singleton_class, FastXML, Inflector::XMLMethods, methods)
         unicode = methods.include?(:tidy_bytes) && ::ActiveSupport::Multibyte::Unicode.singleton_class
@@ -245,7 +263,7 @@ module BloodRuby
       end
 
       def disable!
-        [FastMethods, FastStrings, FastXML, FastUnicode, FastStream, FastKeys].each do |mod|
+        [FastMethods, FastStrings, FastXML, FastUnicode, FastStream, FastKeys, FastHash, FastArray, FastQuery].each do |mod|
           mod.instance_methods(false).each { |name| mod.remove_method(name) }
         end
         @methods = [].freeze
@@ -277,10 +295,27 @@ module BloodRuby
       private
 
       def standard_keys?
-        %i[deep_transform_keys _deep_transform_keys_in_object deep_stringify_keys deep_symbolize_keys].all? do |name|
-          impl = Hash.instance_method(name)
-          impl = impl.super_method if impl.owner == FastKeys
-          impl && impl.owner == Hash && impl.source_location&.first&.end_with?("/active_support/core_ext/hash/keys.rb")
+        %i[deep_transform_keys _deep_transform_keys_in_object deep_stringify_keys deep_symbolize_keys
+           stringify_keys symbolize_keys].all? { |name| rails_hash?(name, "hash/keys") }
+      end
+
+      def rails_hash?(name, source)
+        impl = Hash.instance_method(name)
+        impl = impl.super_method if impl.owner == FastKeys || impl.owner == FastHash
+        impl && impl.owner == Hash && impl.source_location&.first&.end_with?("/active_support/core_ext/#{source}.rb")
+      rescue NameError
+        false
+      end
+
+      def standard_query?
+        escape = ::CGI.method(:escape)
+        return false unless escape.source_location.nil? &&
+          %w[CGI::Escape CGI::EscapeExt CGI::Util].include?(escape.owner.name)
+        [[Object, FastQuery], [Hash, FastHash], [Array, FastArray]].all? do |klass, mod|
+          method = klass.instance_method(:to_query)
+          method = method.super_method if method.owner == mod
+          method && method.owner == klass &&
+            method.source_location&.first&.end_with?("/active_support/core_ext/object/to_query.rb")
         end
       rescue NameError
         false

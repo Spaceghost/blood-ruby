@@ -9,6 +9,13 @@ tree = { id: 1, "id" => 2, "items" => [{ :"雪" => leaf }, nil, false] }.freeze
 strings = f.deep_keys(tree, false)
 symbols = f.deep_keys(tree, true)
 checks = [
+  [f.query_pair("a[雪]", "+ ×~"), "a%5B%E9%9B%AA%5D=%2B+%C3%97~"],
+  [f.query_pair("x".b, "\xff\x00".b), "x=%FF%00"],
+  [f.query_pair("q", "x".b).encoding, Encoding::UTF_8],
+  [f.query_pair("k" * 300, "/" * 600), "k" * 300 + "=" + "%2F" * 600],
+  [f.query_pair("", ""), "="],
+  [f.query_pair(:name, "plain"), nil],
+  [f.query_pair("plain", Object.new), nil],
   [strings, { "id" => 2, "items" => [{ "雪" => "issue" }, nil, false] }],
   [symbols, { id: 2, items: [{ :"雪" => "issue" }, nil, false] }],
   [symbols[:items].equal?(tree["items"]), false],

@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 from statistics import median
 import subprocess
 import tarfile
@@ -22,6 +23,7 @@ METHODS = ("pluralize", "singularize", "tableize", "classify", "dasherize",
            "json_escape", "unwrapped_html_escape", "html_escape", "present?", "presence",
            "indent", "indent!", "truncate_bytes_unicode",
            "tidy_bytes", "tidy_bytes_unicode", "tidy_bytes_repair", "tidy_bytes_force",
+           "stringify_keys", "symbolize_keys", "deep_dup", "to_query", "to_query_flat", "to_query_namespace",
            "deep_stringify_keys", "deep_symbolize_keys", "issue_card")
 COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize", "camelize"),
               "xml_name_escape_unicode": ("xml_name_escape",),
@@ -32,6 +34,7 @@ COMPOSITES = {"tableize": ("underscore", "pluralize"), "classify": ("singularize
               "truncate_bytes_unicode": ("truncate_bytes",), "present?": ("blank?",), "presence": ("blank?",),
               "tidy_bytes_repair": ("tidy_bytes",), "tidy_bytes_unicode": ("tidy_bytes",),
               "tidy_bytes_force": ("tidy_bytes",),
+              "to_query_flat": ("to_query",), "to_query_namespace": ("to_query",),
               "html_escape": ("unwrapped_html_escape",), "issue_card": ("parameterize", "truncate_words", "humanize", "camelize", "titleize")}
 LABELS = {"ruby": "CRuby", "jruby": "JRuby", "truffleruby": "TruffleRuby"}
 
@@ -62,6 +65,28 @@ def packaged_files(path):
         return results
 
 
+def checkpoint_config(args, files):
+    """Bind partial runs to the executable, inputs and measurement protocol."""
+    root = args.redmine
+    ruby = Path(shutil.which(args.ruby) or args.ruby).resolve()
+    models = sorted(p.relative_to(root).as_posix() for p in (root / "app/models").rglob("*.rb"))
+    tables = sorted(p.name for p in (root / "test/fixtures").glob("*.yml"))
+    return {
+        "driver": digest(Path(__file__)), "suite": digest(ROOT / "tools/benchmark-components.rb"),
+        "binary": digest(ruby), "cpu": os.uname().machine, "affinity": args.cpus,
+        "issues": digest(root / "test/fixtures/issues.yml"), "models": models, "tables": tables,
+        "archives": {name: digest(ROOT / "pkg/components" / name) for name in files},
+        "settings": {k: getattr(args, k) for k in ("version", "pairs", "calls", "warmup", "rounds", "all")},
+    }
+
+
+def save_checkpoint(path, config, samples):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
+        json.dump({"config": config, "samples": samples}, tmp)
+    os.replace(tmp.name, path)
+
+
 def run(args):
     check(args.pairs >= 2 and args.pairs % 2 == 0, "Use an even number of pairs")
     check(min(args.warmup, args.calls, args.rounds) > 0, "All counts must be positive")
@@ -73,19 +98,40 @@ def run(args):
           "Use installed gems in a clean environment")
     files = {p.name: packaged_files(p) for p in (ROOT / "pkg/components").glob("blood-ruby-*.gem")}
     env["COMPONENT_FILES"] = json.dumps({name: list(entries) for name, entries in files.items()})
+    saved = []
+    if args.checkpoint:
+        check(args.output.resolve() != args.checkpoint.resolve(), "Use a separate checkpoint file")
+        config = checkpoint_config(args, files)
+        if args.checkpoint.exists():
+            state = json.loads(args.checkpoint.read_text())
+            check(state["config"] == config, "Benchmark inputs changed. Start a fresh checkpoint")
+            saved = state["samples"]
+            check(len(saved) <= 2 * args.pairs, "Too many saved samples")
+    resumed = len(saved)
+    if args.limit is not None:
+        check(args.checkpoint and args.limit > 0, "--limit needs a checkpoint and a positive process count")
     with tempfile.TemporaryDirectory() as directory:
         for index in range(args.pairs):
             env["ORDER_SEED"] = str(7157 + index)
             for mode in modes[::1 if index % 2 == 0 else -1]:
                 path = Path(directory) / f"{mode}-{index}.json"
-                print(f"Pair {index + 1}/{args.pairs} · {mode}", flush=True)
-                subprocess.run(["taskset", "-c", args.cpus, args.ruby, "tools/benchmark-components.rb",
-                                str(args.redmine.resolve()), mode, str(path)], env=env, check=True, cwd=ROOT)
-                sample = json.loads(path.read_text())
+                if len(runs) < resumed:
+                    sample = saved[len(runs)]
+                else:
+                    if args.limit and len(runs) - resumed >= args.limit:
+                        print(f"Saved {len(runs)} of {2 * args.pairs} processes. Resume with the same checkpoint")
+                        return
+                    print(f"Pair {index + 1}/{args.pairs} · {mode}", flush=True)
+                    subprocess.run(["taskset", "-c", args.cpus, args.ruby, "tools/benchmark-components.rb",
+                                    str(args.redmine.resolve()), mode, str(path)], env=env, check=True, cwd=ROOT)
+                    sample = json.loads(path.read_text())
                 check(sample["mode"] == mode and sample["active_support"] == args.version, "Unexpected mode or Rails")
                 expected = {name: files[name] for name in sample["gems"]}
-                check(sample.pop("installed") == expected, "Installed component differs from the release package")
-                runs.append(sample)
+                check(sample["installed"] == expected, "Installed component differs from the release package")
+                if args.checkpoint and len(runs) >= resumed:
+                    saved.append(sample)
+                    save_checkpoint(args.checkpoint, config, saved)
+                runs.append({key: value for key, value in sample.items() if key != "installed"})
     packages = next(x["gems"] for x in runs if x["mode"] != "stock")
     check(len(packages) == 2, "Expected both installed component gems")
     info = {
@@ -234,6 +280,8 @@ if __name__ == "__main__":
     runner.add_argument("--calls", type=int, default=16000)
     runner.add_argument("--rounds", type=int, default=7)
     runner.add_argument("--all", action="store_true", help="explicitly select every adapter method")
+    runner.add_argument("--checkpoint", type=Path, help="save and resume a validated prefix of complete processes")
+    runner.add_argument("--limit", type=int, help="run at most this many new processes with --checkpoint")
     runner.set_defaults(func=run)
     combine = commands.add_parser("report")
     combine.add_argument("inputs", type=Path, nargs="+")
