@@ -457,6 +457,9 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
         vm.heap.cells[cell_id(result)].items[0] = block
         return result
     }
+    if recv is .Hash(_) && (name is "first" | "take" | "drop") {
+        return user_enumerate(mut vm, recv, name, args, .Nil)
+    }
     if (name is "first" | "take" | "drop" | "include?" | "member?") &&
        (recv is .Object(_) || recv is .Class(_)) && object_is_a(vm, recv, vm.enumerable) {
         return user_enumerate(mut vm, recv, name, args, block)

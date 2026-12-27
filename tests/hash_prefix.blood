@@ -1,0 +1,17 @@
+namespace blood_ruby
+
+test "hash first take and drop return ordered pairs through each" {
+    check_ruby(r##"
+        h = {a: 1, b: 2, c: 3}
+        p [h.first, h.first(2), h.take(4), h.drop(1)]
+        p [{ }.first, h.take(0), h.first(1) { raise "ignored" },h.drop(0)]
+        p [h.include?(:a),h.member?([:a,1])]
+        [:first, :take, :drop].each do |method|
+          begin; h.send(method, -1); rescue => error; p [error.class, error.message]; end
+        end
+        class Order < Hash
+          def each; yield 1,3; yield 2,4; end
+        end
+        p [Order.new.first, Order.new.take(2), Order.new.drop(1)]
+        "##, "[[:a, 1], [[:a, 1], [:b, 2]], [[:a, 1], [:b, 2], [:c, 3]], [[:b, 2], [:c, 3]]]\n[nil, [], [[:a, 1]], [[:a, 1], [:b, 2], [:c, 3]]]\n[true, false]\n[ArgumentError, \"attempt to take negative size\"]\n[ArgumentError, \"attempt to take negative size\"]\n[ArgumentError, \"attempt to drop negative size\"]\n[[1, 3], [[1, 3], [2, 4]], [[2, 4]]]\n")?
+}
