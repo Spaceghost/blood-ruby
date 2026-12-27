@@ -17,7 +17,7 @@ const descriptions = {
   parameterize_long: 'Turn six multilingual subjects with decomposed accents into one URL slug.',
   deep_stringify_keys: 'Turn symbol keys into strings inside nested issue fields, arrays, tracker data and labels.',
   deep_symbolize_keys: 'Turn string keys into symbols inside nested issue fields, arrays, tracker data and labels.',
-  issue_card: 'Turn an issue into a slug, a short summary, a field label and a model title. Five string calls, timed together.',
+  issue_card: 'Five calls format an issue’s URL slug, three-word preview, field label and model title. For example, humanize turns assigned_to_id into “Assigned to”.',
   pluralize: 'Make Redmine model paths plural with the default English inflections.',
   singularize: 'Convert plural table names back to singular names.',
   tableize: 'Rails converts constants to table names. The adapter accelerates the calls to underscore and pluralize.',

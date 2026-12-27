@@ -135,7 +135,7 @@ async function render() {
       figure = fixed(sample/stock)+'×'
       caption = `blood-ruby${adapter?' with the adapter':''} took ${fixed(sample,3)} ${scale} ${fresh?'from launch to exit':'per call after warmup'}. CRuby took ${fixed(stock,3)} ${scale}.`
       unit = fresh?'Median ms per process':'Median µs per call'
-      task = 'Workload'
+      task = 'Ruby code'
       if (adapter) {
         const bare = direct[focus]['blood-ruby'][metric]
         caption += ` The standalone VM took ${fixed(bare,3)} ${scale} without the adapter.`
@@ -143,7 +143,7 @@ async function render() {
       rows = Object.entries(direct).filter(([,r])=>r[engine]).map(([key,r])=>
         row(names[key]||key,r.ruby[metric],r[engine][metric],3,true))
       note = 'Time ratio = blood-ruby time / CRuby time. Above 1× means blood-ruby took longer. '+
-        (adapter?'Only workloads measured with the adapter are shown. ':'')+
+        (adapter?'Only tests run with the adapter are shown. ':'')+
         (fresh?'Nine timed processes per runtime include parsing and loading the original files.':'18 timed loops per runtime after loading the files and warming up with ten calls.')+
         ' The same Ruby code produced identical answers. CRuby ran with automatic RubyGems loading disabled.'
     }

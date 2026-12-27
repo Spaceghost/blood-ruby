@@ -260,16 +260,18 @@ The Linux x86-64 packages for CRuby and JRuby include compiled code.
 TruffleRuby builds from source. Blood Ruby provides
 `require "blood_ruby/inflector"` directly.
 
-On ActiveSupport 8.1.4.1, a five-call workload built from Redmine issue data
-ran **11.76×** faster on CRuby 4.1.0, **2.77×** on JRuby 10.1.3.1 and
-**2.75×** on TruffleRuby 40.1.1. It generates a slug, summary, label and title.
-On CRuby the nested key workloads ran **4.67×** faster for string keys
+We timed five ActiveSupport 8.1.4.1 calls that format Redmine issue text.
+They make a URL slug, a three-word preview, a field label and a model title.
+For example, `"assigned_to_id".humanize` produces `"Assigned to"`.
+With the gem, the five calls together ran **11.76×** as fast on CRuby 4.1.0,
+**2.77×** on JRuby 10.1.3.1 and **2.75×** on TruffleRuby 40.1.1.
+On CRuby, converting nested hash keys ran **4.67×** as fast for string keys
 and **4.05×** for symbol keys. The JVM defaults leave these calls with Rails.
 
 Long multilingual slugs measured **6.71×** on CRuby, **2.92×** on JRuby
 and **1.13×** on TruffleRuby. Short strings can lose time to the adapter.
 Short multilingual slugs measured 0.80× on JRuby and ASCII-only transliteration
-measured 0.93× on CRuby. [Compare all 56 workloads](results/components.md).
+measured 0.93× on CRuby. [Compare string, hash and array operations](results/components.md).
 
 ```ruby
 "Crème brûlée".parameterize  # => "creme-brulee"
