@@ -11,6 +11,9 @@ bin/
 core
 core.*
 
+# Optional Comrak library
+/ext/commonmarker/target/
+
 # Ruby, Python and comparison outputs
 .bundle/
 vendor/bundle/

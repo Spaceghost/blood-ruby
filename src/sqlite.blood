@@ -1,18 +1,5 @@
 namespace blood_ruby
 
-// Only replace the missing extension required by a supported, active gem.
-// A Ruby implementation earlier in $LOAD_PATH has already had precedence.
-priv fn sqlite_wrapper(features: Features) -> bool {
-    let .Some(variant) = features.catalog.active.lookup("sqlite3") else { return false }
-    for root in features.catalog.roots {
-        if root.name != "sqlite3" || root.variant != variant || root.version != "2.5.0" { continue }
-        for dir in root.paths {
-            if features.loading.contains(std.path.join(dir, "sqlite3.rb")) { return true }
-        }
-    }
-    false
-}
-
 priv fn require_sqlite(mut vm: Vm) -> Value needs { RubyRuntime } {
     if HostFiles.sqlite("version", SqlRequest {}, []).result.status != 0 {
         return problem(mut vm, "LoadError", "sqlite3 requires the system libsqlite3.so.0")

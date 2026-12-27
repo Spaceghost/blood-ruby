@@ -1,0 +1,86 @@
+namespace blood_ruby
+
+priv fn commonmarker_library() -> str {
+    r##"
+# frozen_string_literal: true
+require "json"
+
+module Commonmarker
+  def self.commonmark_to_html(text, options: {}, plugins: {})
+    request = {op: "html", text: text, parse: options, options: options, plugins: plugins}
+    BloodRuby::Commonmarker.__render(JSON.generate(request))
+  end
+
+  def self.commonmark_parse(text, options: {})
+    request = JSON.generate({op: "parse", text: text, parse: options})
+    rows = JSON.parse(BloodRuby::Commonmarker.__render(request))
+    Node.from_rows(request, rows)
+  end
+
+  # Every reference is owned by the Ruby heap. Re-rendering a node
+  # selects its preorder index in a fresh parse of the original source.
+  class Node
+    attr_reader :type, :parent, :first_child, :last_child, :next_sibling, :previous_sibling
+
+    def self.from_rows(request, rows)
+      stack = []
+      rows.each_with_index do |row, index|
+        depth = row[0]
+        parent = depth.zero? ? nil : stack[depth - 1]
+        node = new(request, index, row, parent)
+        parent.__send__(:attach_child, node) if parent
+        stack[depth] = node
+      end
+      stack.first
+    end
+
+    def initialize(request, index, row, parent)
+      @request, @index, @parent = request, index, parent
+      @type, @pos, @data = row[1].to_sym, row[2], row[3] || {}
+    end
+
+    def attach_child(node)
+      if @last_child
+        @last_child.instance_variable_set(:@next_sibling, node)
+        node.instance_variable_set(:@previous_sibling, @last_child)
+      else
+        @first_child = node
+      end
+      @last_child = node
+    end
+    private :attach_child
+
+    def source_position
+      {start_line: @pos[0], start_column: @pos[1], end_line: @pos[2], end_column: @pos[3]}
+    end
+
+    %w[string_content url title fence_info header_level list_type list_start list_tight].each do |key|
+      define_method(key) do
+        raise TypeError, "#{key} unavailable on #{type}" unless @data.key?(key)
+        value = @data[key]
+        key == "list_type" ? value.to_sym : value
+      end
+    end
+
+    def node_to_html(options:, plugins:)
+      render_node("html", options, plugins)
+    end
+
+    def node_to_commonmark(options:, plugins:)
+      render_node("commonmark", options, plugins)
+    end
+
+    private
+
+    def render_node(op, options, plugins)
+      request = JSON.parse(@request)
+      request["op"] = op
+      request["index"] = @index
+      request["options"] = options
+      request["plugins"] = plugins
+      BloodRuby::Commonmarker.__render(JSON.generate(request))
+    end
+  end
+end
+"##
+}

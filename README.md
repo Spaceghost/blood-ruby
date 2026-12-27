@@ -184,6 +184,31 @@ SQL functions, and the backup API remain unsupported.
 The [database check](tools/rails/README.md#database-check) compares this
 gem and Active Record against CRuby in a container with networking off.
 
+### Commonmarker on Linux
+
+The development VM can use Commonmarker 2.3.2's Ruby interface with the
+same Comrak 0.41.0 parser as its upstream extension. Build the optional
+library once with Cargo and a C compiler. The interpreter itself still
+builds without Rust.
+
+```sh
+cargo build --release --locked --manifest-path ext/commonmarker/Cargo.toml
+export BLOOD_RUBY_COMMONMARKER_LIB="$PWD/ext/commonmarker/target/release/libblood_ruby_commonmarker.so"
+blood-ruby gem install commonmarker -v 2.3.2
+blood-ruby -rcommonmarker -e 'puts Commonmarker.to_html("Hello **Ruby**")'
+blood-ruby tools/rails/markdown.rb
+```
+
+Set that absolute path only to a library you trust. With the variable
+unset, Blood Ruby leaves the extension unavailable. The bridge activates
+only while the installed gem is loading. It supports HTML, built-in syntax
+themes and read-only tree traversal. Node rendering reparses the original
+text and selects a node by its position in the traversal. Direct node
+construction, mutation and external theme directories remain unsupported.
+The [comparison](tools/rails/markdown.rb) exercises the renderer with
+Redmine's Markdown options. Rendering alone does not perform Redmine's
+separate HTML sanitization step.
+
 ### Files and standard libraries
 
 `File.read` and `File.write` operate on UTF-8 text. `require "json"` provides

@@ -296,7 +296,13 @@ end
     let .Some(file) = found else {
         if vm.signal.kind != .Normal { return .Nil }
         if !relative && !reload && listed_feature(vm, feature) { return .False }
-        if !reload && !relative && feature == "sqlite3/sqlite3_native" && sqlite_wrapper(vm.features) &&
+        if !reload && !relative && feature == "commonmarker/commonmarker" &&
+           active_wrapper(vm.features, "commonmarker", "2.3.2", "commonmarker.rb") &&
+           env_string(mut vm, "BLOOD_RUBY_COMMONMARKER_LIB") is .Some(path) && path.starts_with("/") {
+            return require_commonmarker(mut vm, path)
+        }
+        if !reload && !relative && feature == "sqlite3/sqlite3_native" &&
+           active_wrapper(vm.features, "sqlite3", "2.5.0", "sqlite3.rb") &&
            env_string(mut vm, "BLOOD_RUBY_SQLITE") != .Some("0") { return require_sqlite(mut vm) }
         if !reload && !relative && (feature is "etc" | "etc.rb" | "etc.so") && std.os.target() is .Linux {
             return require_etc(mut vm)
@@ -521,4 +527,17 @@ priv fn init_rbconfig(mut vm: Vm) {
         dict_put(mut vm.heap, config, key, value)
     }
     vm.constants.insert("RbConfig::CONFIG", .Hash(config))
+}
+
+// Only supply the native entry point while the corresponding installed
+// gem is loading. Earlier Ruby implementations on $LOAD_PATH take priority.
+priv fn active_wrapper(features: Features, gem: str, version: str, entry: str) -> bool {
+    let .Some(variant) = features.catalog.active.lookup(gem) else { return false }
+    for root in features.catalog.roots {
+        if root.name != gem || root.variant != variant || root.version != version { continue }
+        for dir in root.paths {
+            if features.loading.contains(std.path.join(dir, entry)) { return true }
+        }
+    }
+    false
 }

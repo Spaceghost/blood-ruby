@@ -85,6 +85,25 @@ if [[ ${1:-} == --online ]]; then
     "$exe" gem install bloodshot -v "$version"
     "$exe" -S bloodshot-rb --demo > "$tmp/remote"
     cmp "$tmp/reference" "$tmp/remote"
+    "$exe" gem install commonmarker -v 2.3.2
+    BLOOD_RUBY_COMMONMARKER_LIB= offline -e '
+      begin
+        require "commonmarker"
+        abort "unexpected native Commonmarker adapter"
+      rescue LoadError => e
+        raise unless e.path == "commonmarker/commonmarker"
+      end
+    '
+    if [[ -n ${BLOOD_RUBY_COMMONMARKER_LIB:-} ]]; then
+      offline "$PWD/tools/rails/markdown.rb" > "$tmp/markdown"
+      offline -e '
+        require "commonmarker"
+        doc = Commonmarker.parse("Hello **world**")
+        GC.start
+        raise unless doc.walk.map(&:type) == [:document, :paragraph, :text, :strong, :text]
+        raise unless doc.to_html == "<p>Hello <strong>world</strong></p>\n"
+      '
+    fi
     "$exe" gem install sqlite3 -v 2.5.0
     offline "$PWD/tools/rails/sqlite.rb" > "$tmp/sqlite"
     BLOOD_RUBY_SQLITE=0 offline -e '

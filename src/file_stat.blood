@@ -15,6 +15,8 @@ priv struct FileMetadata {
 // Only the native command wires this layer. The browser and embedders
 // resolve all calls against their supplied Fs, with no libc authority.
 priv extern service PosixFiles {
+    fn render_markdown(path: [u8], input: [u8], mut reply: RenderReply) = "br_commonmarker"
+    fn markdown_copy(reply: RenderReply, mut bytes: [u8]) = "br_commonmarker_copy"
     fn sqlite(request: SqlRequest, op: [u8], input: [u8], mut result: SqlResult) = "br_sqlite"
     fn sqlite_copy(result: SqlResult, mut bytes: [u8]) = "br_sqlite_copy"
     fn sqlite_drop(handle: u64, resource: i32) = "br_sqlite_drop"
@@ -31,6 +33,7 @@ priv extern service PosixFiles {
 }
 
 priv service HostFiles {
+    fn markdown(path: str, input: str) -> (i32, str)
     fn sqlite(op: str, request: SqlRequest, move input: Vec<u8>) -> SqlResponse
     fn sqlite_drop(slot: SqlHandle)
     fn output(err: bool, data: [u8]) -> bool fails { std.sys.IoError }
@@ -180,6 +183,7 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, std.sys.ProcSys, PosixF
         let _ = std.sys.Stdio.read_in(mut data)?
         data.view_of().to_vec()
     }
+    fn markdown(path: str, input: str) -> (i32, str) { markdown_native(path, input) }
     fn sqlite(op: str, request: SqlRequest, move input: Vec<u8>) -> SqlResponse {
         sqlite_native(op, request, input)
     }
@@ -265,6 +269,7 @@ pub layer HostFiles.Live: HostFiles needs { std.os.Libc, std.sys.ProcSys, PosixF
 }
 
 pub layer HostFiles.Memory: HostFiles {
+    fn markdown(_path: str, _input: str) -> (i32, str) { (-1, "") }
     fn sqlite(_op: str, _request: SqlRequest, move _input: Vec<u8>) -> SqlResponse { SqlResponse {} }
     fn sqlite_drop(_slot: SqlHandle) {}
     fn events(_raw: i32, mask: i16) -> i16 fails { std.sys.IoError } { mask & 5 }

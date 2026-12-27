@@ -1,0 +1,45 @@
+namespace blood_ruby
+
+@derive(Copy)
+@repr(C)
+priv struct RenderReply {
+    data: u64 = 0
+    size: u64 = 0
+    status: i32 = -1
+}
+
+priv fn markdown_native(path: str, input: str) -> (i32, str) needs { PosixFiles } {
+    let reply = RenderReply {}
+    PosixFiles.render_markdown(path, input, mut reply)
+    if reply.size == 0 { return (reply.status, "") }
+    let bytes: Vec<u8> = Vec.filled(reply.size, 0)
+    PosixFiles.markdown_copy(reply, mut bytes[0..reply.size])
+    let .Ok(text) = (try std.text.from_utf8_slice(bytes)) else { return (-2, "") }
+    (reply.status, text)
+}
+
+priv fn require_commonmarker(mut vm: Vm, path: str) -> Value needs { RubyRuntime } {
+    let (status, version) = HostFiles.markdown(path, "")
+    if status != 0 || version != "comrak/0.41.0" {
+        return problem(mut vm, "LoadError", "cannot load the Commonmarker 2.3.2 adapter from BLOOD_RUBY_COMMONMARKER_LIB")
+    }
+    if vm.constants.lookup("BloodRuby").is_none() { let _ = create_class(mut vm, "BloodRuby", 0, true) }
+    if vm.constants.lookup("BloodRuby::Commonmarker").is_none() {
+        let k = create_class(mut vm, "BloodRuby::Commonmarker", 0, true)
+        let owner = singleton_owner(mut vm, .Class(k))
+        native_methods(mut vm, owner, "__render", .Public)
+    }
+    require_embedded(mut vm, "commonmarker/commonmarker.rb", commonmarker_library())
+}
+
+priv fn commonmarker_render(mut vm: Vm, args: [Value]) -> Value needs { RubyRuntime } {
+    if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+    let .String(id) = args[0] else { return problem(mut vm, "TypeError", "expected a Markdown request") }
+    let .Some(path) = env_string(mut vm, "BLOOD_RUBY_COMMONMARKER_LIB") else {
+        return problem(mut vm, "LoadError", "missing BLOOD_RUBY_COMMONMARKER_LIB")
+    }
+    let (status, text) = HostFiles.markdown(path, vm.heap.cells[id].text)
+    if status == 1 { return problem(mut vm, "ArgumentError", text) }
+    if status != 0 { return problem(mut vm, "RuntimeError", "Markdown backend unavailable") }
+    string_value(mut vm.heap, text)
+}
