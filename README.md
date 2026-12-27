@@ -11,6 +11,11 @@ Both builds execute the same register bytecode. No installed Ruby is needed to r
 [Replay the latest benchmarks](https://spacegho.st/blood-ruby/live.html) ·
 [Check RubySpec coverage](results/rubyspec.md)
 
+**0.12.0** adds a real Rails JSON endpoint to the [compatibility checks](#rails-status),
+runs `active_support/all` directly and gains [1,035 RubySpec passes](#rubyspec).
+The [paired timings](results/README.md) show both elapsed and CPU time,
+including where memory or execution costs increased.
+
 ## Build
 
 Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
@@ -231,6 +236,9 @@ arbitrary Ruby objects from YAML tags. Decimal arithmetic uses integer
 coefficients and powers of ten. BigMath and some numeric coercions remain
 incomplete.
 
+The [Pairs example](https://spacegho.st/blood-ruby?example=pairs#play) combines
+an endless range with a price list using `Enumerator.product` and stops its lazy
+iterator when even the cheapest cut exceeds the budget.
 The [Julia set](https://spacegho.st/blood-ruby?example=julia#play) draws a
 fractal with imaginary literals and `Complex#abs2`. Edit `c` to change its
 shape. The [Patterns example](https://spacegho.st/blood-ruby?example=patterns#play)
@@ -245,33 +253,51 @@ through your Gemfile or enable individual methods in an initializer.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.11.0", require: false
-  gem "blood-ruby-activesupport", "0.11.0"
+  gem "blood-ruby-inflector", "0.12.0", require: false
+  gem "blood-ruby-activesupport", "0.12.0"
 end
 ```
 
-The adapter enables 31 methods on CRuby 3.2 and newer, including
+The adapter enables 33 methods on CRuby 3.2 and newer, including
 `pluralize`, `singularize`, `titleize`, `parameterize`, `squish`,
 `transliterate`, `truncate_bytes`, `deep_dup`, `to_query` and
-`deep_symbolize_keys`.
+`deep_symbolize_keys`. Version 0.12 also handles I18n placeholders such
+as `%{author}` and simple HTML attributes in Action View. Custom
+interpolation patterns and attributes needing escaping go through the
+host library.
 The [defaults](docs/components.md) vary by runtime. CRuby with Psych
 5.2.2 also uses a guarded optimization for writing YAML streams.
 The Linux x86-64 packages for CRuby and JRuby include compiled code.
 TruffleRuby builds from source. Blood Ruby provides
 `require "blood_ruby/inflector"` directly.
 
-We timed five ActiveSupport 8.1.4.1 calls that format Redmine issue text.
-They make a URL slug, a three-word preview, a field label and a model title.
-For example, `"assigned_to_id".humanize` produces `"Assigned to"`.
-With the gem, the five calls together ran **11.76×** as fast on CRuby 4.1.0,
-**2.77×** on JRuby 10.1.3.1 and **2.75×** on TruffleRuby 40.1.1.
-On CRuby, converting nested hash keys ran **4.67×** as fast for string keys
-and **4.05×** for symbol keys. The JVM defaults leave these calls with Rails.
+We timed five ActiveSupport 8.1.4.1 calls that format a Redmine issue card.
+They turn the title into a URL slug and a three-word preview, turn a field
+name into a label, then call `camelize` and `titleize` on the model name.
+For example, `"assigned_to_id".humanize` returns `"Assigned to"`.
 
-Long multilingual slugs measured **6.71×** on CRuby, **2.92×** on JRuby
-and **1.13×** on TruffleRuby. Short strings can lose time to the adapter.
-Short multilingual slugs measured 0.80× on JRuby and ASCII-only transliteration
-measured 0.93× on CRuby. [Compare string, hash and array operations](results/components.md).
+| Ruby engine | Rails alone | With the gem | Speedup | Pairs faster |
+| --- | ---: | ---: | ---: | ---: |
+| CRuby 4.1.0 | 36.39 µs | 2.31 µs | **15.77×** | 4 of 4 |
+| JRuby 10.1.3.1 | 17.36 µs | 9.48 µs | **1.83×** | 4 of 4 |
+| TruffleRuby 40.1.1 | 52.52 µs | 21.10 µs | **2.49×** | 4 of 4 |
+
+Each time is the median for the five calls together. We ran four pairs of
+Ruby processes on the same host, alternating which configuration ran first.
+The speedup divides the two medians. These numbers describe the gem on the
+listed Ruby engines. [Whole Redmine requests](#rails-status) and the
+standalone interpreter have separate measurements.
+
+On CRuby, converting the keys in nested issue data ran **4.53×** as fast for
+string keys and **4.15×** for symbol keys. The JVM defaults leave both
+operations with Rails. On TruffleRuby, encoding nested query parameters
+ran **2.42×** as fast. Long multilingual slugs measured **6.63×** on CRuby,
+**1.87×** on JRuby and **1.06×** on TruffleRuby.
+
+The input matters. On JRuby, `tidy_bytes` repaired broken Windows-1252
+quotes at **4.19×** the stock rate but handled clean ASCII at **0.38×**.
+On CRuby, transliteration of ASCII-only titles measured **0.81×**.
+[See the individual timing pairs and controls](results/components.md).
 
 ```ruby
 "Crème brûlée".parameterize  # => "creme-brulee"
@@ -282,19 +308,18 @@ ActiveSupport::Inflector.transliterate("Cafe\u0301")  # => "Cafe"
 # => "更新 "
 ```
 
-On Redmine 6.1.7 with CRuby 3.4.13, the median time for a six-page
-round fell **16.8%**, from 250.10 ms to 208.19 ms. The full adapter
-took less time in all three runs (14.1%, 18.0% and 17.8% less).
-The [request report](results/redmine.md) pools all 84 rounds per
-configuration, with 48 separate processes in balanced order. Each
-configuration returned the expected page structure. All 51 YAML streams
-in the extra check matched in every process.
+On Redmine 6.1.7 with CRuby 3.4.13, the median time for six pages fell
+**16.5%**, from 314.71 ms to 262.64 ms. The change in each run
+was −13.8%, −18.4% and −21.8%. The [request report](results/redmine.md)
+pools 84 rounds per configuration in 48 separate processes. All six
+routes returned the expected page structure. All 51 YAML streams in the
+extra check matched in every process.
 
-With the YAML change off, the adapter took 248.29 ms. YAML alone took
-213.25 ms. Most of the improvement on this application depends on the
-guarded Psych 5.2.2 change. The earlier [0.10.0 request measurements](results/redmine-pages-v0.10.0.json)
-also show how much individual processes can vary. On the separate Redmine
-method replay, `pluralize` ran 6.04× faster and `singularize` ran 6.96× faster.
+With the YAML change off, the adapter took 305.32 ms (−3.0% vs stock).
+YAML alone took 264.44 ms (−16.0%). Most of the improvement
+depends on the guarded Psych 5.2.2 change. In the separate replay of
+Redmine calls, `pluralize` ran 6.01× as fast and `singularize` ran
+7.16× as fast. [Compare page results with 0.11](https://spacegho.st/blood-ruby?rails=pages#rails).
 
 [Compare the three hosts](results/components.md) · [Install just one method](docs/components.md#enable-one-method)
 
@@ -310,9 +335,10 @@ tests three questions.
   text filters, nested keys, grouping, concerns and the standalone Rails inflector.
   It checks 13 inflections on 256 model names with and without the adapter.
   A separate check installed both source gems alongside seven locked dependencies
-  and matched all 185 observations before, during and after enabling 30 methods.
-  The adapter made Blood Ruby’s warm four-call inflector workload 1.98×
-  faster, text filtering 4.96× faster and nested key conversion 4.97× faster.
+  and matched all 194 observations before, during and after enabling 31 methods.
+  With the adapter, Blood Ruby ran the four inflector calls 2.00× as fast,
+  text filtering 5.79× as fast and nested key conversion 3.51× as fast.
+  Starting a fresh process takes longer with the adapter on all three tasks.
   Blood Ruby matched CRuby on
   71,223 scalar values across all 50 locale files, and on decimal operations
   using BigDecimal 4.1.4 in both the locked bundle and a clean gem home.
@@ -331,6 +357,29 @@ tests three questions.
   traced ActiveSupport calls and six complete Rack requests. The two measurements
   have different scopes.
 
+### Warm interpreter performance
+
+For each task, four processes loaded the same original Ruby files, ran
+ten warmup calls and measured nine loops. The standalone 0.12 interpreter
+cut elapsed time on all seven tasks, and CRuby still took less time on each.
+Here are the [median microseconds per call](https://spacegho.st/blood-ruby?rails=warm&against=previous#rails).
+The older VM ran again on this host alongside 0.12.
+
+| Operation | CRuby 3.4.13 | Blood Ruby 0.11 | Blood Ruby 0.12 | Change from 0.11 |
+|---|---:|---:|---:|---:|
+| Redmine permission lookup | 3.860 | 11.928 | 8.338 | −30.1% |
+| Redmine diff and patch | 15.199 | 61.193 | 35.187 | −42.5% |
+| Text filters | 12.865 | 17.081 | 16.402 | −4.0% |
+| Nested keys | 16.335 | 59.012 | 28.534 | −51.6% |
+| Grouping | 4.381 | 6.890 | 5.850 | −15.1% |
+| Concern | 0.763 | 2.420 | 1.770 | −26.9% |
+| Rails inflector | 53.845 | 333.319 | 131.023 | −60.7% |
+
+A separate [ActionController request](https://spacegho.st/blood-ruby?rails=api#rails)
+took 376.02 µs on Blood Ruby and 102.00 µs on CRuby. Both returned the
+expected HTTP 200 response and JSON body. This check preloads RubyGems,
+Monitor and the map adapter on Blood Ruby. It has no database or templates.
+
 [Inspect the samples](results/redmine.json) ·
 [Explore timings](https://spacegho.st/blood-ruby#rails) ·
 [Install a component](docs/components.md)
@@ -342,6 +391,16 @@ The compiler interns names, allocates registers and emits one instruction
 stream per method or block. The VM uses explicit frames, captures shared
 locals in closures and traces live objects with a mark-and-sweep collector.
 Blood's first-party regex package is pinned in `package.lock`.
+
+In 0.12 a method call site remembers the last receiver class and method.
+Redefining a method or changing a class hierarchy invalidates cached
+dispatch. Simple fixed-arity Ruby calls can start with a lighter frame.
+The compiler combines common adjacent bytecodes, and numeric operations
+specialize after repeated matches. A different operand type, integer
+overflow or a redefined operator returns control to regular Ruby dispatch.
+The floating-point path preserves division by signed zero and NaN comparisons.
+Object identity for separately boxed floats with identical NaN bits or
+negative zero can still differ from CRuby.
 
 See `src/main.blood` for the CLI, `src/parser.blood` and `src/statements.blood`
 for syntax, `src/compiler.blood` for lowering, `src/vm.blood` for bytecode
@@ -478,11 +537,11 @@ integer to the same string each iteration. Every run checks every byte
 after timing. The optimized builds ran in pairs on one CPU. These are
 medians of five processes per size, excluding startup and verification.
 
-| Output bytes | 0.10.0 | 0.11.0 |
+| Output bytes | 0.11.0 | 0.12.0 |
 | ---: | ---: | ---: |
-| 5,000 | 0.1985 ms | 0.2068 ms |
-| 10,000 | 0.3937 ms | 0.3920 ms |
-| 20,000 | 0.7894 ms | 0.7886 ms |
+| 5,000 | 0.2060 ms | 0.2143 ms |
+| 10,000 | 0.4476 ms | 0.4072 ms |
+| 20,000 | 0.7906 ms | 0.8127 ms |
 
 Both versions append in place when they can preserve the encoding. Doubling
 the output took roughly twice as long. The [0.6.0 to 0.7.0 comparison](results/append-v0.7.0.json)
@@ -490,7 +549,7 @@ shows the original change to this loop. See the [Redmine report](results/redmine
 for complete Rails requests.
 
 ```sh
-python3 tools/compare-append.py /path/to/v0.10.0/blood-ruby bin/blood-ruby
+python3 tools/compare-append.py /path/to/v0.11.0/blood-ruby bin/blood-ruby
 ```
 
 [Raw timings and executable hashes](results/append.json)
@@ -501,6 +560,18 @@ python3 tools/compare-append.py /path/to/v0.10.0/blood-ruby bin/blood-ruby
 [explore the measurements](https://spacegho.st/blood-ruby#compare).
 The sample includes startup, recursion, integer and floating-point loops,
 a sieve, collection operations, method dispatch, strings and allocation.
+
+On this host [repeated Fibonacci](https://spacegho.st/blood-ruby?metric=batch&program=fibonacci#compare)
+took 252.30 ms on 0.12 versus
+451.72 ms on 0.11. CRuby took 94.39 ms. [Mandelbrot](https://spacegho.st/blood-ruby?metric=batch&program=floats#compare) took 17.60 ms on
+0.12, 69.66 ms on 0.11 and 24.94 ms on CRuby. Each figure is the
+median per repetition across seven processes running ten copies each.
+
+The array allocation loop used 6.0% more CPU time per repetition on
+0.12 and its elapsed time rose 0.2%. Median peak RSS in the separate
+single-invocation tests rose by 3.8% to 7.1% across the ten programs.
+Other processes share the machine, so small differences can reflect
+scheduling noise. [See the paired data](results/README.md).
 
 The reference builds use [CRuby 4.1.0](https://github.com/ruby/ruby/tree/v4_1_0)
 without YJIT or ZJIT, [mruby 4.1.1](https://github.com/mruby/mruby/tree/4.1.1)
@@ -531,14 +602,18 @@ python3 tools/report.py
 ```
 
 The order of the two Blood Ruby versions reverses each round. Both run
-the same scripts and must match the same output. The charts use wall time.
-The JSON includes CPU time for each process to help identify scheduling delays.
+the same scripts and must match the same output. The interactive charts switch between wall time and CPU time for each
+process. A large gap between these values can indicate scheduling delays.
 
 [Play the benchmark film](https://spacegho.st/blood-ruby/live.html) to
-scrub through all ten programs, switch between the two datasets and save
-a WebM recording in supported browsers. The public player reads the checked-in
-results. To animate fresh timings on your own machine, run the following
-after building the runtimes and open the loopback URL it prints.
+scrub through all ten programs and save a WebM in supported browsers.
+Choose four runtimes or [compare 0.11 with 0.12](https://spacegho.st/blood-ruby/live.html?compare=releases&metric=batch&program=floats).
+The player reads the checked-in results for wall time, CPU time and peak
+memory. **Save WebM** renders 30 frames per second even when playback
+stutters, using the browser’s VP8 encoder. Where only live capture is
+available, **Record WebM** follows the actual screen rate. To animate
+fresh timings on your own machine, build the runtimes
+and open the loopback URL printed by this command.
 
 ```sh
 python3 tools/live.py --runs 7
@@ -546,7 +621,9 @@ python3 tools/live.py --runs 7
 
 Each sample appears after its exit status and output match the reference.
 Pass `--repeat 10` for ten runs per process or, for example, select two engines
-with `--runtime blood-ruby --runtime cruby`. The local server binds only to
+with `--runtime blood-ruby --runtime cruby`. Add `--previous "$previous"`
+to alternate the two Blood Ruby binaries and enable their comparison in
+the player. The local server binds only to
 127.0.0.1 and serves the player and this run's measurements. Ctrl+C stops it.
 Use the regular benchmark command for published results since rendering and
 recording can compete for CPU time.
