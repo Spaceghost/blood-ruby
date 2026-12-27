@@ -63,6 +63,7 @@ priv struct Function {
     slots: u64 = 0
     required: u64 = 0
     positional: u64 = 0
+    simple_arity: u64 = NO_SLOT
     post: u64 = 0
     keywords: Vec<Keyword> = []
     keyword_rest: u64 = NO_SLOT

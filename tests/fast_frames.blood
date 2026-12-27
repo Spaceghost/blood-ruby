@@ -1,0 +1,104 @@
+namespace blood_ruby
+
+test "fixed arity calls preserve alias, super, block and escaped binding information" {
+    check_ruby(r##"
+        class Base
+          def info(value)
+            [__method__,__callee__,value,block_given?]
+          end
+        end
+        class Example < Base
+          def info(value)
+            [super,block_given? ? yield(value) : :none, __method__,__callee__]
+          end
+          alias show info
+        end
+        p Example.new.info(12)
+        p Example.new.show(2){ |n| n*4 }
+        def capture(a,b)
+          x = a+b
+          proc { |n| x = x+n }
+        end
+        s=capture(1,2)
+        GC.start
+        p [s.call(3),s.call(4)]
+        "##, "[[:info, :info, 12, false], :none, :info, :info]\n[[:info, :info, 2, true], 8, :info, :show]\n[6, 10]\n")?
+}
+
+test "keyword hashes, rest arguments and arity errors take the full binder" {
+    check_ruby(r##"
+        def plain(a,b); [a,b]; end
+        p plain({},k: 7)
+        p plain(1,2,**{})
+        def opts(a=3, x: 4, &f)
+          [a,x,f.call]
+        end
+        p opts(x:5){12}
+        def rest(*a, last, **kw)
+          [a,last,kw]
+        end
+        p rest(2,3,4,a:1)
+        begin
+          plain(3)
+        rescue ArgumentError
+          p :arity
+        end
+        p plain(4,nil)
+        "##, "[{}, {k: 7}]\n[1, 2]\n[3, 5, 12]\n[[2, 3], 4, {a: 1}]\n:arity\n[4, nil]\n")?
+}
+
+test "regexp match state is local to simple calls even after a raise" {
+    check_ruby(r##"
+        def local_matches(s)
+          first = $1
+          /(b)/ =~ s
+          [first,$1]
+        end
+        /(a)/ =~ "a"
+        p local_matches("abc")
+        p $1
+        def bad_match(s)
+          /(x)/ =~ s
+          raise "boom"
+        end
+        begin
+          bad_match("xy")
+        rescue
+          p $1
+        end
+        "##, "[nil, \"b\"]\n\"a\"\n\"a\"\n")?
+}
+
+test "deep fixed argument recursion raises at the VM limit and unwinds cleanly" {
+    check_ruby(r##"
+        def loop_forever(n)
+          loop_forever(n+1)
+        end
+        begin
+          loop_forever(0)
+        rescue SystemStackError
+          p :caught
+        end
+        def check(x); x+5; end
+        p check(2)
+        "##, ":caught\n7\n")?
+}
+
+test "fibers and binding can access positional locals across a collection" {
+    check_ruby(r##"
+        def half(a, b)
+          c=Fiber.yield(a+b)
+          [a,b,c]
+        end
+        f=Fiber.new { half(1,2) }
+        p f.resume
+        GC.start
+        p f.resume(9)
+        def inspect_local(x)
+          b=binding
+          b.local_variable_set(:x, 4)
+          x+1
+        end
+        p inspect_local(8)
+        "##, "3\n[1, 2, 9]\n5\n")?
+}

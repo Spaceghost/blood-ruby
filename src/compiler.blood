@@ -143,6 +143,11 @@ priv fn compile_scope(mut prog: Program, outer: Builder, nodes: Vec<Node>, id: u
     simple(mut b, .Finish, dst, 0, n.line)
     let index = prog.functions.len()
     b.fun.locals = b.locals
+    if n.k == .Def && !b.fun.is_block && !b.fun.is_class && !b.fun.is_script &&
+       b.fun.required == b.fun.positional && b.fun.post == 0 && b.fun.rest == NO_SLOT &&
+       b.fun.keyword_rest == NO_SLOT && b.fun.keywords.is_empty() && b.fun.block == NO_SLOT {
+        b.fun.simple_arity = b.fun.required
+    }
     if n.k == .Seq || n.text == "<eval>" { b.fun.warnings = hash_warnings(nodes, prog.file) }
     prog.functions.push(b.fun)
     index

@@ -72,6 +72,38 @@ priv fn push_frame(mut vm: Vm, frame: Frame, args: u64, arity: u64) -> bool {
     true
 }
 
+// Fixed-arity methods need no binder. Record all observable state directly
+// in the live frame, so binding, caller, super, fibers and GC can still see it.
+// The caller owns the argument registers until the callee returns.
+priv fn enter_method(mut vm: Vm, method: Method, recv: Value, block: Value, dest: u64, argc: u64, callee: u64) -> bool {
+    let fun = vm.code.functions[method.id]
+    if fun.simple_arity != argc ||
+       (argc != 0 && vm.regs[dest + argc] is .Hash(h) && vm.heap.cells[h].keywords) {
+        let frame = Frame { fun: method.id, owner: method.owner, lexical: method.lexical,
+            refinements: method.refinements, receiver: recv, given: block, dest, callee }
+        return push_frame(mut vm, frame, dest+1, argc)
+    }
+    let base = vm.regs.len()
+    if vm.frames.len() >= 8192 || base + fun.slots > 4194304 || vm.nested >= 128 {
+        let _ = problem(mut vm, "SystemStackError", "stack level too deep")
+        return false
+    }
+    vm.regs.reserve(fun.slots)
+    for i in 0..argc {
+        let arg = vm.regs[dest+1+i]
+        vm.regs.push(arg)
+    }
+    for _ in argc..fun.slots { vm.regs.push(.Nil) }
+    vm.serial += 1
+    vm.frames.push(Frame {
+        fun: method.id, owner: method.owner, lexical: method.lexical, refinements: method.refinements,
+        receiver: recv, given: block, dest, callee, base, argc, called: fun.name,
+        serial: vm.serial, home: vm.serial, saved_match: vm.last_match, block_given: block != .Nil
+    })
+    vm.last_match = .Nil
+    true
+}
+
 // A new closure captures an open environment by its register offset. All
 // sibling closures share the same handle. On return it closes over a copy
 // of just the locals, so an escaped proc can outlive its defining frame.
@@ -184,10 +216,10 @@ priv fn run_frames(mut vm: Vm, depth: u64) -> Value needs { RubyRuntime } {
     vm.nested += 1
     let result = Value.Nil
     while vm.frames.len() > depth {
-        let fi = vm.frames.len() - 1
-        let state = dispatch(mut vm, fi)
+        let state = dispatch(mut vm, depth)
         if state is .Paused { break }
         if state is .Leave(value) {
+            let fi = vm.frames.len() - 1
             let frame = vm.frames[fi]
             result = finish_signal(mut vm, frame, value)
             close_frame(mut vm, frame)

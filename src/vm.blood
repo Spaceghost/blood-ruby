@@ -150,13 +150,17 @@ priv fn case_splat(mut vm: Vm, operand: Value, target: Value, compare: bool) -> 
     .False
 }
 
-priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
-    let f = vm.frames[fi]
-    let base = f.base
-    let pc = f.pc
-    if f.break_block != NO_SLOT { finish_block_call(mut vm, fi) }
+// Keep the hot cursor in registers across simple sends. The full frame
+// remains on the VM stack for introspection, suspension and unwinding.
+priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
+    let fi = vm.frames.len() - 1
+    let function = vm.frames[fi].fun
+    let base = vm.frames[fi].base
+    let pc = vm.frames[fi].pc
+    if vm.frames[fi].break_block != NO_SLOT { finish_block_call(mut vm, fi) }
     loop {
         if vm.signal.kind != .Normal {
+            let f = vm.frames[fi]
             pc = unwind(mut vm, f)
             if pc == NO_SLOT {
                 if vm.signal.kind != .Jump { return .Leave(.Nil) }
@@ -166,7 +170,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             }
         }
         if !vm.gc_disabled && (vm.stress || (vm.heap.free.is_empty() && vm.heap.cells.len() >= vm.heap.limit)) { collect(mut vm) }
-        let ins = vm.code.functions[f.fun].code[pc]
+        let ins = vm.code.functions[function].code[pc]
         pc += 1
         let x = base + ins.x
         let y = ins.y
@@ -192,7 +196,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .CachedRegexp => {
                 // y points past the matching Regexp instruction. The function
                 // and continuation together identify one literal expression.
-                if vm.regexp_literals.lookup((f.fun << 32) | y) is .Some(saved) {
+                if vm.regexp_literals.lookup((function << 32) | y) is .Some(saved) {
                     vm.regs[x] = saved
                     pc = y
                 }
@@ -202,7 +206,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 let value = regexp_build(mut vm, source, y)
                 if value is .Object(id) {
                     vm.heap.cells[id].frozen = true
-                    if z != 0 { vm.regexp_literals.insert((f.fun << 32) | pc, value) }
+                    if z != 0 { vm.regexp_literals.insert((function << 32) | pc, value) }
                 }
                 vm.regs[x] = value
             },
@@ -211,11 +215,12 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 let string = cell_id(vm.regs[x])
                 vm.regs[x] = intern_string(mut vm, string)
             },
-            .Receiver => vm.regs[x] = f.receiver,
+            .Receiver => vm.regs[x] = vm.frames[fi].receiver,
             .Move => vm.regs[x] = vm.regs[base + y],
-            .Up => vm.regs[x] = read_outer(vm, f, y, z),
+            .Up => vm.regs[x] = read_outer(vm, vm.frames[fi], y, z),
             .SetUp => {
                 let value = vm.regs[x]
+                let f = vm.frames[fi]
                 write_outer(mut vm, f, y, z, value)
             },
             .Defined => {
@@ -224,17 +229,17 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 if !vm.threads && (thread_name(vm.code.names[y]) || (ins.w != NO_SLOT && ins.w > 0 && thread_name(vm.code.names[ins.w-1]))) {
                     ensure_threads(mut vm)
                 }
-                let yes = is_defined(vm, f, ins)
+                let yes = is_defined(vm, vm.frames[fi], ins)
                 vm.regs[x] = if yes { string_value(mut vm.heap, vm.code.names[z].clone()) } else { .Nil }
             },
             .Ivar => {
-                if vm.code.names[y].starts_with("@@") { vm.regs[x] = get_class_var(mut vm, f.owner, y, z != 0) }
-                else { vm.regs[x] = get_field(vm, f.receiver, y) }
+                if vm.code.names[y].starts_with("@@") { vm.regs[x] = get_class_var(mut vm, vm.frames[fi].owner, y, z != 0) }
+                else { vm.regs[x] = get_field(vm, vm.frames[fi].receiver, y) }
             },
             .SetIvar => {
                 let value = vm.regs[x]
-                if vm.code.names[y].starts_with("@@") { let _ = set_class_var(mut vm, f.owner, y, value) }
-                else { let _ = set_field(mut vm, f.receiver, y, value) }
+                if vm.code.names[y].starts_with("@@") { let _ = set_class_var(mut vm, vm.frames[fi].owner, y, value) }
+                else { let _ = set_field(mut vm, vm.frames[fi].receiver, y, value) }
             },
             .GlobalAlias => {
                 let target = global_slot(vm, z)
@@ -278,12 +283,13 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 if !vm.set_loaded && (vm.code.names[y] is "Set" | "::Set") { ensure_set(mut vm) }
                 if !vm.threads && thread_name(vm.code.names[y]) { ensure_threads(mut vm) }
                 let recv = vm.regs[x]
+                let f = vm.frames[fi]
                 let v = get_constant(mut vm, f, ins, recv)
                 if !vm.io_wait && v == .Class(vm.io_class) { ensure_io_wait(mut vm) }
                 vm.regs[x] = v
             },
             .SetConst => {
-                let owner = lexical_scope(f)
+                let owner = lexical_scope(vm.frames[fi])
                 if z != 0 {
                     let .Class(k) = vm.regs[base + z - 1] else {
                         let _ = problem(mut vm, "TypeError", "expected a class or module")
@@ -457,9 +463,9 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .If => { if truth(vm.regs[x]) { pc = y } },
             .Unless => { if !truth(vm.regs[x]) { pc = y } },
             .IfNil => { if vm.regs[x] == .Nil { pc = y } },
-            .HasArg => { if ins.x < f.argc { pc = y } },
+            .HasArg => { if ins.x < vm.frames[fi].argc { pc = y } },
             .HasKeyword => {
-                if f.keywords is .Hash(id) && dict_find(vm.heap, id, .Symbol(z)) != NO_SLOT { pc = y }
+                if vm.frames[fi].keywords is .Hash(id) && dict_find(vm.heap, id, .Symbol(z)) != NO_SLOT { pc = y }
             },
             .Neg | .Pos | .Not | .Invert => {
                 let v = vm.regs[x]
@@ -515,10 +521,10 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
             .Define => {
                 let name = vm.code.functions[y].name
                 if z == 0 {
-                    install_method(mut vm, f.owner, name, Method { owner: f.owner, lexical: f.lexical, refinements: vm.frames[fi].refinements, id: y })
+                    install_method(mut vm, vm.frames[fi].owner, name, Method { owner: vm.frames[fi].owner, lexical: vm.frames[fi].lexical, refinements: vm.frames[fi].refinements, id: y })
                 } else {
-                    let obj = if z == 1 { f.receiver } else { vm.regs[x] }
-                    define_singleton(mut vm, obj, name, y, lexical_scope(f))
+                    let obj = if z == 1 { vm.frames[fi].receiver } else { vm.regs[x] }
+                    define_singleton(mut vm, obj, name, y, lexical_scope(vm.frames[fi]))
                 }
                 vm.regs[x] = .Symbol(name)
             },
@@ -529,24 +535,24 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 if vm.signal.kind is .OuterBreak | .OuterNext | .OuterRedo {
                     let flow = vm.signal.kind
                     if ins.w > 0 {
-                        let target = vm.code.functions[f.fun].class_exits[ins.w - 1]
+                        let target = vm.code.functions[function].class_exits[ins.w - 1]
                         vm.signal.kind = .Jump
                         vm.signal.target = if flow == .OuterBreak { target.stop } else if flow == .OuterNext { target.resume } else { target.redo }
                         vm.signal.dest = if flow == .OuterBreak { target.dest } else { NO_SLOT }
-                    } else if vm.code.functions[f.fun].is_block {
+                    } else if vm.code.functions[function].is_block {
                         if flow == .OuterRedo {
                             vm.signal.kind = .Jump
                             vm.signal.target = 0
-                        } else if flow == .OuterBreak && !f.lambda {
-                            if !break_address(vm, cell_id(f.block)) {
+                        } else if flow == .OuterBreak && !vm.frames[fi].lambda {
+                            if !break_address(vm, cell_id(vm.frames[fi].block)) {
                                 let _ = problem(mut vm, "LocalJumpError", "break from proc-closure")
                                 continue
                             }
                             vm.signal.kind = .Break
-                            vm.signal.target = cell_id(f.block)
+                            vm.signal.target = cell_id(vm.frames[fi].block)
                         } else {
                             vm.signal.kind = .Next
-                            vm.signal.target = f.serial
+                            vm.signal.target = vm.frames[fi].serial
                         }
                     }
                 }
@@ -565,18 +571,18 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 vm.regs[x] = block
             },
             .Call => {
-                let recv = if (ins.w & SELF_CALL) != 0 { f.receiver } else { vm.regs[x] }
+                let recv = if (ins.w & SELF_CALL) != 0 { vm.frames[fi].receiver } else { vm.regs[x] }
                 let explicit = (ins.w & EXPLICIT_CALL) != 0
                 if (ins.w & BLOCK_LITERAL) != 0 { vm.frames[fi].break_block = cell_id(vm.regs[x + z + 1]) }
                 let fast_block = (ins.w & PASS_BLOCK) == 0 || (vm.regs[x + z + 1] is .Proc(_) | .Symbol(_) | .Nil)
-                if (ins.w & (SPLAT_ARGS | YIELD_CALL)) == YIELD_CALL && f.given is .Proc(id) &&
+                if (ins.w & (SPLAT_ARGS | YIELD_CALL)) == YIELD_CALL && vm.frames[fi].given is .Proc(id) &&
                    vm.heap.cells[id].callback == .Ruby {
                     let callee = proc_frame(vm, id, .Nil, x)
                     vm.frames[fi].pc = pc
                     if push_frame(mut vm, callee, x + 1, z) { return .Enter }
                 } else if fast_block && (ins.w & (SPLAT_ARGS | SUPER_CALL | YIELD_CALL | IMPLICIT_ARGS)) == 0 {
                     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + z + 1] } else { Value.Nil }
-                    let target = call_target(mut vm, recv, ins, f.fun, pc - 1)
+                    let target = call_target(mut vm, recv, ins, function, pc - 1)
                     vm.frames[fi].pc = pc
                     if target is .Builtin && recv is .Proc(id) && vm.heap.cells[id].callback == .Ruby &&
                        (vm.code.names[y] is "call" | "[]" | "yield") {
@@ -588,11 +594,16 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                     } else if vm.fiber_level > 0 && z == 0 && given is .Proc(_) && producer_loop(vm, recv, y) is .Some(fun) {
                         let callee = Frame { fun, owner: class_of(vm, recv), receiver: recv, given, dest: x, callee: y }
                         if push_frame(mut vm, callee, x+1, 0) { return .Enter }
-                    } else if explicit && target is .Resolved(m) && !visible(vm, m, f.receiver) {
+                    } else if explicit && target is .Resolved(m) && !visible(vm, m, vm.frames[fi].receiver) {
                         let _ = no_method(mut vm, recv, vm.code.names[y])
                     } else if target is .Resolved(m) && m.kind == .Ruby {
-                        let callee = Frame { fun: m.id, owner: m.owner, lexical: m.lexical, refinements: m.refinements, receiver: recv, given, dest: x, callee: y }
-                        if push_frame(mut vm, callee, x + 1, z) { return .Enter }
+                        if enter_method(mut vm, m, recv, given, x, z, y) {
+                            fi += 1
+                            function = m.id
+                            base = vm.frames[fi].base
+                            pc = 0
+                            continue
+                        }
                     } else {
                         vm.regs[x] = recv
                         let result = ordinary_send(mut vm, target, recv, ins, x, given)
@@ -605,6 +616,7 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 } else {
                     vm.regs[x] = recv
                     vm.frames[fi].pc = pc
+                    let f = vm.frames[fi]
                     let result = slow_call(mut vm, f, ins, x)
                     if vm.signal.kind == .Suspend {
                         vm.signal.dest = x
@@ -614,29 +626,42 @@ priv fn dispatch(mut vm: Vm, fi: u64) -> Step needs { RubyRuntime } {
                 }
                 if (ins.w & BLOCK_LITERAL) != 0 { finish_block_call(mut vm, fi) }
             },
-            .Return | .Next | .Break | .Redo => {
-                if ins.op == .Return && f.home == f.serial && vm.handlers.is_empty() { return .Leave(vm.regs[x]) }
-                if ins.op != .Return && vm.code.functions[f.fun].is_class {
+            .Finish | .Return | .Next | .Break | .Redo => {
+                if ins.op == .Finish || (ins.op == .Return && vm.frames[fi].home == vm.frames[fi].serial && vm.handlers.is_empty()) {
+                    let result = vm.regs[x]
+                    if fi == depth || vm.frames[fi].env != .Nil || vm.code.functions[function].is_block ||
+                       vm.frames[fi-1].break_block != NO_SLOT { return .Leave(result) }
+                    let dest = vm.frames[fi].dest
+                    vm.last_match = vm.frames[fi].saved_match
+                    vm.regs.truncate(base)
+                    vm.frames.truncate(fi)
+                    vm.regs[dest] = result
+                    fi -= 1
+                    function = vm.frames[fi].fun
+                    base = vm.frames[fi].base
+                    pc = vm.frames[fi].pc
+                    continue
+                }
+                if ins.op != .Return && vm.code.functions[function].is_class {
                     let kind: Flow = if ins.op == .Break { .OuterBreak } else if ins.op == .Next { .OuterNext } else { .OuterRedo }
                     vm.signal = Signal { kind, value: vm.regs[x], line: ins.line }
                     continue
                 }
-                if ins.op == .Return && f.home != f.serial && !return_address(vm, f.home) {
+                if ins.op == .Return && vm.frames[fi].home != vm.frames[fi].serial && !return_address(vm, vm.frames[fi].home) {
                     let _ = problem(mut vm, "LocalJumpError", "unexpected return")
                     continue
                 }
                 let flow: Flow = if ins.op == .Return { .Return }
-                                 else if ins.op == .Next || f.lambda { .Next } else { .Break }
-                if flow == .Break && !break_address(vm, cell_id(f.block)) {
+                                 else if ins.op == .Next || vm.frames[fi].lambda { .Next } else { .Break }
+                if flow == .Break && !break_address(vm, cell_id(vm.frames[fi].block)) {
                     let _ = problem(mut vm, "LocalJumpError", "break from proc-closure")
                     continue
                 }
-                let target = if flow == .Return { f.home } else if flow == .Next { f.serial } else { cell_id(f.block) }
+                let target = if flow == .Return { vm.frames[fi].home } else if flow == .Next { vm.frames[fi].serial } else { cell_id(vm.frames[fi].block) }
                 vm.signal = Signal { kind: flow, value: vm.regs[x], target, line: ins.line }
             },
-            .Finish => { return .Leave(vm.regs[x]) },
             .Protect => {
-                vm.handlers.push(Handler { frame: f.serial, start_pc: pc, end_pc: ins.w, rescue_pc: y, ensure_pc: z, previous: vm.exception })
+                vm.handlers.push(Handler { frame: vm.frames[fi].serial, start_pc: pc, end_pc: ins.w, rescue_pc: y, ensure_pc: z, previous: vm.exception })
             },
             .PatternArray => {
                 let cached = if z == NO_SLOT { Value.Nil } else { vm.regs[base+z] }
