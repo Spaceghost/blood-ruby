@@ -17,6 +17,10 @@ priv fn open_class(mut vm: Vm, ins: Instruction, parent: Value) -> Value needs {
     let name = qualified(vm, owner, path)
     if path.contains("::") && (try name.rfind("::")) is .Ok(at_colon) {
         let outer = name[..at_colon].clone()
+        if !vm.features.autoloads.is_empty() {
+            trigger_autoload(mut vm, outer)
+            if vm.signal.kind != .Normal { return .Nil }
+        }
         if !(vm.constants.lookup(outer) is .Some(.Class(_))) {
             return missing_constant(mut vm, 0, outer, true)
         }

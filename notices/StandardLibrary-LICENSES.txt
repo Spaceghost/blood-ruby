@@ -42,6 +42,7 @@ https://rubygems.org/gems/optparse/versions/0.8.1
 https://rubygems.org/gems/ostruct/versions/0.6.3
 https://rubygems.org/gems/pp/versions/0.6.4
 https://rubygems.org/gems/prime/versions/0.1.4
+https://rubygems.org/gems/resolv/versions/0.8.3
 https://rubygems.org/gems/timeout/versions/0.6.1
 https://rubygems.org/gems/uri/versions/1.1.4
 

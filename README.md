@@ -87,7 +87,7 @@ printf 'Rose,4.25\nOval,2.75\n' | bin/blood-ruby -rcsv -e '
   end'
 ```
 
-Both builds carry 82 Ruby source files from [21 pinned gems](tools/stdlib-gems.sha256).
+Both builds carry 83 Ruby source files from [22 pinned gems](tools/stdlib-gems.sha256).
 The loader searches local paths and installed gems first, then inflates
 individual bundled files on demand. A bundled file’s `require_relative`
 stays inside its own source tree. The [licenses](notices/StandardLibrary-LICENSES.txt)
@@ -147,7 +147,8 @@ versions against the installed bundle. It never installs missing dependencies.
 On `main`, the `Gem` constant is visible at startup and the VM loads the
 RubyGems API on first use. Use `--disable-gems` to skip automatic gem
 discovery or `--enable-gems` to load the API eagerly. The API includes
-`Gem::Version`, `Gem::Requirement` and a view of active gems through
+`Gem::Version`, `Gem::Requirement`, `Gem::Platform`, method wrappers from
+`Gem::Deprecate` and a view of active gems through
 `Gem.loaded_specs`. Run `ruby tools/test-gem-versions.rb` to check the comparison
 rules against the installed RubyGems version. Installation alone
 doesn't guarantee a library runs. Run `tools/test-packages.sh --online` to

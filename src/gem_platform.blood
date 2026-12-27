@@ -1,0 +1,147 @@
+namespace blood_ruby
+
+// Keep these optional parts of the RubyGems API out of the startup path.
+priv fn require_gem_part(mut vm: Vm, platform: bool) -> Value needs { RubyRuntime } {
+    let _ = require_gem_api(mut vm)
+    if vm.signal.kind != .Normal { return .Nil }
+    if platform {
+        return require_embedded(mut vm, "rubygems/platform.rb", r##"
+# frozen_string_literal: true
+module Gem
+  class Platform
+    RUBY = "ruby"
+    CURRENT = "current"
+    attr_accessor :cpu, :os, :version
+
+    def self.local
+      @local ||= new(RUBY_PLATFORM)
+    end
+
+    def self.new(arch)
+      return RUBY if arch.nil? || arch == "" || arch == RUBY
+      return local if arch == CURRENT
+      super(arch)
+    end
+
+    def initialize(arch)
+      if arch.is_a?(Platform) || arch.is_a?(Array)
+        @cpu, @os, @version = arch.to_a
+        return
+      end
+      raise ArgumentError, "invalid argument #{arch.inspect}" unless arch.is_a?(String)
+      fields = arch.split("-")
+      if fields.length == 1 || (fields.length == 2 && fields.last.match?(/\A\d/))
+        @cpu = nil
+      else
+        @cpu = fields.shift
+        @cpu = "x86" if @cpu.match?(/\Ai\d86\z/)
+      end
+      @os = fields.shift.to_s
+      @version = fields.empty? ? nil : fields.join("-")
+      case @os
+      when /\A(darwin|freebsd|openbsd|solaris|java|aix|mswin32|mswin64)(?:_?(\d+(?:\.\d+)*))?\z/
+        @os, @version = $1, $2 || @version
+        @cpu ||= "x86" if @os == "mswin32"
+      when "linux", "mingw", "mingw32", "cygwin", "netbsd", "dragonfly", "haiku", "hpux", "dalvik"
+      else
+        @os = "unknown" unless @version
+      end
+    end
+
+    def to_a
+      [cpu, os, version]
+    end
+    alias deconstruct to_a
+
+    def to_s
+      to_a.compact.join("-")
+    end
+
+    def ==(other)
+      other.is_a?(Platform) && to_a == other.to_a
+    end
+    alias eql? ==
+
+    def hash
+      to_a.hash
+    end
+
+    # A generic Linux package may run on a more specific Linux host.
+    # A package requiring musl must never match a GNU-only host.
+    def ===(other)
+      return nil unless other.is_a?(Platform)
+      return true if (cpu == "universal" || other.cpu == "universal") &&
+        os.start_with?("mingw") && other.os.start_with?("mingw")
+      return false unless os == other.os
+      return false unless !cpu || !other.cpu || cpu == other.cpu || cpu == "universal" ||
+        other.cpu == "universal" || (cpu == "arm" && other.cpu.start_with?("armv"))
+      return true if version == other.version
+      if os == "linux"
+        return true if normalized_linux_version == other.normalized_linux_version
+        return ["musl", "musleabi", "musleabihf"].any? { |abi| other.version == abi + version.to_s }
+      end
+      !version || !other.version
+    end
+
+    def normalized_linux_version
+      abi = version.to_s.delete_prefix("gnu").sub(/eabi(hf)?\z/, "")
+      abi unless abi.empty?
+    end
+
+    def =~(other)
+      other = Platform.new(other) if other.is_a?(String)
+      self === other
+    end
+
+    def self.match_gem?(platform, name)
+      return true if !platform || platform == RUBY
+      candidate = platform.is_a?(String) ? new(platform) : platform
+      Gem.platforms.any? { |local| candidate == local || candidate === local }
+    end
+
+    def self.match_spec?(spec)
+      match_gem?(spec.platform, spec.name)
+    end
+
+    def self.match(platform)
+      match_gem?(platform, nil)
+    end
+  end
+end
+"##)
+    }
+    require_embedded(mut vm, "rubygems/deprecate.rb", r##"
+# frozen_string_literal: true
+module Gem
+  module Deprecate
+    class << self
+      attr_accessor :skip
+      def skip_during
+        before = skip
+        self.skip = true
+        yield
+      ensure
+        self.skip = before
+      end
+    end
+    self.skip = false
+
+    def deprecate(name, replacement, year, month)
+      previous = :"_deprecated_#{name}"
+      alias_method previous, name
+      date = "%04d-%02d" % [year, month]
+      hint = replacement == :none ? " with no replacement" : "; use #{replacement} instead"
+      define_method(name) do |*args, &block|
+        unless Gem::Deprecate.skip
+          label = is_a?(Module) ? "#{self}.#{name}" : "#{self.class}##{name}"
+          warn "NOTE: #{label} is deprecated#{hint}. It will be removed on or after #{date}."
+        end
+        __send__(previous, *args, &block)
+      end
+      ruby2_keywords(name)
+      public name
+    end
+  end
+end
+"##)
+}

@@ -278,6 +278,10 @@ end
         "rubygems/requirement" | "rubygems/requirement.rb") {
         return require_gem_api(mut vm)
     }
+    if !reload && !relative && (feature is "rubygems/platform" | "rubygems/platform.rb" |
+        "rubygems/deprecate" | "rubygems/deprecate.rb") {
+        return require_gem_part(mut vm, feature.starts_with("rubygems/platform"))
+    }
     // The default BigDecimal gem loads its native core via bigdecimal.so.
     // Its Ruby sources can call the same operations as the bundled fallback.
     if !reload && !relative && feature == "bigdecimal.so" { return require_bigdecimal(mut vm, true) }

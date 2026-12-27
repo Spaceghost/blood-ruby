@@ -243,10 +243,10 @@ test "ARGF consumes command line files lazily across line and byte reads" {
 test "every pinned gem entry point loads offline and is recorded once" {
     check_ruby(r##"
         all = %w[abbrev base64 cgi csv English erb find getoptlong logger matrix net/ftp
-                 net/http net/protocol observer optparse ostruct pp prettyprint prime timeout uri]
+                 net/http net/protocol observer optparse ostruct pp prettyprint prime resolv timeout uri]
         all.each { |file| require file }
         p all.count { |file| !require("#{file}.rb") && $LOADED_FEATURES.count("#{file}.rb") == 1 }
-        "##, "21\n")?
+        "##, "22\n")?
 }
 test "ARGF rejects private input methods and an empty keyword splat adds no argument" {
     check_ruby(r##"
@@ -362,4 +362,20 @@ test "record limits complete UTF-8 characters and paragraphs absorb surplus newl
           p [io.gets(""),io.gets]
         end
         "##, "[\"朝\", \"日\"]\n[\"朝日\\n\\n\", \"finish\"]\n")?
+}
+test "Resolv round trips local address literals and builds reverse DNS names offline" {
+    check_ruby(r##"
+        require "resolv"
+        v4 = Resolv::IPv4.create("192.0.2.40")
+        v6 = Resolv::IPv6.create("2001:db8::4")
+        p [v4.to_s, v6.to_s, v4.address.bytes, v6.address.bytesize]
+        p [v4.to_name.to_s, v6.to_name.to_s]
+        p Resolv::DNS::Name.create("Example.Org.") == Resolv::DNS::Name.create("example.org.")
+        p Resolv.getaddress("127.0.0.1")
+        begin
+          Resolv::IPv4.create("999.1.0.1")
+        rescue ArgumentError => error
+          p error.class
+        end
+        "##, "[\"192.0.2.40\", \"2001:db8::4\", [192, 0, 2, 40], 16]\n[\"40.2.0.192.in-addr.arpa\", \"4.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa\"]\ntrue\n\"127.0.0.1\"\nArgumentError\n")?
 }

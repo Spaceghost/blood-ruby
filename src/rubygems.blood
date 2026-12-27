@@ -58,6 +58,13 @@ priv fn require_gem_api(mut vm: Vm) -> Value needs { RubyRuntime } {
     let result = require_embedded(mut vm, "rubygems.rb", r##"
 # frozen_string_literal: true
 module Gem
+  autoload :Platform, "rubygems/platform"
+  autoload :Deprecate, "rubygems/deprecate"
+
+  def self.platforms
+    @platforms ||= [Platform::RUBY, Platform.local]
+  end
+
   def self.dir
     path.first || default_dir
   end

@@ -40,3 +40,37 @@ test "RubyGems constants are available by default without a user autoload" {
         assert remove.out == "[Gem, nil]\n"
     }
 }
+test "Lazy platform checks and deprecated RubyGems methods forward keywords and blocks" {
+    check_ruby(r##"
+        class Gem::LoadTest
+          extend Gem::Deprecate
+
+          private
+
+          def original(n, factor:, &block)
+            block.call(n * factor)
+          end
+          deprecate :original, :new_name, 2031, 3
+        end
+        p [Gem::Platform::RUBY, Gem::Platform.new(nil), Gem.platforms.first]
+        p Gem::Platform.new("i686-linux").to_a
+        p Gem::Platform.new("arm64-darwin22").to_a
+        linux = Gem::Platform.new("x86_64-linux")
+        gnu = Gem::Platform.new("x86_64-linux-gnu")
+        musl = Gem::Platform.new("x86_64-linux-musl")
+        p [linux === gnu, linux === musl, musl === linux, gnu === musl, gnu === linux]
+        p [Gem::Platform.new("arm-linux") === Gem::Platform.new("armv7-linux-eabihf"), linux === "linux"]
+        p [linux == Gem::Platform.new(linux), linux.hash == Gem::Platform.new(linux.to_a).hash]
+        p [Gem::Platform.match_gem?("ruby", "example"), Gem::Platform.match_gem?(Gem::Platform.local, "example")]
+        p [Gem::LoadTest.private_method_defined?(:original), Gem::Deprecate.skip]
+        result = Gem::Deprecate.skip_during do
+          Gem::LoadTest.new.send(:original, 7, factor: 4) { |n| n + 1 }
+        end
+        p [result, Gem::Deprecate.skip]
+        begin
+          Gem::Deprecate.skip_during { raise "broken" }
+        rescue RuntimeError
+          p Gem::Deprecate.skip
+        end
+        "##, "[\"ruby\", \"ruby\", \"ruby\"]\n[\"x86\", \"linux\", nil]\n[\"arm64\", \"darwin\", \"22\"]\n[true, true, false, false, true]\n[true, nil]\n[true, true]\n[true, true]\n[false, false]\n[29, false]\nfalse\n")?
+}
