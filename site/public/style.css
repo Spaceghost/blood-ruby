@@ -343,8 +343,23 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
 .assay-install p{font-size:13px;color:var(--muted);margin:10px 0}
 .assay-install pre{padding-left:6%;border-left:1px dashed var(--rule);overflow-wrap:anywhere;white-space:pre-wrap;font-size:clamp(12px,1.15vw,16px);line-height:2}
 .assay-install code{color:var(--paper)}
-.assay [aria-pressed=true],#assay-copy{color:var(--red)}
-#assay-copy[hidden]{display:none}
+.assay [aria-pressed=true],#activesupport [data-copy]{color:var(--red)}
+#activesupport [data-copy][hidden]{display:none}
+#issue-cli .assay-install{margin-top:20px;padding-top:0;border:0}
+#issue-cli pre{margin:0;line-height:1.65}
+#issue-cli h3{color:var(--paper)}
+#issue-cli a{font-size:inherit}
+#issue-cli [data-copy]{margin:4px 0 12px}
+#issue-expected{display:block;margin-top:14px;padding:10px 8px 10px 14px;border-left:2px solid var(--red);background:rgba(243,23,44,.06);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--paper);font:13px/1.6 var(--mono)}
+@media(min-width:701px) and (max-width:909px){
+  #issue-cli .assay-install{grid-template-columns:minmax(0,39%) minmax(0,1fr);gap:4%}
+  #issue-expected{font-size:11.5px;padding-left:8px}
+}
+@media(max-width:480px){
+  #issue-expected{font-size:12px}
+  #issue-command .str{white-space:nowrap}
+}
+@media(max-width:359px){#issue-cli pre{font-size:11.5px}}
 @media(prefers-reduced-motion:no-preference){
   .assay-track .fill{animation:ink-bar .35s cubic-bezier(.15,.8,.2,1) both}
   @keyframes ink-bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}

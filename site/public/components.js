@@ -248,7 +248,7 @@ async function load() {
   chart(await response.json(), await historyData, await examples)
 }
 
-for (const copy of document.querySelectorAll('#gems [data-copy], #assay-copy')) {
+for (const copy of document.querySelectorAll('#gems [data-copy], #activesupport [data-copy]')) {
   if (!navigator.clipboard) continue
   const source = $(copy.dataset.copy)
   const label = copy.textContent

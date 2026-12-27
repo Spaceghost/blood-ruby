@@ -508,6 +508,39 @@ blood-ruby gem exec bloodshot-rb --demo</code></pre>
   gem <span class="str">"blood-ruby-activesupport"</span>, <span class="str">"0.13.0"</span>
 <span class="kw">end</span></code></pre>
     </div>
+    <details id="issue-cli" class="adapter-history">
+      <summary>Run the five calls in standalone Blood Ruby</summary>
+      <div class="assay-install">
+        <div>
+          <h3>Try example 11</h3>
+          <p>Extract the <a class="text-link" href="/blood-ruby/files/blood-ruby-linux-x64.tar.gz" download>Linux CLI</a> and run this from its directory. The commands install ActiveSupport and both preview gems in a temporary gem home.</p>
+          <button data-copy="issue-command" class="text-link" hidden>Copy shell commands</button>
+          <p>Check the output against <a class="text-link" href="?engine=ruby&amp;workload=issue_card&amp;card=11#activesupport">example 11</a>. You may also see a warning about Concurrent Ruby’s synchronized map.</p>
+          <samp id="issue-expected">closed-issue-on-a-closed-version
+Closed issue on...
+Assigned to
+Custom Field Enumeration</samp>
+        </div>
+        <pre tabindex="0" aria-label="Run the example with the Linux CLI"><code id="issue-command">(
+  <span class="kw">set</span> -e
+  home=$(mktemp -d)
+  <span class="kw">export</span> GEM_HOME=<span class="str">"$home"</span>
+  <span class="kw">export</span> GEM_PATH=<span class="str">"$home"</span>
+  ./blood-ruby gem <span class="kw">install</span> \
+    activesupport -v 8.1.4.1
+  ./blood-ruby gem <span class="kw">install</span> \
+    blood-ruby-activesupport -v 0.13.0 \
+    --source <span class="str">https://spacegho.st/<wbr>blood-ruby/</span>
+  ./blood-ruby -rblood-ruby-activesupport -e '
+    title = <span class="str">"Closed issue on a closed version"</span>
+    <span class="kw">puts</span> title.parameterize
+    <span class="kw">puts</span> title.truncate_words(3)
+    <span class="kw">puts</span> <span class="str">"assigned_to_id"</span>.humanize
+    <span class="kw">puts</span> <span class="str">"custom_field_enumeration"</span><wbr>.camelize<wbr>.titleize
+  '
+)</code></pre>
+      </div>
+    </details>
     <div class="links">
       <a class="text-link" href="#blood-rails">Install blood-rails ↑</a>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/v0.13.0/results/components.md">Method report ↗</a>

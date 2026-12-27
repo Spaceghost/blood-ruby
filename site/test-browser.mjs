@@ -341,6 +341,18 @@ try {
   }
   console.log('ActiveSupport selections, links, ratios and process medians passed')
   assert.match(await page.textContent('#assay-source'), /blood-ruby-activesupport/)
+  const exampleData = await page.evaluate(async () => (await fetch('/blood-ruby/results/issue-cards.json')).json())
+  await page.click('#issue-cli summary')
+  const exampleCommand = await page.textContent('#issue-command')
+  for(const input of exampleData.inputs[10]) assert(exampleCommand.includes(JSON.stringify(input)))
+  assert.equal(await page.textContent('#issue-expected'),exampleData.outputs[10].join('\n'))
+  assert(exampleCommand.includes('blood-ruby-activesupport -v 0.13.0'))
+  assert(await page.isVisible('#issue-command'))
+  for (const width of [320, 700, 800, 1440]) {
+    await page.setViewportSize({width,height:860})
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,'Standalone example width '+width)
+  }
+  await page.click('#issue-cli summary')
   assert.equal(await page.textContent('#blood-rails-install'),'gem "blood-rails"')
   assert.equal(await page.locator('#gems .package').count(),6)
   assert.deepEqual(await page.evaluate(async () => {
