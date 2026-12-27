@@ -22,7 +22,7 @@ tools/rails/redmine measure
 ```
 
 To compare two standalone VMs, set `BR_PREVIOUS` when running `probe`, `quick`
-or `all`. To compare `main` with the current release, use the Linux x86-64 binary from
+or `all`. To reproduce the release comparison, use the Linux x86-64 binary from
 [0.12.0](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
 From the repository root, after the setup step, run
 
@@ -103,7 +103,7 @@ passed with no skips.
 
 On JRuby 10.1 and TruffleRuby Community 40.1, run
 `tools/rails/test-activesupport.sh --compare` to compare both configurations
-even when stock Rails fails. In the 0.12.0 checks for each Rails version,
+even when stock Rails fails. In the 0.13.0 checks for each Rails version,
 JRuby had six failures and two errors and TruffleRuby had five failures.
 The failures covered grapheme length and constant lookup on both engines,
 plus timestamps and indifferent hash key transforms on JRuby.
@@ -112,16 +112,12 @@ The default command still requires a clean run.
 
 ## Native gem checks
 
-After `setup`, run the following on Linux with a development build of
-Blood Ruby, Zig and Cargo. The build steps need the source packages.
+After `setup`, run the following on Linux with a build of
+Blood Ruby, Zig, GNU Make, iconv headers, a C compiler and Cargo. The build steps need the source packages.
 The container runs without a network connection.
 
 ```sh
-tools/build-adapter prism
-tools/build-adapter bcrypt
-tools/build-adapter nokogiri
-cargo build --release --locked --manifest-path ext/commonmarker/Cargo.toml
-cp ext/commonmarker/target/release/libblood_ruby_commonmarker.so bin/
+tools/build-adapter all
 tools/rails/redmine extensions
 ```
 
@@ -214,7 +210,9 @@ before hashing replaces the eight random hexadecimal digits at the end of
 against its own first pass. It also checks which saved queries and custom
 fields are visible to the anonymous visitor. A changed response, missing
 sample or changed binary prevents reporting. The raw samples and medians
-go to `redmine-6.1.7-report/pages.json` under the cache directory.
+go to `redmine-6.1.7-report/pages.json` under the cache directory. Set
+`BR_PUBLISH_PAGES=1` when invoking `tools/rails/redmine pages` to update
+[the checked-in report](../../results/pages.md) and JSON after validation.
 
 Each warm result is the median of four process medians. A six-page time
 uses the sum for each round before taking medians. The individual medians
@@ -226,8 +224,9 @@ logins, writes, plugins, concurrent requests or the full Redmine suite.
 
 After `setup`, run `tools/rails/redmine database`. This step runs without
 network access. It writes `database.json` and `database.cpu` to the same
-report directory as the other probes. The results stay separate from the
-published 0.12 data. This endpoint first runs on the 0.13 development branch.
+report directory as the other probes. Run `tools/rails/redmine report` to
+include the query in the [Redmine measurements](../../results/redmine.md).
+Use the same CPU and CLI for all steps.
 
 - [SQLite](sqlite.rb) exercises the installed sqlite3 2.5.0 gem, including
   embedded NULs, BLOBs, named binds, statement reuse and error handling.
@@ -279,7 +278,7 @@ cannot run the SQL endpoint and is excluded from this comparison.
   exercises nested hashes, durations, leap days, JSON, ERB and query strings.
   [stack.rb](stack.rb) checks Rails model validation, inflections, caching,
   notifications, Pacific time in winter and summer, Rack query parameters
-  and Active Record type casts. On `main`, Blood Ruby loads Rails directly.
+  and Active Record type casts. Blood Ruby 0.13 loads Rails directly.
   The driver compares output byte for byte with the pinned bundle running
   under CRuby.
 
@@ -304,7 +303,9 @@ cannot run the SQL endpoint and is excluded from this comparison.
   The adapter looks up the key under the library's mutex, then runs the
   default proc on misses after releasing the lock. It checks stored `nil`
   and `false`, recursive `compute_if_absent` and repeated hits against CRuby.
-  The app and its dependencies stay unmodified.
+  The app and its dependencies stay unmodified. The two boot probes run
+  without the optional native adapters. Use `pages` or `vm-test` to test
+  the complete app with those libraries loaded.
 - **Partial adoption.** The stock and component runs use CRuby and Redmine's
   actual issue, project, pagination, account and controller tests, seed 42.
   The opt-in run adds two local source gems, linked against the same Blood
@@ -332,8 +333,8 @@ Each group uses one seed for the route shuffles. A balanced Latin square
 gives every selection a turn in each position and after each other selection.
 There are seven timed rounds per process. Each round includes all six pages.
 
-For 0.10.0, 0.11.0 and 0.12.0 we repeated all 16 processes three times after seeing substantial
-variation between processes. To pool complete rotations, save a copy of
+Releases since 0.10.0 use three full rotations of 16 processes to capture
+variation between runs. To pool complete rotations, save a copy of
 `results/redmine.json` after each `measure` and `report` pair. Then run
 `python3 tools/rails/report.py --pool first.json second.json third.json`.
 The report checks the executable, packages, machine, fixture set and each

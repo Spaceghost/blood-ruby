@@ -115,7 +115,9 @@ elif [[ $mode != report && $mode != setup ]]; then
   container "$mode"
 fi
 if [[ $mode == pages ]]; then
-  python3 tools/rails/pages.py "$out" --cpu "$cpu" --image "$image"
+  publish=()
+  if [[ ${BR_PUBLISH_PAGES:-0} == 1 ]]; then publish+=(--publish); fi
+  python3 tools/rails/pages.py "$out" --cpu "$cpu" --image "$image" "${publish[@]}"
 fi
 if [[ $mode == all || $mode == report ]]; then
   python3 tools/rails/report.py "$out" --cpu "$cpu"

@@ -85,7 +85,7 @@ def warm_cpu_report(data):
     return "\n".join(rows) + "\n\n"
 
 
-def controller_summary(run, previous=None):
+def controller_summary(run, previous=None, *, database=False):
     legacy = "previous_preloads" not in run
     preloads = ["rubygems", "monitor", "blood_ruby/concurrent_map"]
     modes = ["ruby", "blood-ruby"]
@@ -100,11 +100,16 @@ def controller_summary(run, previous=None):
     orders = ([list(group) for group in permutations(modes)] if len(modes) == 3
               else [modes, modes[::-1], modes[::-1], modes])
     verify(run["warm_order"] == orders, "Unbalanced controller process order")
-    verify(run["processes"].keys() == set(modes) and run["rounds"] >= 3 and run["iterations"] == 128
+    verify(run["processes"].keys() == set(modes) and run["rounds"] >= 3 and run["iterations"] == (32 if database else 128)
            and run["warmup"] == 16, "Incomplete controller run")
     verify(run["blood_preloads"] == (preloads if legacy else []), "Unexpected controller preloads")
     verify(not run.get("cpu_ns") or set(run["cpu_ns"]) == set(modes), "Unexpected controller CPU series")
-    verify(json.loads(run["output"]) == [200, "application/json; charset=utf-8", '{"id":42,"status":"open"}'],
+    body = '{"id":42,"status":"open"}'
+    if database:
+        rows = [[1, "Cannot print recipes", "New"], [2, "Add ingredients categories", "Assigned"],
+                [3, "Error 281 when updating a recipe", "New"], [7, "Issue due today", "New"]]
+        body = json.dumps(rows, separators=(",", ":"))
+    verify(json.loads(run["output"]) == [200, "application/json; charset=utf-8", body],
            "Unexpected controller response")
     result = {}
     for mode, batches in run["processes"].items():
@@ -115,6 +120,49 @@ def controller_summary(run, previous=None):
         result[mode].update(series_cpu(run.get("cpu_ns", {}).get(mode), len(batches), run["rounds"], run["iterations"]))
     verify(len({len(r) for r in result.values()}) == 1, "Missing controller CPU samples")
     return result
+
+
+def database_summary(data):
+    libraries = data["sqlite"]["library"]
+    verify(set(libraries) == {"ruby", "blood-ruby"} and
+           all(v["gem"] == "2.5.0" and v["sqlite"] for v in libraries.values()), "Unexpected sqlite3 driver")
+    verify(data["sqlite"]["rows"] and len(data["records"]["rows"]) == 3, "Missing database checks")
+    issues = data["issues"]
+    verify(issues.get("previous_preloads") == [] and set(issues["cpu_ns"]) == set(libraries),
+           "Missing database CPU or startup observations")
+    return controller_summary(issues, database=True)
+
+
+def database_report(data):
+    if "database" not in data:
+        return ""
+    db = data["database"]
+    result = database_summary(db)
+    ref, blood = result["ruby"], result["blood-ruby"]
+    sample = db["issues"]
+    library = db["sqlite"]["library"]
+    return f"""### Four open issues from SQLite
+
+The [read-only endpoint](../tools/rails/open_issues.rb) parses a project filter,
+joins issues to statuses and projects with Active Record, then encodes four
+Redmine fixture rows as JSON. Both engines returned HTTP 200 and identical
+response bytes. It uses local models without booting the whole app or loading
+the ActiveSupport accelerator.
+
+| Time per warm request | CRuby | Blood Ruby | Blood Ruby / CRuby |
+|---|---:|---:|---:|
+| Wall (µs) | {ref["call_us"]:.2f} | {blood["call_us"]:.2f} | {blood["call_us"]/ref["call_us"]:.2f}× |
+| CPU (µs) | {ref["cpu_us"]:.2f} | {blood["cpu_us"]:.2f} | {blood["cpu_us"]/ref["cpu_us"]:.2f}× |
+
+Each runtime ran in four processes. After {sample["warmup"]} warmup requests,
+each process timed {sample["rounds"]} groups of {sample["iterations"]} requests.
+Wall time uses the median group. CPU time uses the median of the main-thread
+totals divided by the timed request count. Both used sqlite3 2.5.0, linked to
+SQLite {library["ruby"]["sqlite"]} on CRuby and {library["blood-ruby"]["sqlite"]}
+on Blood Ruby. The separate database checks also matched for bindings, schema
+changes, transactions and association writes.
+
+"""
 
 
 def controller_report(data):
@@ -410,11 +458,18 @@ def collect(directory, cpu):
            "Missing I18n interpolation comparison")
     comparison = int((directory / "parity.log").read_text().split()[0])
     verify(comparison > 0, "No adapter parity checks")
+    database = {}
+    if (directory / "database.json").is_file():
+        db = read(directory / "database.json")
+        verify(int((directory / "database.cpu").read_text()) == cpu and db["ruby"] == probe["ruby"] and
+               db["binary_sha256"] == probe["binary_sha256"], "Rerun database on the same CPU and interpreters")
+        database = {"database": db, "database_summary": database_summary(db)}
     revision = subprocess.check_output(
         ["git", "log", "-1", "--format=%H", "--", "src", "package.blood", "package.lock"], cwd=ROOT, text=True
     ).strip() if (ROOT / ".git").exists() else None
     return {
         "utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        **database,
         "runtime_commit": revision, "sha256": probe["binary_sha256"], "cpu": cpu, "cpu_model": single["cpu_model"],
         "gems": gems, "lock_sha256": digest(ROOT / "tools/rails/Redmine.lock"),
         **({"previous": probe["previous"]} if probe.get("previous") else {}),
@@ -481,8 +536,8 @@ def markdown(data):
                  "The second Redmine boot explicitly loads `blood_ruby/concurrent_map` after the application's boot file.")
     names = {"active_support": "ActiveSupport, all core extensions",
              "rails_stack": "Rails" if automatic_map else "Rails with the map adapter",
-             "redmine_without_map": "Redmine with map compatibility disabled",
-             "redmine": "Redmine, default startup" if automatic_map else "Redmine, stock", "redmine_map": "Redmine, map adapter",
+             "redmine_without_map": "Redmine without native adapters or the map fix",
+             "redmine": "Redmine without native adapters" if automatic_map else "Redmine, stock", "redmine_map": "Redmine, map adapter",
              "concurrent_map": "Concurrent::Map, map adapter", "gzip": "ActiveSupport::Gzip",
              "inflector": "ActiveSupport::Inflector", "rouge": "Rouge Ruby to HTML"}
     boot = "\n".join(f"- **{names.get(k, k)}** " + ("returned the reference output." if item["match"] else
@@ -539,6 +594,11 @@ Tests use the app's own fixtures and run offline without a web server or externa
 
 {boot}
 
+The load checks above run without the optional native adapters. For complete
+requests with the adapters and the unmodified app tests, see the [six Redmine
+pages](pages.md) and [controller and model test results](redmine-vm.json).
+The small endpoints below isolate specific parts of Rails.
+
 The [ActiveSupport check](../tools/rails/support.rb) requires `active_support/all` directly.
 It checks nested hashes, date arithmetic, escaping and JSON conversion.
 The [Rails check](../tools/rails/stack.rb) {startup}.
@@ -584,7 +644,7 @@ We discard the first run and report the median of nine subsequent runs in altern
 Warm times are medians of 36 samples from four processes, divided by loop count.
 Each process warms up with ten calls. Only the loop runs inside the monotonic timer.
 
-{controller_report(data)}{vm_comparison(data)}{warm_cpu_report(data)}### Installed gems on Blood Ruby
+{controller_report(data)}{database_report(data)}{vm_comparison(data)}{warm_cpu_report(data)}### Installed gems on Blood Ruby
 
 This experiment installs the same source packages in a fresh Blood Ruby gem directory.
 The interpreter supplies the compiled Blood methods and loads the Ruby wrappers.

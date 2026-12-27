@@ -77,6 +77,16 @@ class ControllerComparison(unittest.TestCase):
         self.run_data["blood_preloads"] = ["rubygems"]
         self.assertRaises(ValueError, controller_summary, self.run_data)
 
+    def test_database_response_and_units(self):
+        rows = [[1, "Cannot print recipes", "New"], [2, "Add ingredients categories", "Assigned"],
+                [3, "Error 281 when updating a recipe", "New"], [7, "Issue due today", "New"]]
+        reply = [200, "application/json; charset=utf-8", json.dumps(rows, separators=(",", ":"))]
+        self.run_data.update(blood_preloads=[], previous_preloads=[], iterations=32, output=json.dumps(reply))
+        self.assertEqual(controller_summary(self.run_data, database=True)["ruby"]["call_us"], 4.0)
+        self.assertRaises(ValueError, controller_summary, self.run_data)
+        self.run_data["output"] = json.dumps(reply).replace("New", "Invalid")
+        self.assertRaises(ValueError, controller_summary, self.run_data, database=True)
+
     def test_previous_controller(self):
         old = {"version": "blood-ruby 0.12.0 (Blood Ruby interpreter)"}
         modes = ["ruby", "previous", "blood-ruby"]

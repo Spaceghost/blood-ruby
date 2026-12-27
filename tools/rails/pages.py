@@ -66,24 +66,85 @@ def collect(out, cpu, image):
     model = re.search(r"^model name\s*:\s*(.+)$", Path("/proc/cpuinfo").read_text(), re.M)
     order = [list(ENGINES[::1 if i % 2 == 0 else -1]) for i in range(PAIRS)]
     samples = {engine: [] for engine in ENGINES}
-    reference = None
     for slot, pair in enumerate(order):
         for engine in pair:
-            row = read(out / f"pages-{engine}-{slot}.json")
-            validate(row, engine, slot, cpu)
-            if reference is None:
-                reference = row["signatures"]
-            for path, signature in reference.items():
-                verify(row["signatures"][path] == signature, f"Different HTML at {path} in {engine} pair {slot + 1}")
-            if samples[engine]:
-                for key in ("version", "sqlite"):
-                    verify(row[key] == samples[engine][0][key], f"Changed {key} in {engine} pair {slot + 1}")
-            samples[engine].append(row)
-    return {
+            samples[engine].append(read(out / f"pages-{engine}-{slot}.json"))
+    data = {
         "utc": datetime.now(timezone.utc).isoformat(), "cpu": cpu, "cpu_model": model[1] if model else None,
         "image": image, "sha256": builds, "order": order, "rounds": ROUNDS,
         "summary": {engine: summarize(rows) for engine, rows in samples.items()}, "runs": samples,
     }
+    verify_pages(data)
+    return data
+
+
+def verify_pages(data):
+    order = [list(ENGINES[::1 if i % 2 == 0 else -1]) for i in range(PAIRS)]
+    verify(data["order"] == order and data["rounds"] == ROUNDS, "Unbalanced Redmine run")
+    verify(data["summary"].keys() == data["runs"].keys() == set(ENGINES), "Missing runtime")
+    verify(all(len(runs) == PAIRS for runs in data["runs"].values()), "Wrong process count")
+    reference = data["runs"]["cruby"][0]["signatures"]
+    for engine, runs in data["runs"].items():
+        for slot, run in enumerate(runs):
+            validate(run, engine, slot, data["cpu"])
+            for path, signature in reference.items():
+                verify(run["signatures"][path] == signature, f"Different HTML at {path} in {engine} pair {slot + 1}")
+            for key in ("version", "sqlite"):
+                verify(run[key] == runs[0][key], f"Changed {key} in {engine} pair {slot + 1}")
+        verify(summarize(runs) == data["summary"][engine], f"Incorrect {engine} page medians")
+
+
+def markdown(data):
+    verify_pages(data)
+    ref, blood = [data["summary"][engine] for engine in ENGINES]
+    code = blood["version"].split()[1]
+    labels = {"boot": "Load Rails environment", "first": "First six requests", "warm": "Six warm requests",
+              "/": "Home", "/login": "Login form", "/projects": "Projects", "/issues": "Issue list",
+              "/issues/1": "Issue 1", "/projects/ecookbook": "eCookbook overview"}
+    lines = []
+    for key, title in labels.items():
+        values = []
+        for metric in ("ns", "cpu_ns"):
+            for runtime in (ref, blood):
+                times = runtime[metric]
+                elapsed = times["routes"][key] if key in ROUTES else times[key]
+                values.append(f"{elapsed / 1e6:.2f}")
+        lines.append("| " + " | ".join([title, *values]) + " |")
+    table = "\n".join(lines)
+    wall = blood["ns"]["warm"] / ref["ns"]["warm"]
+    cpu = blood["cpu_ns"]["warm"] / ref["cpu_ns"]["warm"]
+    rss = blood["peak_rss_kib"] / ref["peak_rss_kib"]
+    matched = len(ROUTES) * len(ENGINES) * PAIRS * (1 + ROUNDS)
+    return f"""# Standalone Redmine pages
+
+Blood Ruby {code} and CRuby {ref["version"].split()[1]} served the same six routes in
+Redmine 6.1.7 with Rails 7.2.4. After warmup, Blood Ruby took **{wall:.2f}× the wall
+time** and **{cpu:.2f}× the CPU time** of CRuby. Neither process used the
+ActiveSupport accelerator.
+
+[Raw samples and hashes](pages.json) · [Reproduce](../tools/rails/README.md#standalone-redmine-pages) · [Redmine tests](redmine-vm.json) · [Separate CRuby adapter runs](redmine.md)
+
+| Stage or route | CRuby wall ms | Blood Ruby wall ms | CRuby CPU ms | Blood Ruby CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+{table}
+
+Median peak RSS over the process lifetime was **{ref["peak_rss_kib"] / 1024:.1f} MiB**
+on CRuby and **{blood["peak_rss_kib"] / 1024:.1f} MiB** on Blood Ruby ({rss:.2f}×).
+Both used the same locked gems and fixture database. The CRuby sqlite3 gem used
+SQLite {ref["sqlite"]}. Blood Ruby used SQLite {blood["sqlite"]} from the container.
+Its native gem support for Prism, bcrypt, Commonmarker and Nokogiri was enabled.
+
+Measured on {data["utc"][:10]} UTC with logical CPU {data["cpu"]} of {data["cpu_model"]}.
+The runtimes alternated which went first in {PAIRS} pairs of fresh processes.
+Each process rendered all six routes once, then {ROUNDS} more times in rotating order.
+Warm figures are the median across processes of each process's median. The
+six-page total uses each round's sum, so per-route figures need not sum to it.
+
+All {matched} responses matched the reference for their route. The check covered
+every byte of HTML after normalizing {sum(ROUTES.values())} random form-name
+suffixes per round. It also checked the queries and fields visible to an
+anonymous visitor. These measurements cover the fixture pages only.
+"""
 
 
 def display(data):
@@ -108,9 +169,13 @@ if __name__ == "__main__":
     cli.add_argument("directory", type=Path)
     cli.add_argument("--cpu", type=int, required=True)
     cli.add_argument("--image", required=True)
+    cli.add_argument("--publish", action="store_true", help="Also refresh results/pages.json and pages.md")
     args = cli.parse_args()
     report = collect(args.directory, args.cpu, args.image)
     dest = args.directory / "pages.json"
     dest.write_text(json.dumps(report, indent=2) + "\n")
+    if args.publish:
+        (ROOT / "results/pages.json").write_bytes(dest.read_bytes())
+        (ROOT / "results/pages.md").write_text(markdown(report))
     display(report)
     print(f"Raw samples and response signatures saved to {dest}")
