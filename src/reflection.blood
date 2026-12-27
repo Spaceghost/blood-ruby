@@ -75,7 +75,7 @@ priv fn native_names(owner: str, private_names: bool) -> str {
         "Enumerator::Chain" | "Enumerator::Product" => " each size rewind inspect ",
         "Enumerator::Generator" => " each ",
         "Enumerator" => " + size each each_with_object with_index with_object next next_values peek peek_values feed rewind ",
-        "Enumerable" =>  " minmax minmax_by cycle chain each_entry zip chunk chunk_while slice_after slice_before slice_when lazy to_h entries first take drop member? map collect select filter reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
+        "Enumerable" =>  " minmax minmax_by cycle chain each_entry zip chunk chunk_while slice_after slice_before slice_when lazy to_h entries first take drop member? map collect select filter find_all reject grep grep_v inject reduce find count each_with_index all? any? to_a include? sort_by ",
         "Range" => " minmax bsearch begin end exclude_end? each include? to_a step % ",
         "Complex" => " + - * / ** -@ <=> == eql? abs abs2 angle arg coerce conj conjugate denominator fdiv finite? hash imag imaginary infinite? inspect magnitude numerator phase polar quo rationalize real real? rect rectangular to_c to_f to_i to_r to_s ",
         "Numeric" => " step i to_c real? real imag imaginary rect rectangular polar conj conjugate arg angle phase quo fdiv numerator denominator coerce zero? positive? negative? nonzero? integer? finite? infinite? abs magnitude abs2 to_int floor ceil round truncate ",
@@ -344,6 +344,9 @@ priv fn same_method(vm: Vm, left: u64, other: Value) -> bool {
         if a.kind == .Native && a.owner == vm.enum_class &&
            (vm.code.names[a.id] is "each_with_object" | "with_object") &&
            (vm.code.names[b.id] is "each_with_object" | "with_object") { return true }
+        if a.kind == .Native && a.owner == vm.enumerable &&
+           (vm.code.names[a.id] is "select" | "filter" | "find_all") &&
+           (vm.code.names[b.id] is "select" | "filter" | "find_all") { return true }
         if a.kind == .Native && a.owner == vm.lazy_class {
             for names in ["map collect", "select filter find_all", "collect_concat flat_map", "to_enum enum_for"] {
                 let group = names.split_whitespace()

@@ -149,7 +149,7 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     if vm.signal.kind != .Normal { return .Nil }
     if windows && block == .Nil { return enumerator(mut vm, recv, name, [.Int(width)]) }
     let streamed = windows || name == "take_while" || name == "drop_while" || name == "map" || name == "collect" || name == "each_with_index" || name == "with_index" ||
-                   name == "with_object" || name == "each_with_object" || name == "select" || name == "reject"
+                   name == "with_object" || name == "each_with_object" || (name is "select" | "filter" | "find_all" | "reject")
     if streamed && block == .Nil { return enumerator(mut vm, recv, name, args) }
     if name == "sum" && args.len() > 1 {
         return problem(mut vm, "ArgumentError", "wrong number of arguments (given ${args.len()}, expected 0..1)")
@@ -185,8 +185,8 @@ priv fn user_enumerate(mut vm: Vm, recv: Value, name: str, args: [Value], block:
     let forwarded: Vec<Value> = if name is "to_h" | "to_a" | "entries" | "each_with_index" { args.to_vec() } else { [] }
     let result = if find_method(vm, recv, key) is .Some(m) {
         invoke_method(mut vm, m, recv, forwarded, callback)
-    } else if recv is .Range(_) {
-        enumerate(mut vm, recv, "each", forwarded, callback)
+    } else if recv is .Range(_) | .Array(_) | .Hash(_) {
+        send(mut vm, recv, key, forwarded, callback)
     } else { each_source(mut vm, recv, forwarded, callback) }
     vm.roots.truncate(top)
     if vm.signal.kind == .IterationEnd && vm.signal.value == callback { vm.signal = Signal {} }
@@ -370,10 +370,11 @@ priv fn callback(mut vm: Vm, id: u64, args: [Value], given: Value) -> Value need
     if name != "to_a" {
         let top = vm.roots.len()
         vm.roots.push(item)
-        result = call_block(mut vm, block, args)
+        let selecting = name is "select" | "filter" | "find_all" | "reject"
+        result = if selecting && args.len() > 1 { call_block(mut vm, block, [item]) } else { call_block(mut vm, block, args) }
         vm.roots.truncate(top)
         if vm.signal.kind != .Normal { return .Nil }
-        if name == "select" || name == "reject" {
+        if selecting {
             if truth(result) == (name == "reject") { return .Nil }
             result = item
         }

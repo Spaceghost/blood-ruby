@@ -429,6 +429,10 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if recv is .Object(id) && vm.heap.cells[id].klass == vm.lazy_class {
         if lazy_method(mut vm, id, name, args, block) is .Some(value) { return value }
     }
+    if name == "find_all" && object_is_a(vm, recv, vm.enumerable) {
+        if !args.is_empty() { return wrong_count(mut vm, args.len(), 0) }
+        return user_enumerate(mut vm, recv, name, args, block)
+    }
     if name == "loop" || (recv is .Int(_) && (name == "times" || name == "upto" || name == "downto")) ||
        (recv is .Array(_) | .Hash(_) | .Range(_) && enumerable_name(name)) {
         if recv is .Hash(h) && block != .Nil {
