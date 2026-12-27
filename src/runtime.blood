@@ -264,11 +264,8 @@ priv fn new_vm(move prog: Program, args: Vec<str>) -> Vm {
     init_comparable(mut vm)
     init_numeric_operators(mut vm)
     // Built-in Module methods take precedence over included mixins.
-    let module_methods: Vec<str> = ["include", "prepend", "ancestors", "included_modules", "include?", "name", "singleton_class?", "autoload", "autoload?"]
-    for method in module_methods {
-        let sym = symbol_id(mut vm, method)
-        write_method(mut vm, 14, sym, Method { owner: 14, id: sym, kind: .Native })
-    }
+    native_methods(mut vm, 14, "include prepend ancestors included_modules include? name singleton_class? autoload autoload?", .Public)
+    native_methods(mut vm, 14, "class_eval module_eval class_exec module_exec", .Public)
     let exc = create_class(mut vm, "Exception", 0, false)
     vm.exception_class = exc
     vm.system_exit_class = create_class(mut vm, "SystemExit", exc, false)

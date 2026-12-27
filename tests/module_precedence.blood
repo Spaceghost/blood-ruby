@@ -1,0 +1,41 @@
+namespace blood_ruby
+
+test "Kernel helpers on ordinary objects still reach native Module class evaluation" {
+    check_ruby(r##"
+        module Kernel
+          def class_eval(*a, &b)
+            singleton_class.class_eval(*a, &b)
+          end
+        end
+        class Project
+        end
+        Project.class_eval { def id; 13; end }
+        x = Project.new
+        y = Project.new
+        x.class_eval { def id; 42; end }
+        p [x.id,y.id]
+        p [x.method(:class_eval).owner,Project.method(:class_eval).owner]
+        module Commands
+          def self.class_eval(*args, &block)
+            [:module,super]
+          end
+        end
+        p Commands.class_eval { self }
+        "##, "[42, 13]\n[Kernel, Module]\n[:module, Commands]\n")?
+}
+
+test "native module operations precede an identically named Kernel mixin" {
+    check_ruby(r##"
+        module Kernel
+          def class_exec(*a); :outer; end
+          def module_exec(*a); :outer; end
+          def module_eval(*a); :outer; end
+        end
+        module Scope
+          class_exec(1) { |n| @n = n }
+          module_exec(2) { |n| @m = n }
+        end
+        p Scope.module_eval { [@n,@m,self] }
+        p Object.new.class_exec
+        "##, "[1, 2, Scope]\n:outer\n")?
+}
