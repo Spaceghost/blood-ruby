@@ -1,0 +1,49 @@
+namespace blood_ruby
+
+test "hash replacement transfers identity and defaults without sharing the table" {
+    check_ruby(r##"
+        h = Hash.new(1)
+        h[:previous] = 12
+        source = Hash.new { |target,k| target[k] = [k] }
+        source[:a] = 7
+        p h.replace(source).equal?(h)
+        p h.default_proc.equal?(source.default_proc)
+        p h[:b], h
+        h[:a] = 5
+        p source
+        x = +"key"
+        h.replace({}.compare_by_identity)
+        h[x]=1
+        p h.compare_by_identity?, h[x], h[x.dup]
+        h.replace(Hash.new(false))
+        p h.default, h.default_proc, h.compare_by_identity?
+        p h.replace(h)
+        "##, "true\ntrue\n[:b]\n{a: 7, b: [:b]}\n{a: 7}\ntrue\n1\nnil\nfalse\nnil\nfalse\n{}\n")?
+}
+
+test "hash replacement respects iteration and coercion that freezes the target" {
+    check_ruby(r##"
+        class Dictionary
+          def initialize(h); @h=h;end
+          def to_hash; @h.freeze; {b: 2}; end
+        end
+        h = {a: 1}
+        begin
+          h.each { h.replace({}) }
+        rescue => e
+          p e.class
+        end
+        p h.replace({c: 3})
+        begin
+          h.replace(Dictionary.new(h))
+        rescue => e
+          p e.class
+        end
+        p h
+        begin
+          h.replace(h)
+        rescue => e
+          p e.class
+        end
+        "##, "RuntimeError\n{c: 3}\nFrozenError\n{c: 3}\nFrozenError\n")?
+}

@@ -431,6 +431,12 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     }
     if name == "loop" || (recv is .Int(_) && (name == "times" || name == "upto" || name == "downto")) ||
        (recv is .Array(_) | .Hash(_) | .Range(_) && enumerable_name(name)) {
+        if recv is .Hash(h) && block != .Nil {
+            vm.hash_visits.push(h)
+            let result = enumerate(mut vm, recv, name, args, block)
+            let _ = vm.hash_visits.pop() ?? NO_SLOT
+            return result
+        }
         return enumerate(mut vm, recv, name, args, block)
     }
     if name == "to_h" && (recv is .Range(_) || (recv is .Object(_) && object_is_a(vm, recv, vm.enumerable))) {

@@ -16,10 +16,24 @@ priv fn hash_method(mut vm: Vm, id: u64, name: str, args: [Value], block: Value)
     let len = vm.heap.cells[id].items.len()
     let key = arg_at(args, 0)
     if (name.ends_with("!") || name == "clear" || name == "delete" || name == "store" || name == "update" || name == "default=" || name == "default_proc=" ||
-        name == "compare_by_identity" || name == "rehash") &&
+        name == "compare_by_identity" || name == "rehash" || name == "replace") &&
        vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
     match name {
         "size" | "length" => .Int((len / 2).to_i64()),
+        "replace" => {
+            if args.len() != 1 { return wrong_count(mut vm, args.len(), 1) }
+            let other = if key is .Hash(_) { key } else { implicit_conversion(mut vm, key, "to_hash", "Hash") }
+            let .Hash(src) = other else { return .Nil }
+            if id == src { return recv }
+            if vm.heap.cells[id].frozen { return problem(mut vm, "FrozenError", "can't modify frozen Hash") }
+            if vm.hash_visits.contains(id) { return problem(mut vm, "RuntimeError", "can't replace hash during iteration") }
+            // Copy the table without calling #hash, #eql? or the default proc.
+            // Keep this receiver's class, singleton and instance variables.
+            copy_hash_table(mut vm.heap, id, src)
+            vm.heap.cells[id].extra = vm.heap.cells[src].extra
+            vm.heap.cells[id].flag = vm.heap.cells[src].flag
+            recv
+        },
         "compare_by_identity?" => boolean(vm.heap.cells[id].identity),
         "compare_by_identity" | "rehash" => {
             if name == "compare_by_identity" { vm.heap.cells[id].identity = true }

@@ -171,6 +171,7 @@ priv struct Vm {
     dir_class: u64 = 0
     stringio_class: u64 = NO_SLOT
     zlib_class: u64 = NO_SLOT
+    hash_visits: Vec<u64> = []
     files: Map<u64, OpenStream> = Map.new()
     input: InputBuffer = InputBuffer {}
     pipes: Map<u64, InputBuffer> = Map.new()
