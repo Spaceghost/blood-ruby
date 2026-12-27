@@ -1,0 +1,160 @@
+namespace blood_ruby
+
+test "Definitions inside instance blocks follow self across escaping procs, clone and collection" {
+    check_ruby(r##"
+        module Lexicon
+          NAME = :word
+          def self.setup(obj)
+            obj.instance_exec("owner") do |arg|
+              @marker = [NAME, arg]
+              make = proc do
+                def read
+                  [NAME, @marker]
+                end
+              end
+              make
+            end
+          end
+        end
+        class Context
+          NAME = :different
+        end
+        a = Context.new
+        make = Lexicon.setup(a)
+        b = a.clone
+        GC.start
+        make.call
+        p [a.read, a.method(:read).owner.equal?(a.singleton_class), b.respond_to?(:read), Context.method_defined?(:read)]
+        b.instance_eval do
+          def read
+            :b
+          end
+        end
+        p [a.read, b.read, b.method(:read).owner == b.singleton_class]
+        holder = Context.new
+        func = holder.instance_exec { proc { proc { def value; :here; end } } }
+        GC.start
+        inner = func.call
+        GC.start
+        inner.call
+        p [holder.value, holder.method(:value).owner == holder.singleton_class, a.respond_to?(:value)]
+        c = Context.new
+        c.instance_eval { @var = 12 }
+        record = c.instance_exec { binding }
+        GC.start
+        record.eval("def answer; @var; end")
+        p [c.answer, c.method(:answer).owner == c.singleton_class, Context.new.respond_to?(:answer)]
+        "##, "[[:word, [:word, \"owner\"]], true, false, false]\n[[:word, [:word, \"owner\"]], :b, true]\n[:here, true, false]\n[12, true, false]\n")?
+}
+test "Instance blocks retain lexical super while new definitions belong to the receiver" {
+    check_ruby(r##"
+        class Parent
+          def result
+            :one
+          end
+        end
+        class Child < Parent
+          def result
+            [self.instance_exec { defined?(super) }, self.instance_exec { super() }]
+          end
+        end
+        p Child.new.result
+        class Capture
+          def start
+            proc do
+              def play
+                :child
+              end
+            end
+          end
+        end
+        other = Capture.new
+        body = Capture.new.start
+        other.instance_exec(&body)
+        p [other.play, other.method(:play).owner == other.singleton_class, Capture.new.respond_to?(:play)]
+        "##, "[\"super\", :one]\n[:child, true, false]\n")?
+}
+test "Instance blocks keep class variables lexical and work with immediate values" {
+    check_ruby(r##"
+        class Record
+          @@name = "record"
+        end
+        class Outer
+          @@name = "outer"
+          def self.call(o)
+            o.instance_exec { [@@name, defined?(@@name)] }
+          end
+        end
+        p Outer.call(Record.new)
+        p 2.instance_exec(1) { |n| self + n }
+        p :sample.instance_eval { self }
+        "##, "[\"outer\", \"class variable\"]\n3\n:sample\n")?
+}
+test "Bindings preserve instance definition targets and fail only when defining on an immediate" {
+    check_ruby(r##"
+        class Cabinet
+          def build(object)
+            object.instance_exec do
+              p [__method__, self.class]
+              maker = binding
+              proc { maker }
+            end
+          end
+        end
+        box = Object.new
+        pending = Cabinet.new.build(box)
+        other = box.clone
+        GC.start
+        b = pending.call
+        p b.receiver.equal?(box)
+        b.eval("def drawer; 14; end")
+        p [box.drawer, box.method(:drawer).owner == box.singleton_class, other.respond_to?(:drawer)]
+        p 3.instance_exec { binding.eval("self") }
+        begin
+          5.instance_exec { def stepper; 4; end }
+        rescue => e
+          p e.class
+        end
+        p 5.respond_to?(:stepper)
+        "##, "[:build, Object]\ntrue\n[14, true, false]\n3\nTypeError\nfalse\n")?
+}
+test "alias and undef use the definition target without dispatching to overrides" {
+    check_ruby(r##"
+        class Chest
+          def key
+            :stored
+          end
+        end
+        a = Chest.new
+        b = Chest.new
+        p a.instance_eval { alias secret key }
+        p [a.secret, b.respond_to?(:secret), Chest.method_defined?(:secret)]
+        p a.instance_eval { undef key }
+        p [a.respond_to?(:key), a.secret, b.key]
+        a.instance_eval do
+          def old
+            :original
+          end
+          alias save old
+          undef old, secret
+        end
+        p [a.save, a.respond_to?(:secret), b.respond_to?(:save)]
+        class Rebound
+          def self.alias_method(*args)
+            raise "wrong override"
+          end
+          def label
+            :ok
+          end
+          alias copy label
+        end
+        p Rebound.new.copy
+        [1, :a].each do |v|
+          begin
+            v.instance_exec { alias sample to_s }
+          rescue => e
+            p e.class
+          end
+        end
+        "##, "nil\n[:stored, false, false]\nnil\n[false, :stored, :stored]\n[:original, false, false]\n:ok\nTypeError\nTypeError\n")?
+}

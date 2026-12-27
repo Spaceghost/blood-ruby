@@ -122,7 +122,7 @@ priv fn make_proc(mut vm: Vm, fi: u64, fun: u64) -> Value {
     let frame = vm.frames[fi]
     let env = capture_frame(mut vm, fi)
     let cell = Cell {
-        klass: frame.owner, meta: fun, home: frame.home, refinements: frame.refinements,
+        klass: frame.owner, instance_block: frame.instance_block, meta: fun, home: frame.home, refinements: frame.refinements,
         visibility: frame.visibility,
         items: [env, frame.receiver, frame.given, .Symbol(frame.called)],
     }
@@ -305,7 +305,8 @@ priv fn proc_frame(vm: Vm, id: u64, given: Value, dest: u64) -> Frame {
     Frame {
         fun, dest, outer: vm.heap.cells[id].items[0], refinements: vm.heap.cells[id].refinements,
         receiver: vm.heap.cells[id].items[1], given: passed,
-        owner: vm.heap.cells[id].klass, lexical: proc_scope(vm, id), home: vm.heap.cells[id].home,
+        owner: vm.heap.cells[id].klass, instance_block: vm.heap.cells[id].instance_block,
+        lexical: proc_scope(vm, id), home: vm.heap.cells[id].home,
         lambda: vm.heap.cells[id].flag, block: .Proc(id), visibility: vm.heap.cells[id].visibility,
         called: if vm.heap.cells[id].items[3] is .Symbol(sym) { sym } else { 0 },
     }

@@ -9,7 +9,7 @@ priv fn binding_at(mut vm: Vm, fi: u64) -> Value {
     let env = capture_frame(mut vm, fi)
     let record = Cell {
         klass: vm.binding_class, extra: env, meta: frame.owner, home: frame.home, refinements: frame.refinements,
-        visibility: frame.visibility,
+        visibility: frame.visibility, instance_block: frame.instance_block,
         items: [.Nil, frame.receiver, .Nil, frame.given, .Nil, .Symbol(frame.called)],
     }
     .Object(alloc(mut vm.heap, record))
@@ -130,7 +130,7 @@ priv fn eval_in(mut vm: Vm, id: u64, source: Value, location: [Value]) -> Value 
         fun, outer: env, env: opened, refinements: vm.heap.cells[id].refinements, receiver: vm.heap.cells[id].items[1],
         given: vm.heap.cells[id].items[3], owner: vm.heap.cells[id].meta, home: vm.heap.cells[id].home,
         called: if vm.heap.cells[id].items[5] is .Symbol(sym) { sym } else { 0 },
-        visibility: vm.heap.cells[id].visibility,
+        visibility: vm.heap.cells[id].visibility, instance_block: vm.heap.cells[id].instance_block,
     }
     let top = vm.roots.len()
     vm.roots.push(.Object(id))
@@ -146,6 +146,7 @@ priv fn eval_under(mut vm: Vm, recv: Value, k: u64, args: [Value]) -> Value need
     let id = cell_id(env)
     vm.heap.cells[id].items[1] = recv
     vm.heap.cells[id].meta = k
+    vm.heap.cells[id].instance_block = false
     vm.heap.cells[id].visibility = .Public
     vm.roots.push(env)
     eval_in(mut vm, id, args[0], args[1..])

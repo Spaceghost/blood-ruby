@@ -58,6 +58,7 @@ priv struct Cell {
     identity: bool = false
     weak: bool = false
     callback: Callback = .Ruby
+    instance_block: bool = false
     // The default for definitions in a captured block or Binding.
     visibility: Visibility = .Public
 }

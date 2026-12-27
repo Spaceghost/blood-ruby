@@ -12,7 +12,7 @@ priv enum Op {
     Jump, Transfer, Unless, If, IfNil, HasArg, HasKeyword, Call, Proc, AtEnd, Define, OpenClass,
     Return, Break, Next, Redo, Finish, Protect, Rescue, RescueMatch, ClearError, Reraise,
     PatternArray, PatternHash, PatternKey, PatternSize, PatternFail, WindowItem, WindowRest,
-    Ensure, EndEnsure, NamedCapture
+    Ensure, EndEnsure, NamedCapture, EditMethods
 }
 
 @derive(Copy, Show)

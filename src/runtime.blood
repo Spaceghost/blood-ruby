@@ -93,6 +93,7 @@ priv struct Frame {
     visibility: Visibility = .Public
     saved_match: Value = .Nil
     block_given: bool = false
+    instance_block: bool = false
     break_block: u64 = NO_SLOT
     lexical: u64 = NO_SLOT
     refinements: u64 = 0
@@ -104,6 +105,7 @@ priv struct Vm {
     method_epoch: u64 = 1
     symbol_comparison_epoch: u64 = 0
     call_sites: Vec<CallSite> = []
+    shared_calls: Vec<SharedCall> = []
     executable: str = "blood-ruby"
     pid: i64 = 0
     status_class: u64 = NO_SLOT

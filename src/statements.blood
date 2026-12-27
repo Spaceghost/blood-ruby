@@ -409,8 +409,8 @@ priv fn primary(mut p: Parser, allow_do: bool) -> u64 fails { Syntax } {
             if aliasing && list.len() < count { continue }
             if aliasing || !accept(mut p, ",") { break }
         }
-        let text = if aliasing { "alias_method" } else { "undef_method" }
-        return add_node(mut p, Node { k: .Send, line, text, list })
+        let text = if aliasing { "alias" } else { "undef" }
+        return add_node(mut p, Node { k: .EditMethods, line, text, list })
     }
     if at(p, "class") || at(p, "module") { return parse_class(mut p)? }
     if at(p, "case") { return parse_case(mut p)? }

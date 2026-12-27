@@ -1,0 +1,164 @@
+namespace blood_ruby
+
+test "Polymorphic sends follow removals, prepends, visibility and closures after collection" {
+    check_ruby(r##"
+        class A
+          def code
+            :first
+          end
+        end
+        class B < A
+          def code
+            :second
+          end
+        end
+        class C < A
+        end
+        module Override
+          def code
+            [:prefix, super]
+          end
+        end
+        def dispatch(o)
+          o.code
+        rescue NoMethodError
+          :hidden
+        end
+        a = A.new
+        b = B.new
+        c = C.new
+        x = C.new
+        y = C.new
+        x.instance_exec { @token = 4 }
+        y.singleton_class
+        objects = [a, b, c, x, y]
+        20.times { objects.each { |o| dispatch(o) } }
+        p objects.map { |o| dispatch(o) }
+        B.send(:private, :code)
+        A.send(:define_method, :code) { :base }
+        c.singleton_class.prepend(Override)
+        def x.code
+          @token
+        end
+        GC.start
+        p objects.map { |o| dispatch(o) }
+        B.send(:remove_method, :code)
+        C.send(:undef_method, :code)
+        20.times { objects.each { |o| dispatch(o) } }
+        GC.start
+        p objects.map { |o| dispatch(o) }
+        class C
+          def code
+            :back
+          end
+        end
+        p objects.map { |o| dispatch(o) }
+        "##, "[:first, :second, :first, :first, :first]\n[:base, :hidden, [:prefix, :base], 4, :base]\n[:base, :base, :hidden, 4, :hidden]\n[:base, :base, [:prefix, :back], 4, :back]\n")?
+}
+test "Shared targets isolate refinement scopes and singleton overrides of native methods" {
+    check_ruby(r##"
+        class Word
+          def label
+            "word"
+          end
+        end
+        class Sentence
+          def label
+            "sentence"
+          end
+        end
+        module Labels
+          refine Word do
+            def label
+              "refined"
+            end
+          end
+        end
+        class Refined
+          using Labels
+          def self.render(o)
+            o.label
+          end
+        end
+        def label(o)
+          o.label
+        end
+        before = [Word.new, Sentence.new]
+        20.times { before.each { |o| label(o) } }
+        p before.map { |o| [label(o), Refined.render(o)] }
+        class Word
+          def label
+            "reopened"
+          end
+        end
+        p before.map { |o| [label(o), Refined.render(o)] }
+        def length(o)
+          o.length
+        rescue NoMethodError
+          :missing
+        end
+        first, second = "abc", [1,2]
+        20.times { length(first); length(second) }
+        second.singleton_class.send(:undef_method, :length)
+        p [length(first), length(second), length([1]), length(second)]
+        def second.length
+          22
+        end
+        p [length(second), length(first), length([1])]
+        "##, "[[\"word\", \"refined\"], [\"sentence\", \"sentence\"]]\n[[\"reopened\", \"refined\"], [\"sentence\", \"sentence\"]]\n[3, :missing, 1, :missing]\n[22, 3, 1]\n")?
+}
+test "Ancestor edits reach existing include, prepend and singleton chains" {
+    check_ruby(r##"
+        class Anchor
+          def route
+            :old
+          end
+        end
+        module BasePart
+          def route
+            [:base, super]
+          end
+        end
+        module PrefixPart
+          def route
+            [:prefix, super]
+          end
+        end
+        module Branch
+        end
+        module Fruit
+          include Branch
+        end
+        class Pine < Anchor
+          include Fruit
+        end
+        class Palm < Anchor
+          prepend Fruit
+        end
+        def read(obj)
+          obj.route
+        end
+        trees = [Pine.new, Palm.new, Anchor.new]
+        12.times { trees.each { |o| read(o) } }
+        p trees.map { |o| read(o) }
+        Branch.include(BasePart)
+        p trees.map { |o| read(o) }
+        12.times { trees.each { |o| read(o) } }
+        Branch.prepend(PrefixPart)
+        p trees.map { |o| read(o) }
+        class Oak < Pine
+        end
+        m = Module.new
+        oak = Oak.new
+        oak.extend(m)
+        12.times { read(oak) }
+        module Latest
+          def route
+            [:latest, super]
+          end
+        end
+        m.include(Latest)
+        p [read(oak), read(Oak.new)]
+        p [Pine, Palm].map { |k| k.ancestors.take_while { |mod| mod != Object } }
+        "##, "[:old, :old, :old]\n[[:base, :old], [:base, :old], :old]\n[[:prefix, [:base, :old]], [:prefix, [:base, :old]], :old]\n[[:latest, [:prefix, [:base, :old]]], [:prefix, [:base, :old]]]\n[[Pine, Fruit, PrefixPart, Branch, BasePart, Anchor], [Fruit, PrefixPart, Branch, BasePart, Palm, Anchor]]\n")?
+}

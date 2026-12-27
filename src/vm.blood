@@ -348,6 +348,15 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 if vm.code.names[y].starts_with("@@") { let _ = set_class_var(mut vm, vm.frames[fi].owner, y, value) }
                 else { let _ = set_field(mut vm, vm.frames[fi].receiver, y, value) }
             },
+            .EditMethods => {
+                let owner = definition_owner(mut vm, vm.frames[fi])
+                if owner != NO_SLOT {
+                    let args = vm.regs[x..x+y].to_vec()
+                    let name = if z == 1 { "alias_method" } else { "undef_method" }
+                    let _ = alias_method(mut vm, .Class(owner), name, args)
+                }
+                vm.regs[x] = .Nil
+            },
             .GlobalAlias => {
                 let target = global_slot(vm, z)
                 vm.global_aliases.insert(y, target)
@@ -658,8 +667,11 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 let name = vm.code.functions[y].name
                 if z == 0 {
                     let f = vm.frames[fi]
-                    let method = Method { owner: f.owner, lexical: f.lexical, refinements: f.refinements, id: y }
-                    install_definition(mut vm, f.owner, name, method, f.visibility)
+                    let owner = definition_owner(mut vm, f)
+                    if owner != NO_SLOT {
+                        let method = Method { owner, lexical: f.lexical, refinements: f.refinements, id: y }
+                        install_definition(mut vm, owner, name, method, f.visibility)
+                    }
                 } else {
                     let obj = if z == 1 { vm.frames[fi].receiver } else { vm.regs[x] }
                     define_singleton(mut vm, obj, name, y, lexical_scope(vm.frames[fi]))

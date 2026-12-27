@@ -524,6 +524,10 @@ priv fn generate(mut b: Builder, mut prog: Program, nodes: Vec<Node>, id: u64, d
             }
         },
         .Defined => gen_defined(mut b, mut prog, nodes, n.a, dst)?,
+        .EditMethods => {
+            for i in 0..n.list.len() { generate(mut b, mut prog, nodes, n.list[i], dst + i)? }
+            emit(mut b, .EditMethods, dst, n.list.len(), if n.text == "alias" { 1 } else { 0 }, 0, ln)
+        },
         .GlobalAlias => {
             let dest = intern(mut prog, nodes[n.a].text)
             let source = intern(mut prog, nodes[n.b].text)

@@ -411,13 +411,13 @@ priv fn generic_method(mut vm: Vm, recv: Value, name: str, args: [Value], block:
             .Some(set_visibility(mut vm, k, name, args))
         },
         "singleton_class" | "define_singleton_method" | "instance_eval" | "instance_exec" => {
+            if name == "instance_exec" { return .Some(eval_block(mut vm, recv, NO_SLOT, block, args)) }
+            if name == "instance_eval" && args.is_empty() { return .Some(eval_block(mut vm, recv, NO_SLOT, block, [recv])) }
             let owner = singleton_owner(mut vm, recv)
             if owner == NO_SLOT { return .Some(.Nil) }
             if name == "singleton_class" { return .Some(.Class(owner)) }
             if name == "define_singleton_method" { return .Some(define_closure(mut vm, owner, args, block)) }
-            if name == "instance_eval" && !args.is_empty() { return .Some(eval_under(mut vm, recv, owner, args)) }
-            if name == "instance_eval" { return .Some(eval_block(mut vm, recv, owner, block, [recv])) }
-            .Some(eval_block(mut vm, recv, owner, block, args))
+            .Some(eval_under(mut vm, recv, owner, args))
         },
         "ruby2_keywords" if recv is .Class(_) | .Proc(_) || (recv is .Object(i) && vm.heap.cells[i].klass == 0 && vm.heap.cells[i].flag) => .Some(mark_keywords(mut vm, recv, args)),
         "alias_method" | "undef_method" | "remove_method" => .Some(alias_method(mut vm, recv, name, args)),

@@ -157,17 +157,28 @@ priv fn define_closure(mut vm: Vm, k: u64, args: [Value], block: Value) -> Value
     .Symbol(called)
 }
 
+// The keywords def, alias and undef use the same definition target.
+priv fn definition_owner(mut vm: Vm, f: Frame) -> u64 {
+    if f.instance_block { singleton_owner(mut vm, f.receiver) } else { f.owner }
+}
+
+// The block's lexical class and enclosing method still govern constants,
+// class variables and super. Materialize a singleton for definitions.
+// Carry this distinction through nested Procs and Bindings.
 priv fn eval_block(mut vm: Vm, obj: Value, owner: u64, block: Value, args: [Value]) -> Value needs { RubyRuntime } {
     let .Proc(id) = block else { return problem(mut vm, "ArgumentError", "expected a block") }
     if vm.heap.cells[id].callback != .Ruby { return call_block(mut vm, block, args) }
     let refinements = vm.heap.cells[id].refinements
-    if vm.classes[owner].refines != NO_SLOT {
+    let instance_block = owner == NO_SLOT
+    if !instance_block && vm.classes[owner].refines != NO_SLOT {
         let source = vm.classes[owner].provider
         refinements = activate_refinements(mut vm, refinements, source)
     }
     let f = Frame {
         fun: vm.heap.cells[id].meta, outer: vm.heap.cells[id].items[0], refinements,
-        receiver: obj, owner, lexical: proc_scope(vm, id), home: vm.heap.cells[id].home, block,
+        receiver: obj, owner: if instance_block { vm.heap.cells[id].klass } else { owner }, instance_block,
+        called: if instance_block && vm.heap.cells[id].items[3] is .Symbol(sym) { sym } else { 0 },
+        lexical: proc_scope(vm, id), home: vm.heap.cells[id].home, block,
         given: vm.heap.cells[id].items[2],
     }
     call_frame(mut vm, f, args)

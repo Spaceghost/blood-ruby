@@ -29,6 +29,23 @@ priv fn rebuild_chains(mut vm: Vm) {
     }
 }
 
+// A local chain has no superclass entries. Editing a class therefore
+// changes just one chain. For a module, also refresh the classes and
+// modules that already include or prepend it, directly or transitively.
+priv fn refresh_chain(mut vm: Vm, changed: u64) {
+    vm.constants.changed()
+    invalidate_calls(mut vm)
+    let chain = local_chain(vm, changed)
+    vm.classes[changed].chain = chain
+    if !vm.classes[changed].is_module { return }
+    for k in 0..vm.classes.len() {
+        if k != changed && vm.classes[k].chain.contains(changed) {
+            let updated = local_chain(vm, k)
+            vm.classes[k].chain = updated
+        }
+    }
+}
+
 priv fn ancestors(vm: Vm, start: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     let k = start
@@ -120,7 +137,7 @@ priv fn attach_module(mut vm: Vm, module_id: u64, name: str, target: Value) -> V
             vm.classes[k].prepends.push(module_id)
         }
         else { vm.classes[k].mixins.push(module_id) }
-        rebuild_chains(mut vm)
+        refresh_chain(mut vm, k)
     }
     .Class(module_id)
 }

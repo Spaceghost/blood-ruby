@@ -15,12 +15,39 @@ priv struct CallSite {
     target: CallTarget
 }
 
+// Most sites need a single entry. Keep a bounded second lookup by
+// receiver and name for sends that alternate between different classes.
+priv struct SharedCall {
+    epoch: u64 = 0
+    receiver: u64 = 0
+    name: u64 = 0
+    target: CallTarget = .Builtin
+}
+
+priv fn shared_target(mut vm: Vm, recv: Value, key: u64, name: u64) -> CallTarget {
+    let size = vm.shared_calls.len()
+    // Grow with the number of sites. Resizing evicts old entries.
+    if size == 0 || (size < 4096 && size * 2 <= vm.call_sites.len()) {
+        size = if size == 0 { 32 } else { size * 2 }
+        vm.shared_calls = Vec.filled(size, SharedCall {})
+    }
+    let i = ((key & 4095) * 101 ^ (key >> 12) ^ name) & (size - 1)
+    if vm.shared_calls[i].epoch == vm.method_epoch && vm.shared_calls[i].receiver == key && vm.shared_calls[i].name == name {
+        return vm.shared_calls[i].target
+    }
+    let target = resolve_target(vm, recv, name)
+    if target is .Resolved(m) && m.closure != .Nil { return target }
+    vm.shared_calls[i] = SharedCall { epoch: vm.method_epoch, receiver: key, name, target }
+    target
+}
+
 // All changes to method tables, visibility or ancestor order invalidate both
 // successful and unsuccessful lookups before a Ruby hook can call back in.
 priv fn invalidate_calls(mut vm: Vm) {
     if vm.method_epoch == NO_SLOT {
         for i in 0..vm.call_sites.len() { vm.call_sites[i].epoch = 0 }
         for i in 0..vm.classes.len() { vm.classes[i].case_epoch = 0 }
+        vm.shared_calls.clear()
         vm.symbol_comparison_epoch = 0
         vm.method_epoch = 0
     }
@@ -213,7 +240,7 @@ priv fn call_target(mut vm: Vm, recv: Value, ins: Instruction, fun: u64, pc: u64
         vm.code.functions[fun].code[pc].shape = .Unknown
         vm.code.functions[fun].code[pc].heat = 0
     }
-    let target = resolve_target(vm, recv, ins.y)
+    let target = if index == 0 { resolve_target(vm, recv, ins.y) } else { shared_target(mut vm, recv, key, ins.y) }
     // Do not make this optimization an additional owner of any Ruby object.
     if target is .Resolved(m) && m.closure != .Nil { return target }
     let entry = CallSite { epoch: vm.method_epoch, receiver: key, target }
