@@ -1,12 +1,12 @@
 {
   "versions": {
-    "blood-ruby": "blood-ruby 0.13.0 (Blood Ruby interpreter)",
+    "blood-ruby": "blood-ruby 0.14.0 (Blood Ruby interpreter)",
     "cruby": "ruby 4.1.0 (2026-12-25 revision 149c31e378) +PRISM [x86_64-linux]",
     "mruby": "mruby 4.1.1 (2026-12-10)",
     "zruby": "zruby 0.0.0 (2026-12-27T15:41:50-08:00 HEAD a1186b6) [x86_64-linux]"
   },
   "executables_sha256": {
-    "blood-ruby": "81b223ef1a5adffc2a0277ed8960620344dbe1572c9b0843e8f0544d381a2f9b",
+    "blood-ruby": "ec2cfe8e197e26a7b622e10162fdad8586a7a16004edb71817171158cad55277",
     "cruby": "5d199b5c5fc660a0926e5f66ba62db9c93e81be3c171eaedd0b189bfdc33aebd",
     "mruby": "eb866c7ab5b5985b46f6c69fa7b82309d327eec24b7c2371d4eb15f659ee074a",
     "zruby": "d37817f7d00b3fc71a790da24ea88cfc383974292b7ceba4dd726aa709164a5e"
