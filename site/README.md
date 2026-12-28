@@ -28,8 +28,10 @@ component gems, RubySpec harness and published samples have matching hashes.
 The [optional Linux archive](../docs/linux.md) is a separate GitHub
 release asset. After `tools/build-adapter all`, run the standalone Redmine
 `pages` and `vm-test` checks with the exact VM and shared libraries being
-shipped. Run `BR_PUBLISH_PAGES=1 tools/rails/redmine pages` followed by
-`tools/rails/redmine vm-test` to write both reports.
+shipped. Use the [published previous binary](../tools/rails/README.md#reproduce-a-run)
+for both the probe and the full page comparison. Run
+`BR_PREVIOUS=/path/to/v0.13.0/blood-ruby BR_PUBLISH_PAGES=1 tools/rails/redmine pages`
+followed by `tools/rails/redmine vm-test` to write both reports.
 The packaging step needs Python 3.11 or newer, the locked Cargo registry
 cache, the Rust toolchain notices, and copies of the three upstream archives
 used by `tools/build-adapter`. From the repository root, with those archives
@@ -51,6 +53,10 @@ directory and run the [installation check](../docs/linux.md). Verify the
 complete release with `python3 site/check-build.py --native-archive pkg/blood-ruby-linux-x64-adapters.tar.gz`
 before uploading. This compares the binaries inside the download to the ones
 used for the full Redmine pages.
+
+The build fills the release summary from the two RubySpec reports, the
+paired CPU samples and the standalone page measurements. The numbers link
+to their charts and appear in the initial HTML, even before scripts run.
 
 Choose **Run in the playground** under a program in the four-engine chart,
 or [open Mandelbrot](https://spacegho.st/blood-ruby?program=floats#play).
@@ -85,10 +91,10 @@ The site verifies every package against `results/components.json`. The chart
 links to individual calls such as
 [`titleize` on JRuby](https://spacegho.st/blood-ruby?engine=jruby&workload=titleize#activesupport).
 
-The expandable comparisons below the ActiveSupport and six-page charts
+The expandable comparisons below the ActiveSupport and **CRuby + gem** charts
 use stock Rails from each release's own run. The old medians and input
 and output checksums come from the tagged reports. Reproduce the snapshot
-with `python3 site/adapter-history.py v0.12.0 | cmp - results/adapters-v0.12.0.json`.
+with `python3 site/adapter-history.py v0.13.0 | cmp - results/adapters-v0.13.0.json`.
 The charts hide historical rows when the versions, routes or examples
 no longer match.
 
@@ -96,6 +102,7 @@ The runtime and Redmine charts also provide links that preserve the displayed
 measurement, program, timer and comparison. Open
 [repeated Mandelbrot](https://spacegho.st/blood-ruby?metric=batch&program=floats#compare),
 [array allocation CPU time](https://spacegho.st/blood-ruby?metric=batch&program=allocations&clock=cpu#compare),
+[CPU time for six full pages across releases](https://spacegho.st/blood-ruby?rails=app&timer=cpu&against=previous#rails),
 [nested keys on the two warmed VMs](https://spacegho.st/blood-ruby?rails=warm&against=previous&task=keys#rails) or
 [the YAML-only page test](https://spacegho.st/blood-ruby?rails=pages&config=yaml#rails).
 

@@ -284,7 +284,7 @@ try {
   await page.waitForSelector('#load-summary:not(:empty)',{state:'attached'})
   const components = await page.evaluate(async () => (await fetch('/blood-ruby/results/components.json')).json())
   assert.deepEqual(Object.keys(components).sort(), ['jruby','ruby','truffleruby'])
-  const adapterHistory = await page.evaluate(async () => (await fetch('/blood-ruby/results/adapters-v0.12.0.json')).json())
+  const adapterHistory = await page.evaluate(async () => (await fetch('/blood-ruby/results/adapters-v0.13.0.json')).json())
   const changeText = (stock, enabled) => (enabled < stock ? '−' : '+') +
     Math.abs((enabled / stock - 1) * 100).toFixed(1) + '%'
   async function checkHistory(id, old, current) {
@@ -296,7 +296,7 @@ try {
     const changes = [old, current].map(pair => changeText(...pair))
     assert.deepEqual(await panel.locator('tbody td:last-child').allTextContents(), changes)
     for (const value of changes) assert((await summary.textContent()).includes(value))
-    assert((await panel.locator('a').getAttribute('href')).includes('/v0.12.0/results/'))
+    assert((await panel.locator('a').getAttribute('href')).includes('/v0.13.0/results/'))
   }
   for (const [host, run] of Object.entries(components)) {
     await page.click('[data-host="'+host+'"]')
@@ -365,7 +365,7 @@ try {
   const exampleCommand = await page.textContent('#issue-command')
   for(const input of exampleData.inputs[10]) assert(exampleCommand.includes(JSON.stringify(input)))
   assert.equal(await page.textContent('#issue-expected'),exampleData.outputs[10].join('\n'))
-  assert(exampleCommand.includes('blood-ruby-activesupport -v 0.13.0'))
+  assert(exampleCommand.includes('blood-ruby-activesupport -v 0.14.0'))
   assert(await page.isVisible('#issue-command'))
   for (const width of [320, 700, 800, 1440]) {
     await page.setViewportSize({width,height:860})
@@ -415,6 +415,30 @@ try {
   for (const engine of Object.values(standalone.summary)) {
     assert((await page.textContent('#rails-label')).includes('SQLite '+engine.sqlite))
   }
+  const batch = await page.evaluate(async () => (await fetch('/blood-ruby/results/batch.json')).json())
+  const highlights = await page.locator('.release-summary strong').evaluateAll(nodes =>
+    Object.fromEntries(nodes.map(node=>[node.dataset.highlight,[node.textContent,node.closest('a').getAttribute('href')]])))
+  const middle = rows=>{
+    const values = [...rows].sort((a,b)=>a-b)
+    return (values[Math.floor((values.length-1)/2)]+values[Math.floor(values.length/2)])/2
+  }
+  const checkTime = (key, a, b, link)=>{
+    const value = +(100*(b/a-1)).toFixed(1)
+    assert.deepEqual(highlights[key],[(value>0?'+':'')+value.toFixed(1).replace('-','−')+'%',link])
+  }
+  assert.deepEqual(highlights.specs,[(delta>=0?'+':'')+formatted(delta).replace('-','−'),'?change=new#rubyspec'])
+  for (const name of ['floats','fibonacci','integers']) {
+    checkTime(name,middle(batch.previous.samples[name].cpu_ms),middle(batch.samples[name]['blood-ruby'].cpu_ms),
+      '?metric=batch&program='+name+'&clock=cpu#compare')
+  }
+  for (const [key,timer] of [['cpu_ns','cpu'],['ns','wall']]) {
+    checkTime(key,standalone.summary.previous[key].warm,standalone.summary['blood-ruby'][key].warm,
+      '?rails=app&timer='+timer+'&against=previous#rails')
+  }
+  const pageSummary = await page.textContent('#page-summary')
+  for (const config of ['stock','adapter','yaml','text']) {
+    assert(pageSummary.includes(progress.summary.requests[config].six_pages_ms.toFixed(1)+' ms'))
+  }
   const vmRuns = suite.results['blood-ruby']
   const claims = await page.textContent('#vm-tests')
   for (const key of ['tests','assertions']) assert(claims.includes(formatted(vmRuns[key])))
@@ -443,6 +467,38 @@ try {
       assert(await page.locator('#rail-values td').evaluateAll(cells=>cells.every(td=>td.scrollWidth<=td.clientWidth+1)))
     }
   }
+  assert.equal(standalone.sha256.previous,progress.previous.sha256)
+  assert.equal(standalone.sha256.fixtures,suite.inputs_sha256['db/blood_ruby.sqlite3'])
+  assert((await page.textContent('#rail-note')).includes('756 responses'))
+  assert.equal(await page.isVisible('[data-direct="adapter"]'),false)
+  await page.click('[data-direct="previous"]')
+  for (const timer of ['memory','wall','cpu']) {
+    await page.click('[data-page-timer="'+timer+'"]')
+    const {previous:a,'blood-ruby':b} = standalone.summary
+    const metric = timer==='wall'?'ns':'cpu_ns'
+    const change = (x,y) => {
+      const pct = 100*(y/x-1)
+      return Math.abs(pct)<.05?'0.0%':(y>x?'+':'')+pct.toFixed(1)+'%'
+    }
+    const row = (x,y,n) => [x.toFixed(n),y.toFixed(n),change(x,y)]
+    const cells = timer==='memory' ? [row(a.peak_rss_kib/1024,b.peak_rss_kib/1024,1)] : [
+      ...['boot','first','warm'].map(k=>row(a[metric][k]/1e6,b[metric][k]/1e6,1)),
+      ...Object.keys(a[metric].routes).map(k=>row(a[metric].routes[k]/1e6,b[metric].routes[k]/1e6,2))
+    ]
+    assert.equal(await page.textContent('#rail-figure'),cells[timer==='memory'?0:2][2])
+    assert.deepEqual(await page.locator('#rail-values tr').evaluateAll(rs=>rs.map(r=>
+      [...r.querySelectorAll('td')].map(td=>td.textContent))),cells)
+    const share = new URL(await page.getAttribute('#rails-share','href'))
+    assert.equal(share.searchParams.get('timer'),timer)
+    assert.equal(share.searchParams.get('against'),'previous')
+    if (timer!=='memory') assert.match(await page.textContent('#rail-caption'),/\d of 6 groups/)
+    else if (cells[0][2]==='0.0%') {
+      assert((await page.textContent('#rail-caption')).includes(formatted(Math.abs(b.peak_rss_kib-a.peak_rss_kib))+' KiB'))
+    }
+    await page.setViewportSize({width:320,height:760})
+    assert(await page.locator('#rail-values td').evaluateAll(cells=>cells.every(td=>td.scrollWidth<=td.clientWidth+1)))
+  }
+  await page.click('[data-direct="stock"]')
   await page.click('[data-rails="issues"]')
   assert.equal(await page.getAttribute('#rail-data','href'),'/blood-ruby/results/redmine.json')
   assert.equal(await page.isVisible('#rail-timers'),false)
@@ -512,8 +568,8 @@ try {
       }
       await page.click('[data-direct="previous"]')
       const pair = Object.values(progress.summary.direct)
-      assert.equal(await page.textContent('#rail-base'),'v0.12')
-      assert.equal(await page.textContent('#rail-engine'),'v0.13')
+      assert.equal(await page.textContent('#rail-base'),'v0.13')
+      assert.equal(await page.textContent('#rail-engine'),'v0.14')
       const comparison = new URL(await page.getAttribute('#rails-share','href'))
       assert.equal(comparison.hash,'#rails')
       assert.equal(comparison.searchParams.get('rails'),metric)
@@ -619,7 +675,14 @@ try {
   assert.equal(await page.getAttribute('#spec-map','aria-valuemax'),String(added.length))
   assert.equal(new URL(await page.getAttribute('#spec-view','href')).searchParams.get('change'),'new')
   await page.selectOption('#spec-change','checks')
-  await page.waitForSelector('#case-rows small')
+  if (changedChecks) {
+    await page.waitForSelector('#case-rows small')
+  } else {
+    await page.waitForSelector('#spec-empty')
+    assert.equal(await page.textContent('#spec-matches'),'0')
+    assert(await page.isHidden('#spec-map'))
+    assert(await page.isHidden('#case-rows small'))
+  }
   assert.equal(await page.inputValue('#case-filter'),'checks')
   assert(await page.isVisible('#spec-clear'))
   await page.click('#spec-clear')
@@ -658,7 +721,7 @@ try {
   assert.equal(await page.getAttribute('#comparison-share','href'),chartTarget)
   assert.equal(await page.inputValue('#sample'),'floats')
   assert.equal(await page.getAttribute('[data-time-source="cpu_ms"]','aria-pressed'),'true')
-  for (const [mode, option] of [['warm','[data-direct="previous"]'],['pages','[data-config="yaml"]']]) {
+  for (const [mode, option] of [['app','[data-direct="previous"]'],['warm','[data-direct="previous"]'],['pages','[data-config="yaml"]']]) {
     await page.click('[data-rails="'+mode+'"]')
     await page.click(option)
     const target = await page.getAttribute('#rails-share','href')

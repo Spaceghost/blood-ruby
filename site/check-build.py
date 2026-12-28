@@ -86,8 +86,8 @@ history = baseline["changes"]
 check(history["binary_sha256"] == digest(binary) and history["utc"] == spec["utc"] and
       history["current_sha256"] == digest((root / "results/rubyspec-examples.json").read_bytes()),
       "RubySpec changes belong to this run")
-# Pinned rubyspec-examples-v0.12.0.json from the 0.13 release, using the same harness.
-check(history["previous_sha256"] == "1cf25442839a72b610ae42998120543e32166e060d4e978ad08970cbd3af29e5",
+# Pinned rubyspec-examples.json from the 0.13 release, using the same harness.
+check(history["previous_sha256"] == "0a506efbf22eeb646765741ab6c859ee60a0a45c533b732f79bd8db0226a9f43",
       "RubySpec example baseline digest")
 check(history["files"].keys() <= examples.keys(), "RubySpec changes inventory")
 gained = lost = more = fewer = 0
@@ -193,8 +193,12 @@ check(vm == tests["results"]["cruby"] and vm["tests"] == sum(s["tests"] for s in
       len(tests["suites"]) == 6 and vm["tests"] > 1000 and vm["assertions"] > 4000 and
       not (vm["errors"] or vm["failures"] or tests["network"] or tests["components"]), "Standalone Redmine tests")
 check(pages["image"] == tests["image"] and pages["cpu"] == rails["cpu"], "Matching page setup")
-for runtime, info in pages["summary"].items():
-    check(info["version"] == tests["versions"][runtime], "Standalone engine versions")
+for runtime, version in tests["versions"].items():
+    check(pages["summary"][runtime]["version"] == version, "Standalone engine versions")
+check(pages["sha256"]["previous"] == rails["previous"]["sha256"] == old["binary_sha256"] and
+      pages["summary"]["previous"]["version"] == rails["previous"]["version"], "Previous Redmine VM")
+check(pages["sha256"]["fixtures"] == tests["inputs_sha256"]["db/blood_ruby.sqlite3"] and
+      pages["sha256"]["redmine"] == tests["inputs_sha256"]["/opt/redmine.tar.gz"], "Shared Redmine snapshot")
 check(tests["versions"]["blood-ruby"] == paired[0]["versions"]["blood-ruby"] and
       tests["versions"]["cruby"] == rails["versions"]["ruby"], "Standalone Ruby releases")
 manifest = tests["inputs_sha256"]
@@ -243,11 +247,11 @@ check(all(rails["load"][probe]["match"] for probe in ("active_support", "rails_s
 deps = rails["parser"]["installed_gems"]
 check(deps["blood_ruby"] == deps["ruby"] > 0, "Ruby syntax in installed gem libraries")
 check((dist / "blood-ruby.wasm").read_bytes() == (root / "bin/blood-ruby.wasm").read_bytes(), "WASI")
-old_adapters = results("adapters-v0.12.0")
-check(digest((dist / "results/adapters-v0.12.0.json").read_bytes()) ==
-      "37cfd0e380999b3a4546db270912b41de4ded7fbf0d12fb3cae720fab882939e", "0.12 adapter snapshot")
+old_adapters = results("adapters-v0.13.0")
+check(digest((dist / "results/adapters-v0.13.0.json").read_bytes()) ==
+      "08a5d80416307ca3ed3b024d5ee1660932ed9e147c986ca7bf43be6e8ca1cc14", "0.13 adapter snapshot")
 check(old_adapters["pages"]["routes"] == list(rails["summary"]["requests"]["stock"]["pages"]),
-      "Redmine route list changed since 0.12")
+      "Redmine route list changed since 0.13")
 components = results("components")
 check(set(components) == {"ruby", "jruby", "truffleruby"}, "component engines")
 gems = dict(rails["gems"])
@@ -294,7 +298,12 @@ public = root / "site/public"
 for asset in public.rglob("*"):
     if asset.is_file():
         name = asset.relative_to(public)
-        check((dist / name).read_bytes() == asset.read_bytes(), str(name))
+        if name == Path("index.html"):
+            render = runpy.run_path(str(root / "site/highlights.py"))["render"]
+            expected_asset = render(asset.read_text(), root).encode()
+        else:
+            expected_asset = asset.read_bytes()
+        check((dist / name).read_bytes() == expected_asset, str(name))
 listed = set()
 for line in (files / "SHA256SUMS").read_text().splitlines():
     expected, name = line.split()

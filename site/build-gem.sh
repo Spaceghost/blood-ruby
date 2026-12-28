@@ -35,6 +35,9 @@ while read -r digest file; do
                 bloodshot-0.1.1.gem)
                     base="https://github.com/Spaceghost/blood-ruby/releases/download/bloodshot-v0.1.1"
                     ;;
+                blood-ruby-*-0.13.0*.gem)
+                    base="https://github.com/Spaceghost/blood-ruby/releases/download/v0.13.0"
+                    ;;
                 blood-ruby-*-0.12.0*.gem)
                     base="https://github.com/Spaceghost/blood-ruby/releases/download/v0.12.0"
                     ;;

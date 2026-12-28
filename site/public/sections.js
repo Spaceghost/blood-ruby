@@ -14,7 +14,7 @@ function openPackage() {
 }
 addEventListener('hashchange',openPackage)
 const hash=location.hash
-if(openPackage() || ['#gems','#film','#rubyspec','#rails','#activesupport','#build'].includes(hash)){
+if(openPackage() || ['#compare','#gems','#film','#rubyspec','#rails','#activesupport','#build'].includes(hash)){
   const stop=new AbortController()
   const cancel=()=>stop.abort()
   for(const event of ['wheel','pointerdown','touchstart','keydown','hashchange'])
