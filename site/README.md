@@ -138,8 +138,17 @@ already rendered. Where only real-time capture is available, **Record WebM**
 records at up to 30 fps. Busy systems can drop frames in that mode. The
 movie stays in the browser until download.
 
-Run `WEBM=/tmp/bench.webm FULL=1 node site/test-live.mjs` to save a
-full-length export. `node site/test-webm.mjs` uses Chromium to encode,
+To save the two full CPU comparisons from the preview, run these from
+the repository root. They use seven processes per interpreter and ten runs
+per process. The test checks the timestamps, scene changes and labels sent
+to the VP8 encoder against the measurements for all 1,200 frames.
+
+```sh
+WEBM=/tmp/engines.webm WEBM_COMPARE=engines FULL=1 node site/test-live.mjs
+WEBM=/tmp/releases.webm WEBM_COMPARE=releases FULL=1 node site/test-live.mjs
+```
+
+`node site/test-webm.mjs` uses Chromium to encode,
 decode and seek across three short scenes. Set `SAMPLE_WEBM` to keep
 its test file.
 

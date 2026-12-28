@@ -4,6 +4,9 @@ import { stat } from 'node:fs/promises'
 
 const url=new URL(process.argv[2] || 'http://127.0.0.1:38851/blood-ruby/live.html')
 const local=url.hash==='#live'
+const exportMode=process.env.WEBM_COMPARE||'releases'
+assert(['engines','releases'].includes(exportMode))
+const exportFrames=new Map()
 const browser=await chromium.launch({executablePath:process.env.CHROME})
 const names={'blood-ruby':'blood-ruby',cruby:'CRuby',mruby:'mruby',zruby:'ZRuby'}
 const errors=[]
@@ -154,6 +157,7 @@ try {
             assert(frame.includes(label) && frame.includes(value.toFixed(digits)))
           }
           assert.deepEqual(rows,wanted)
+          if(dataset==='batch-cpu' && mode===exportMode)exportFrames.set(program,frame)
           assert(frame.includes(memory?'MEDIAN PEAK RSS  /  MiB':cpu?'CPU TIME  /  MS PER RUN':'WALL TIME  /  MS PER RUN'))
           assert.equal(new URL(href).searchParams.get('program'),program)
           const play = new URL(href)
@@ -178,13 +182,13 @@ try {
       console.log('All wall, CPU and memory frames verified for',mode)
     }
     const link=new URL(url)
-    link.search='?metric=batch&clock=cpu&program=floats&compare=releases'
+    link.search='?metric=batch&clock=cpu&program=floats&compare='+exportMode
     await page.goto(link.href)
     await page.waitForSelector('#workload:enabled')
     assert.equal(await page.inputValue('#dataset'),'batch-cpu')
-    assert.equal(await page.inputValue('#comparison'),'releases')
+    assert.equal(await page.inputValue('#comparison'),exportMode)
     assert.equal(await page.inputValue('#workload'),'floats')
-    assert.equal(await page.locator('#numbers tr').count(),2)
+    assert.equal(await page.locator('#numbers tr').count(),exportMode==='releases'?2:4)
   }
   await page.locator('#scrub').evaluate(el=>{el.value=el.max;el.dispatchEvent(new Event('input'))})
   assert.equal(await page.textContent('#toggle'),'Replay')
@@ -194,6 +198,17 @@ try {
   assert.equal(await page.textContent('#toggle'),'Play')
   if(process.env.WEBM){
     assert(await page.isVisible('#export'))
+    // Verify the data on each frame as it enters WebCodecs. Partial and
+    // real-time recordings have no fixed number of frames.
+    const precise=!local && process.env.FULL && await page.textContent('#export')==='Save WebM'
+    if(precise)await page.evaluate(()=>{
+      window.framesSent=[]
+      const encode=VideoEncoder.prototype.encode
+      VideoEncoder.prototype.encode=function(frame,opts){
+        window.framesSent.push([frame.timestamp,frame.duration,opts.keyFrame,window.film])
+        return encode.call(this,frame,opts)
+      }
+    })
     const saved=page.waitForEvent('download',{timeout:process.env.FULL?900000:120000})
     await page.click('#export')
     assert(await page.isDisabled('#toggle'))
@@ -205,6 +220,17 @@ try {
     const download=await saved
     await download.saveAs(process.env.WEBM)
     assert((await stat(process.env.WEBM)).size>1024)
+    if(precise){
+      const keys=await page.locator('#workload option').evaluateAll(nodes=>nodes.map(o=>o.value))
+      const frames=await page.evaluate(()=>window.framesSent)
+      assert.equal(frames.length,keys.length*120)
+      const stamp=i=>Math.round(i*1e6/30)
+      for(const [i,row] of frames.entries()){
+        const key=keys[Math.floor(i/120)]
+        assert.deepEqual(row,[stamp(i),stamp(i+1)-stamp(i),i%120===0,exportFrames.get(key)],'Frame '+i+' of '+key)
+      }
+      console.log('Checked',frames.length,'encoded frames for',exportMode)
+    }
     console.log('Recorded',download.suggestedFilename())
     await page.waitForSelector('#toggle:enabled')
     if(!process.env.FULL)assert(download.suggestedFilename().endsWith('-partial.webm'))
