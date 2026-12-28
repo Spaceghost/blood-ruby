@@ -231,8 +231,12 @@ async function render() {
       rows = Object.entries(requests.stock.pages).map(([name,r])=>row(name,r.ms,run.pages[name].ms,2))
       rows.push(row('Six pages',stock,run.six_pages_ms,2))
       const processes = run.process_medians_ms.length
-      const changes = data.request_cycles?.map(({six_pages_ms: ms}) => signed(100*(ms[selected]/ms.stock-1)))
-      if (changes?.length) caption += ' Individual runs changed by '+changes.join(' / ')+'.'
+      const changes = data.request_cycles?.map(({six_pages_ms: ms})=>100*(ms[selected]/ms.stock-1))
+      if (changes?.length) {
+        const faster = changes.filter(delta=>delta<0).length
+        const group = processes*4/changes.length
+        caption += ' This selection was faster in '+faster+' of '+changes.length+' groups of '+group+' processes ('+changes.map(delta=>signed(delta)).join(', ')+').'
+      }
       note = `Each configuration ran ${processes*7} requests per route in ${processes} processes. We rotated the order across all ${processes*4} processes. Status, title and tag structure matched. In an untimed round, ${run.yaml.dumps} YAML outputs matched byte for byte. Calls to require("stringio") during those dumps went from ${requests.stock.yaml.stringio_requires} to ${run.yaml.stringio_requires}.`
     } else {
       const fresh = mode==='fresh'

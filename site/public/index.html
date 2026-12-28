@@ -187,6 +187,21 @@ end</textarea>
         <div id="delta-series" role="group" aria-label="Change from the previous release"></div>
       </div>
     </div>
+    <details id="paired-runs" hidden>
+      <summary><span id="pair-count"></span><span id="pair-marks" aria-hidden="true"></span></summary>
+      <div class="pair-panel">
+        <div>
+          <h3 id="pair-program"></h3>
+          <p id="pair-info"></p>
+          <p>The chart compares medians. Each mark above compares one pair. Solid marks mean less, red stripes mean more, and dashes mean the same.</p>
+          <a class="text-link" id="pair-data" download>Download samples ↓</a>
+        </div>
+        <table aria-labelledby="pair-program" aria-describedby="pair-info">
+          <thead><tr><th scope="col">Pair</th><th scope="col">First</th><th scope="col" id="pair-before"></th><th scope="col" id="pair-after"></th><th scope="col">Change</th></tr></thead>
+          <tbody id="pair-rows"></tbody>
+        </table>
+      </div>
+    </details>
     <p id="method" class="hint">Local measurements from Linux on an Intel Core i7-9700K.</p>
     <div class="links">
       <a class="text-link" id="comparison-share" hidden>Link to this chart ↗</a>
@@ -195,6 +210,7 @@ end</textarea>
       <a class="text-link" href="/blood-ruby/results/single.json">One run + memory ↓</a>
       <a class="text-link" href="/blood-ruby/results/batch.json">10× loop ↓</a>
       <a class="text-link" href="/blood-ruby/results/bootstrap.json">Bootstrap ↓</a>
+      <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/blob/v0.13.0/README.md#repeated-binary-appends">Binary strings ↗</a>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/v0.13.0/results">Full report ↗</a>
       <a class="text-link" href="https://github.com/Spaceghost/blood-ruby/tree/v0.13.0/tools">Reproduce the run ↗</a>
     </div>

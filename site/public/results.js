@@ -33,11 +33,50 @@ async function load(name) {
   return response.json()
 }
 
+// Keep the order in the raw files. Sorting either column here would
+// turn pairs into independent ranks and obscure scheduler variation.
+function showPairs(data, field, scale, units, label, fmt, pct, before, after) {
+  const prev = data.previous.samples[workload][field]
+  const curr = data.samples[workload]['blood-ruby'][field]
+  const lower = curr.filter((n, i) => n < prev[i]).length
+  const what = field === 'peak_kib' ? 'had lower peak memory' : field === 'cpu_ms' ? 'used less CPU time' : 'finished sooner'
+  $('pair-count').textContent = after+' '+what+' in '+lower+' of '+prev.length+' pairs'
+  $('pair-program').textContent = title(workload)+' · '+label+' · '+units
+  $('pair-info').textContent = 'Each row compares two fresh processes on the same CPU. The releases took turns running first.'+
+    (metric === 'batch' ? ' Times are divided by '+data.repeat+' repetitions.' : '')
+  $('pair-before').textContent = before
+  $('pair-after').textContent = after
+  $('pair-data').href = '/blood-ruby/results/'+(metric === 'batch' ? 'batch' : 'single')+'.json'
+  const marks = $('pair-marks')
+  const rows = $('pair-rows')
+  marks.replaceChildren()
+  rows.replaceChildren()
+  for (const [i, value] of curr.entries()) {
+    const delta = 100*(value/prev[i]-1)
+    const mark = document.createElement('i')
+    mark.className = value === prev[i] ? 'same' : value > prev[i] ? 'more' : 'less'
+    mark.title = 'Pair '+(i+1)+' · '+pct(delta)
+    marks.append(mark)
+    const row = rows.insertRow()
+    const number = document.createElement('th')
+    number.scope = 'row'
+    number.textContent = i+1
+    row.append(number)
+    row.insertCell().textContent = i%2 ? before : after
+    row.insertCell().textContent = fmt(prev[i]/scale)
+    row.insertCell().textContent = fmt(value/scale)
+    const change = row.insertCell()
+    change.textContent = pct(delta)
+    change.className = mark.className
+  }
+}
+
 // Every pair was timed in the same run. Keep old results separate from
 // the four-engine chart so one interpreter never appears to be two.
 function changes(data, memory) {
   const section = $('release-delta')
   section.hidden = metric==='compat' || !data.previous
+  $('paired-runs').hidden = section.hidden
   if (section.hidden) return
   const before = data.previous.version.split(' ')[1]
   const after = data.versions['blood-ruby'].split(' ')[1]
@@ -53,6 +92,7 @@ function changes(data, memory) {
     return {name, old, now, delta:100*(now/old-1)}
   })
   const chosen = pairs.find(item=>item.name===workload)
+  showPairs(data,field,scale,units,label,fmt,pct,before,after)
   const limit = Math.max(1,...pairs.map(item=>Math.abs(item.delta)))
   $('delta-version').textContent = 'Blood Ruby '+before+' → '+after
   $('delta-figure').textContent = pct(chosen.delta)

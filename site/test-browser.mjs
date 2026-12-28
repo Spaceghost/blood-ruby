@@ -127,6 +127,7 @@ try {
   await page.click('[data-metric="compat"]')
   assert.match(await page.textContent('#runtimes'),/680 \/ 680/)
   assert.equal(await page.isVisible('#release-delta'),false)
+  assert.equal(await page.isVisible('#paired-runs'),false)
   assert.equal(await page.isVisible('#time-source'),false)
   await page.selectOption('#sample','method')
   for (const metric of ['batch','single','rss']) {
@@ -169,6 +170,24 @@ try {
       assert.equal(pairedFilm.search,chart.search)
       assert.equal(chart.searchParams.get('clock'),field==='cpu_ms'?'cpu':null)
       const divisor = metric==='rss'?1024:runData.repeat
+      const earlier = runData.previous.samples.floats[field]
+      const latest = runData.samples.floats['blood-ruby'][field]
+      const fewer = latest.filter((v,i)=>v<earlier[i]).length
+      assert((await page.textContent('#pair-count')).endsWith('in '+fewer+' of '+earlier.length+' pairs'))
+      assert.equal(await page.locator('#pair-marks i').count(),earlier.length)
+      assert.equal(await page.locator('#pair-marks .less').count(),fewer)
+      assert.match(runData.previous.order, /current first in measured round 1/)
+      await page.click('#paired-runs summary')
+      assert(await page.isVisible('#pair-rows'))
+      const firstVersion = runData.versions['blood-ruby'].split(' ')[1]
+      const oldVersion = runData.previous.version.split(' ')[1]
+      assert.deepEqual(await page.locator('#pair-rows td:first-of-type').allTextContents(),
+        latest.map((_,i)=>i%2 ? oldVersion : firstVersion))
+      for (const [i,values] of [earlier,latest].entries()) {
+        assert.deepEqual(await page.locator('#pair-rows td:nth-of-type('+(i+2)+')').allTextContents(),
+          values.map(n=>(n/divisor).toFixed(metric==='rss'?2:3)))
+      }
+      await page.click('#paired-runs summary')
       assert.deepEqual(await page.locator('#runtimes>div>span:last-child').allTextContents(),
         Object.values(runData.samples.floats).map(row=>(midpoint(row[field])/divisor).toFixed(metric==='rss'?2:3)))
     }
@@ -453,7 +472,12 @@ try {
         const note = await page.textContent('#rail-note')
         assert(note.includes('to '+requests[key].yaml.stringio_requires+'.'))
         assert(note.includes(requests[key].process_medians_ms.length*7+' requests per route'))
-        for (const {six_pages_ms: times} of progress.request_cycles || []) {
+        const groups = progress.request_cycles || []
+        if (groups.length) {
+          const faster = groups.filter(({six_pages_ms: times})=>times[key]<times.stock).length
+          assert((await page.textContent('#rail-caption')).includes(faster+' of '+groups.length+' groups of 16 processes'))
+        }
+        for (const {six_pages_ms: times} of groups) {
           const delta = (times[key]/times.stock-1)*100
           assert((await page.textContent('#rail-caption')).includes(delta.toFixed(1)+'%'))
         }

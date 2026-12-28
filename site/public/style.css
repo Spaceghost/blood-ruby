@@ -526,6 +526,31 @@ details pre{font-size:13px;color:var(--red);margin:20px 0 4px;white-space:pre-wr
   .package p{margin-top:6px}
 }
 @media(max-width:380px){.package-index{display:none}.package summary strong{grid-column:1/3}}
+#paired-runs{border-top:0;padding:0;color:var(--paper);font-size:13px}
+#paired-runs summary{padding:15px 0}
+#pair-marks{display:inline-flex;vertical-align:middle;margin-left:16px;gap:3px;transform:skewX(-12deg)}
+#pair-marks i{width:7px;height:14px;background:var(--paper)}
+#pair-marks .more{background:repeating-linear-gradient(-55deg,var(--red) 0 2px,transparent 2px 4px)}
+#pair-marks .same{background:var(--dim);height:2px;align-self:center}
+.pair-panel{display:grid;grid-template-columns:31% 1fr;align-items:start;gap:6%;padding:10px 0 24px}
+.pair-panel h3{font-size:14px;font-weight:400}
+.pair-panel p{margin:12px 0 16px;line-height:1.6;color:var(--muted)}
+.pair-panel table{border-collapse:collapse;text-align:right;font:13px var(--mono);font-variant-numeric:tabular-nums}
+.pair-panel th{font-weight:400;color:var(--muted)}
+.pair-panel th,.pair-panel td{padding:8px 0;border-bottom:1px solid var(--rule)}
+.pair-panel th:first-child{text-align:left}
+.pair-panel td.more{color:var(--red)}
+.pair-panel tr:hover{background:#291516}
+@media(max-width:800px){
+  .pair-panel{grid-template-columns:100%;gap:18px}
+  #pair-marks{display:flex;width:fit-content;margin:9px 0 0 18px}
+}
+@media(max-width:540px){
+  .pair-panel table{font-size:clamp(10px,2.7vw,12px)}
+  #paired-runs summary{font-size:12px;text-wrap:balance}
+  #pair-count{display:inline-block;max-width:calc(100% - 22px);vertical-align:top}
+  .pair-panel h3{text-wrap:balance}
+}
 /* Each program shares a center line. Keep increases visible at every width. */
 #release-delta:not([hidden]){display:grid;grid-template-columns:31% 1fr;gap:6%;align-items:center;padding:35px 0;border-bottom:1px solid var(--rule)}
 .delta-detail{min-width:0}
