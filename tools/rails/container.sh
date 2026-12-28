@@ -98,24 +98,50 @@ case "$1" in
   pages)
     export GEM_HOME=/opt/gems/ruby/3.4.0 GEM_PATH=/opt/gems/ruby/3.4.0
     export BUNDLE_WITHOUT=development:test:minimagick ROUNDS=6
-    sha256sum /blood-ruby/blood-ruby /redmine/Gemfile.lock /work/rails/{pages.rb,container.sh} \
-      /blood-ruby/libblood_ruby_{prism,bcrypt,commonmarker,nokogiri}.so >/out/pages-build.sha256
-    for slot in 0 1 2 3; do
+    # Running all six orders gives each interpreter two turns in each
+    # position. Without a previous build, alternate four pairs as before.
+    order=("cruby blood-ruby" "blood-ruby cruby" "cruby blood-ruby" "blood-ruby cruby")
+    inputs=(/opt/redmine.tar.gz /opt/test.sqlite3 /work/rails/Redmine.lock /work/rails/{pages.rb,container.sh}
+            /blood-ruby/blood-ruby /blood-ruby/libblood_ruby_{prism,bcrypt,commonmarker,nokogiri}.so)
+    if [[ -n ${BR_PREVIOUS:-} ]]; then
+      order=("cruby previous blood-ruby" "blood-ruby previous cruby"
+             "previous blood-ruby cruby" "cruby blood-ruby previous"
+             "blood-ruby cruby previous" "previous cruby blood-ruby")
+      inputs+=("$BR_PREVIOUS")
+    fi
+    # A partial run must never validate against an older set of samples.
+    : > /out/pages-build.sha256
+    sha256sum "${inputs[@]}" >/out/pages-start.sha256
+    for slot in "${!order[@]}"; do
       export ORDER_SLOT=$slot
-      if ((slot % 2)); then engines=(blood-ruby cruby); else engines=(cruby blood-ruby); fi
+      read -ra engines <<< "${order[slot]}"
       for engine in "${engines[@]}"; do
         cmd=(ruby)
         if [[ $engine == blood-ruby ]]; then
           cmd=(env "${native_env[@]}" /blood-ruby/blood-ruby)
+        elif [[ $engine == previous ]]; then
+          cmd=(env "${native_env[@]}" "$BR_PREVIOUS")
         fi
-        echo "Rendering six Redmine pages with $engine, pair $((slot + 1))/4"
+        echo "Rendering six Redmine pages with $engine, group $((slot + 1))/${#order[@]}"
         prefix="/out/pages-$engine-$slot"
         sample=$(mktemp "$prefix.XXXXXXXX")
-        taskset -c "$BR_CPU" "${cmd[@]}" /work/rails/pages.rb "$sample" >"$prefix.log" 2>&1 &&
-          [[ -s $sample ]] || { tail -30 "$prefix.log" >&2; rm -f "$sample"; exit 1; }
+        # Never let one process inherit another's database, caches or files.
+        work=$(mktemp -d /redmine/app.XXXXXXXX)
+        (
+          cd "$work" &&
+          tar -xzf /opt/redmine.tar.gz --strip-components=1 --no-same-owner &&
+          cp /opt/database.yml config/database.yml &&
+          cp /work/rails/Redmine.lock Gemfile.lock &&
+          cp /opt/test.sqlite3 db/blood_ruby.sqlite3 &&
+          taskset -c "$BR_CPU" "${cmd[@]}" /work/rails/pages.rb "$sample"
+        ) >"$prefix.log" 2>&1 || { tail -30 "$prefix.log" >&2; exit 1; }
+        rm -rf -- "$work"
+        [[ -s $sample ]]
         mv "$sample" "$prefix.json"
       done
     done
+    sha256sum --check --quiet /out/pages-start.sha256
+    mv /out/pages-start.sha256 /out/pages-build.sha256
     ;;
   database)
     export VM_GEMS=/opt/gems/ruby/3.4.0

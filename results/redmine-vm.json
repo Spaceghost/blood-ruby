@@ -1,10 +1,10 @@
 {
-  "generated_at": "2026-12-27T23:56:26.790687+00:00",
+  "generated_at": "2026-12-28T03:45:20.249559+00:00",
   "application": "Redmine 6.1.7",
   "image": "docker.io/library/ruby@sha256:7ee644f4110175f6cf5da2e0ec1c3187926d000cda906a841d6abf4e70e944a6",
   "versions": {
     "cruby": "ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +PRISM [x86_64-linux]",
-    "blood-ruby": "blood-ruby 0.13.0 (Blood Ruby interpreter)"
+    "blood-ruby": "blood-ruby 0.14.0 (Blood Ruby interpreter)"
   },
   "database": "SQLite",
   "network": false,
@@ -26,8 +26,8 @@
     "/opt/redmine.tar.gz": "607d24bcbcb44665d3423ec214818150a61167c1d4e1a0d2b5ec020d766a85e3",
     "db/blood_ruby.sqlite3": "b94f375536d72a552a469813620b5238f14f64fb887af1e771423938e3dbea21",
     "Gemfile.lock": "cdd57c88d0b3a1c05e733529de1ef4d9af0cb3e1e5dade434c8d5dd80878789e",
-    "/work/rails/container.sh": "3f7ee7e3619d27796f028804a02afa67da8380e74b337ec10f12a9e959eae474",
-    "/blood-ruby/blood-ruby": "81b223ef1a5adffc2a0277ed8960620344dbe1572c9b0843e8f0544d381a2f9b",
+    "/work/rails/container.sh": "b7cf9a441cba985627b666bd7699a44c9bd684dee62a1a08677c0be68a3518f6",
+    "/blood-ruby/blood-ruby": "ec2cfe8e197e26a7b622e10162fdad8586a7a16004edb71817171158cad55277",
     "/blood-ruby/libblood_ruby_prism.so": "509b74175cb5ac736d16b3a9952097f593b0c25843eef89e466d34198284acbe",
     "/blood-ruby/libblood_ruby_bcrypt.so": "b43c8f4bd1ad43bbbdfdc54196747aea4d7607d4969d74a62b19631f1ad69462",
     "/blood-ruby/libblood_ruby_commonmarker.so": "bd18f0a8e2dd93dd28c8770a00036d0695bee15cf282878a6138ea31aba8c7d7",

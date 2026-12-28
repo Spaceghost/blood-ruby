@@ -1,10 +1,10 @@
 # Blood Ruby on Linux with native adapters
 
-This is the optional Linux x86-64-v3 package for Blood Ruby 0.13.0. It includes
+This is the optional Linux x86-64-v3 package for Blood Ruby 0.14.0. It includes
 the same interpreter and four shared libraries used in the [Redmine page
-measurements](https://github.com/Spaceghost/blood-ruby/blob/v0.13.0/results/pages.md).
+measurements](https://github.com/Spaceghost/blood-ruby/blob/v0.14.0/results/pages.md).
 You'll need glibc 2.34 or newer and libgcc_s. SQLite and OpenSSL use the
-system libraries. Use the smaller [Linux CLI](https://github.com/Spaceghost/blood-ruby/releases/download/v0.13.0/blood-ruby-linux-x64.tar.gz)
+system libraries. Use the smaller [Linux CLI](https://github.com/Spaceghost/blood-ruby/releases/download/v0.14.0/blood-ruby-linux-x64.tar.gz)
 if you only need the interpreter.
 
 Extract the archive in a new directory. From the extracted `blood-ruby` directory,
@@ -32,5 +32,5 @@ their notices in `notices/native`. Gem sources, Rails, Redmine and their
 dependencies are installed separately. Some APIs in these gems are still
 unsupported. Blood Ruby cannot load arbitrary CRuby extensions.
 
-[Supported methods and limitations](https://github.com/Spaceghost/blood-ruby/blob/v0.13.0/README.md#native-gems-on-linux)
-· [Build and test Redmine](https://github.com/Spaceghost/blood-ruby/tree/v0.13.0/tools/rails)
+[Supported methods and limitations](https://github.com/Spaceghost/blood-ruby/blob/v0.14.0/README.md#native-gems-on-linux)
+· [Build and test Redmine](https://github.com/Spaceghost/blood-ruby/tree/v0.14.0/tools/rails)

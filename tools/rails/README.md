@@ -20,7 +20,7 @@ export BR_RAILS_HOME="$work/redmine"
 (
   set -e
   cd "$work"
-  base=https://github.com/Spaceghost/blood-ruby/releases/download/v0.13.0
+  base=https://github.com/Spaceghost/blood-ruby/releases/download/v0.14.0
   for file in SHA256SUMS blood-ruby-src.tar.gz blood-ruby-linux-x64-adapters.tar.gz; do
     curl -fsSL --retry 3 "$base/$file" -o "$file"
   done
@@ -55,20 +55,24 @@ tools/rails/redmine database
 tools/rails/redmine measure
 ```
 
-To compare two standalone VMs, set `BR_PREVIOUS` when running `probe`, `quick`
-or `all`. To reproduce the release comparison, use the Linux x86-64 binary from
-[0.12.0](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0).
+To compare two standalone VMs, set `BR_PREVIOUS` when running `probe`, `quick`,
+`pages` or `all`. To reproduce the release comparison, use the Linux x86-64 binary from
+[0.13.0](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.13.0).
 From the repository root, after the setup step, run
 
 ```sh
 previous=$(mktemp -d)
-gh release download v0.12.0 --repo Spaceghost/blood-ruby \
+gh release download v0.13.0 --repo Spaceghost/blood-ruby \
   --pattern blood-ruby-linux-x64.tar.gz --dir "$previous"
-echo "a51c9f4a837034298301627cb9af2200ce5d664cb4b2945e46755e0a374587d0  $previous/blood-ruby-linux-x64.tar.gz" | sha256sum -c -
+echo "2b69ec5ae94311c6e52bdca7034e80a6906cc4a88ba2308f8a66a27c6120160b  $previous/blood-ruby-linux-x64.tar.gz" | sha256sum -c -
 tar -xzf "$previous/blood-ruby-linux-x64.tar.gz" -C "$previous" blood-ruby
-echo "493efde031186551f8e00671469a472ee26dc01b48bef454390d394116e6ce2f  $previous/blood-ruby" | sha256sum -c -
+echo "81b223ef1a5adffc2a0277ed8960620344dbe1572c9b0843e8f0544d381a2f9b  $previous/blood-ruby" | sha256sum -c -
 BR_PREVIOUS="$previous/blood-ruby" tools/rails/redmine probe
 ```
+
+After the [native gem checks](#native-gem-checks), run
+`BR_PREVIOUS="$previous/blood-ruby" tools/rails/redmine pages` for the full
+application comparison. It uses the same four native libraries on both VMs.
 
 The container mounts the previous binary read-only. It runs the same
 unmodified Ruby files on both VMs and checks every answer against CRuby.
@@ -137,7 +141,7 @@ passed with no skips.
 
 On JRuby 10.1 and TruffleRuby Community 40.1, run
 `tools/rails/test-activesupport.sh --compare` to compare both configurations
-even when stock Rails fails. In the 0.13.0 checks for each Rails version,
+even when stock Rails fails. In the 0.14.0 checks for each Rails version,
 JRuby had six failures and two errors and TruffleRuby had five failures.
 The failures covered grapheme length and constant lookup on both engines,
 plus timestamps and indifferent hash key transforms on JRuby.
@@ -225,20 +229,25 @@ After `setup` and the [native gem checks](#native-gem-checks), run
 native bridges. The CLI boots the real Redmine 6.1.7 test application on
 Rails 7.2.4, using Bundler's locked application dependencies and the seeded
 SQLite database. It excludes the development, test-runner and MiniMagick
-gem groups. Neither interpreter loads the Blood Ruby ActiveSupport or
-inflector gems. There is no HTTP server or network connection.
+gem groups. All runtimes leave the Blood Ruby ActiveSupport and inflector
+gems off. There is no HTTP server or network connection.
 
-Four pairs of fresh CRuby and Blood Ruby processes alternate which starts
-first on one CPU. The [same Ruby program](pages.rb) runs on each. Boot
-measures loading the Rails environment. A first pass through the six
+By default four pairs of fresh CRuby and Blood Ruby processes alternate
+which starts first on one CPU. Set `BR_PREVIOUS` to compare a second
+Blood Ruby release in the same run. The driver runs all six orders of
+the three runtimes, so each starts first twice. Each process runs the
+[same program](pages.rb) with a private copy of the same database.
+
+Boot measures loading the Rails environment. A first pass through the six
 routes warms the application. Six further rounds rotate the starting
-route, giving 24 warm requests per page and interpreter. The timer covers
+route. That gives 24 warm requests per page per runtime by default, or 36
+with the previous release included. The timer covers
 `Rails.application.call`, reading the body and closing the response.
 It excludes making the Rack environment and checking the HTML. The report
 shows wall and process CPU time, plus Linux peak RSS over the whole run.
 
 The [validator](pages.py) compares status, content type, title, length and
-SHA-256 of each page's HTML across all eight processes. The only change
+SHA-256 of each page's HTML across all processes. The only change
 before hashing replaces the eight random hexadecimal digits at the end of
 19 form names across the six pages. Each process checks all warm responses
 against its own first pass. It also checks which saved queries and custom
@@ -248,7 +257,8 @@ go to `redmine-6.1.7-report/pages.json` under the cache directory. Set
 `BR_PUBLISH_PAGES=1` when invoking `tools/rails/redmine pages` to update
 [the checked-in report](../../results/pages.md) and JSON after validation.
 
-Each warm result is the median of four process medians. A six-page time
+The two-runtime run checks 336 responses. The release comparison checks 756.
+Each warm result is the median of the process medians. A six-page time
 uses the sum for each round before taking medians. The individual medians
 need not add up to that time. Each engine uses its own SQLite library.
 This tests anonymous reads on fixtures. It does not establish parity for
@@ -312,7 +322,7 @@ cannot run the SQL endpoint and is excluded from this comparison.
   exercises nested hashes, durations, leap days, JSON, ERB and query strings.
   [stack.rb](stack.rb) checks Rails model validation, inflections, caching,
   notifications, Pacific time in winter and summer, Rack query parameters
-  and Active Record type casts. Blood Ruby 0.13 loads Rails directly.
+  and Active Record type casts. Both 0.13 and 0.14 load Rails directly.
   The driver compares output byte for byte with the pinned bundle running
   under CRuby.
 
@@ -368,7 +378,7 @@ gives every selection a turn in each position and after each other selection.
 There are seven timed rounds per process. Each round includes all six pages.
 
 From 0.10 through 0.12 we used three full rotations of 16 processes.
-For 0.13 we ran four full rotations with the final packages. The runner
+For 0.13 and 0.14 we ran four rotations per release. The runner
 clears the completion marker before each stage and writes the CPU number
 only after all of its samples succeed. To pool complete rotations, save
 a copy of `results/redmine.json` after each `measure` and
@@ -376,8 +386,8 @@ a copy of `results/redmine.json` after each `measure` and
 `python3 tools/rails/report.py --pool first.json second.json third.json fourth.json`.
 The report checks the executable, packages, machine, fixture set and each
 rotation’s order, timings and outputs. It rejects incomplete stages and
-repeated process records, even if only one slot was reused. The 0.13
-median uses all 112 six-page rounds per configuration. Individual
+repeated process records, even if only one slot was reused. Each release
+since 0.13 uses all 112 six-page rounds per configuration. Individual
 rotation medians and the original samples stay in the report. The separate
 method and attribute tables use the first replay. Later replays stay in the JSON.
 The final report supplies the separate verified VM probe. All rotations must
