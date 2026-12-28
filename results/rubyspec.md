@@ -2,8 +2,8 @@
 
 [Per-file counts](rubyspec.json) · [Run the suite](../tools/rubyspec/README.md) · [Bootstrap checks](README.md)
 
-On 2026-12-27 UTC, Blood Ruby 0.13.0 passed **25,960 examples** across a scan
-of 3,798 upstream files. **25,828 examples** passed on both engines
+On 2026-12-28 UTC, Blood Ruby 0.14.0 passed **26,029 examples** across a scan
+of 3,798 upstream files. **25,897 examples** passed on both engines
 in complete files with the same description, occurrence and number of expectations.
 This stricter count can exclude generated names and implementation-specific behavior.
 
@@ -16,13 +16,13 @@ The [raw counts](rubyspec.json) identify each file, the tested executable, harne
 | language | CRuby | 80 | 2,938 | 0 | 0 | 6 | 0 |
 | language | Blood Ruby | 80 | 2,069 | 224 | 117 | 6 | 7 |
 | core | CRuby | 2,159 | 23,130 | 4 | 4 | 90 | 0 |
-| core | Blood Ruby | 2,159 | 19,567 | 1,200 | 2,260 | 86 | 8 |
+| core | Blood Ruby | 2,159 | 19,570 | 1,197 | 2,260 | 86 | 8 |
 | library | CRuby | 1,527 | 6,913 | 4 | 0 | 254 | 0 |
-| library | Blood Ruby | 1,527 | 4,165 | 178 | 1,660 | 237 | 121 |
+| library | Blood Ruby | 1,527 | 4,231 | 112 | 1,660 | 237 | 121 |
 | command_line | CRuby | 32 | 174 | 0 | 0 | 0 | 0 |
 | command_line | Blood Ruby | 32 | 159 | 15 | 0 | 0 | 0 |
 | **Total** | CRuby | 3,798 | 33,155 | 8 | 4 | 350 | 0 |
-| **Total** | Blood Ruby | 3,798 | 25,960 | 1,617 | 4,037 | 329 | 136 |
+| **Total** | Blood Ruby | 3,798 | 26,029 | 1,548 | 4,037 | 329 | 136 |
 
 Pass, fail, error and skipped count **examples**. Failure means an expectation failed or was missing.
 Error means an exception escaped the example or its setup or teardown. A skip or an unimplemented
@@ -34,8 +34,8 @@ No percentage of full Ruby compatibility follows from these counts.
 
 | Engine | Outside-example errors | Runner errors | Timeouts | Signals | Empty complete files | Expectations |
 |---|---:|---:|---:|---:|---:|---:|
-| CRuby | 0 | 0 | 0 | 0 | 164 | 132,726 |
-| Blood Ruby | 136 | 0 | 0 | 0 | 165 | 114,107 |
+| CRuby | 0 | 0 | 0 | 0 | 164 | 178,294 |
+| Blood Ruby | 136 | 0 | 0 | 0 | 165 | 114,117 |
 
 The first four columns sum to incomplete files. These include load or parse errors, errors in
 shared setup, missing or inconsistent event streams, wall timeouts and processes stopped by

@@ -157,18 +157,17 @@ different number of checks. Both filters show the previous Blood Ruby
 result below the current example. The shared count compares each run with
 its own CRuby run, so these three numbers can change independently.
 
-The [0.12 rerun](../../results/rubyspec-v0.12.0.md) and 0.13 use a 60-second
-limit per file. The reporter now loads JSON after the examples run. The
-published 0.12 tag predates that change. To rebuild the projection, use
-the 0.12 examples collected by the current harness and shipped with 0.13.
+The [0.13 report](../../results/rubyspec-v0.13.0.md) and the 0.14 run
+both use a 60-second limit per file. Both runs load JSON after the examples
+finish. To rebuild the projection, download the original 0.13 export.
 
 ```sh
 temp=$(mktemp -d)
 gh release download v0.13.0 --repo Spaceghost/blood-ruby \
-  --pattern rubyspec-examples-v0.12.0.json --dir "$temp"
-echo "1cf25442839a72b610ae42998120543e32166e060d4e978ad08970cbd3af29e5  $temp/rubyspec-examples-v0.12.0.json" | sha256sum -c -
-python3 site/spec-baseline.py --previous-examples "$temp/rubyspec-examples-v0.12.0.json" \
-  < results/rubyspec-v0.12.0.json > site/public/spec-base.json
+  --pattern rubyspec-examples.json --dir "$temp"
+echo "0a506efbf22eeb646765741ab6c859ee60a0a45c533b732f79bd8db0226a9f43  $temp/rubyspec-examples.json" | sha256sum -c -
+python3 site/spec-baseline.py --previous-examples "$temp/rubyspec-examples.json" \
+  < results/rubyspec-v0.13.0.json > site/public/spec-base.json
 ```
 
 The projection checks both example exports against the associated reports.
