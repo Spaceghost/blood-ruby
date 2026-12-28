@@ -209,23 +209,27 @@ function update(data) {
   const versions=paired ? {previous:data.previous.version,'blood-ruby':data.versions['blood-ruby']} : data.versions
   const labels=paired ? Object.fromEntries(Object.entries(versions).map(([engine,v])=>[engine,'v'+v.split(' ')[1]])) : names
   const next=keys.map(key=>{
-    const series=Object.keys(labels).filter(engine=>engine==='previous'||data.samples[key][engine]).map(engine=>{
+    const inputs=Object.keys(labels).filter(engine=>engine==='previous'||data.samples[key][engine]).map(engine=>{
       const job=engine==='previous'?data.previous.samples[key]:data.samples[key][engine]
       const samples=job[field]
       if(!Array.isArray(samples)||samples.length>runs||samples.some(n=>!Number.isFinite(n)||n<=0))
         throw Error('Bad measurement')
-      const value=median(samples)
-      return {engine,value:value===null?null:value/scale,count:samples.length}
+      return {engine,samples}
     })
-    if(!series.length || (!local && series.length!==Object.keys(labels).length))throw Error('Missing runtimes')
-    // Compare matching process pairs before aggregation. A loopback
-    // snapshot can contain one half of a pair while the other is running.
+    if(!inputs.length || ((paired||!local) && inputs.length!==Object.keys(labels).length))throw Error('Missing runtimes')
+    // The loopback server publishes after each process. Exclude a half-finished
+    // pair from both bars, the percentage and the count until its partner lands.
+    const pairs=paired?Math.min(...inputs.map(s=>s.samples.length)):0
+    const series=inputs.map(({engine,samples})=>{
+      const a=paired?samples.slice(0,pairs):samples
+      return {engine,value:a.length?median(a)/scale:null,count:a.length}
+    })
     let comparisons=[], pairLabel=''
-    if(paired && series.length===2 && series.every(s=>s.count===runs)){
-      const before=data.previous.samples[key][field]
-      comparisons=data.samples[key]['blood-ruby'][field].map((v,i)=>Math.sign(v-before[i]))
+    if(pairs){
+      const [before,now]=inputs
+      comparisons=now.samples.slice(0,pairs).map((v,i)=>Math.sign(v-before.samples[i]))
       const lower=comparisons.filter(n=>n<0).length
-      pairLabel=labels['blood-ruby']+' LOWER IN '+lower+' OF '+runs+(runs===1?' PAIR':' PAIRS')
+      pairLabel=labels['blood-ruby']+' LOWER IN '+lower+' OF '+pairs+(pairs===1?' PAIR':' PAIRS')
     }
     return {key,series,comparisons,pairLabel}
   })
@@ -266,7 +270,7 @@ function update(data) {
   const runsPerProcess=data.repeat+' run'+(data.repeat===1?'':'s')+' per process'
   const basis=runs===1?'one process':'the median of '+runs+' processes'
   $('detail').textContent=(pending?
-    count+' of '+target+' samples checked. Medians update as programs finish.':
+    count+' of '+target+' samples checked. '+(paired?'Medians use completed pairs only.':'Medians update as programs finish.'):
     'Each bar shows '+basis+', with '+runsPerProcess+'. '+scope)+
     (paired?' Change from '+labels.previous+' to '+labels['blood-ruby']+'. The releases alternated which ran first. The percentage compares medians. The count compares individual pairs. Small differences may be noise.':'')
   $('machine').textContent=`${data.cpu_model} · CPU ${data.cpu} · ${data.os} · ${data.utc}`

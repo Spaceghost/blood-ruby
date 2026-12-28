@@ -82,6 +82,47 @@ try {
     for (const type of ['single','batch']) {
       files[type]=await (await page.request.get(new URL('results/'+type+'.json',url).href)).json()
     }
+    if(url.hostname==='127.0.0.1'){
+      // Simulate both orders of arrival. One process finishes first each
+      // round, but the two release bars must always use the same rounds.
+      const live=await browser.newPage({reducedMotion:'reduce'})
+      live.on('pageerror',e=>errors.push(e.message))
+      const stream=new URL(url)
+      stream.hash='live'
+      const {versions,previous}=files.batch
+      let prior=0, current=1
+      const job=(n,cpu,wall)=>({cpu_ms:cpu.slice(0,n),wall_ms:wall.slice(0,n)})
+      await live.route('**/stream.json',r=>r.fulfill({json:{
+        ...files.batch,runs:3,repeat:10,
+        versions:{'blood-ruby':versions['blood-ruby']},
+        samples:{floats:{'blood-ruby':job(current,[20,30,40],[50,70,90])}},
+        previous:{...previous,samples:{floats:job(prior,[30,30,90],[40,80,70])}}
+      }}))
+      await live.goto(stream.href)
+      await live.waitForSelector('#workload:enabled')
+      await live.selectOption('#comparison','releases')
+      await live.selectOption('#dataset','live-cpu')
+      const check=async (state,values,caption)=>{
+        await live.waitForFunction(s=>document.querySelector('#state').textContent===s,state)
+        assert.deepEqual(await live.locator('#numbers tr td:nth-child(2)').allTextContents(),values)
+        assert.equal(await live.textContent('#pair-label'),caption?'v'+versions['blood-ruby'].split(' ')[1]+' LOWER IN '+caption:'')
+        if(state.startsWith('Live ')){
+          assert.match(await live.textContent('#detail'),/completed pairs only/)
+          assert.equal(await live.isVisible('#export'),false)
+        }
+      }
+      await check('Live 0/6',['pending','pending'],'')
+      prior=2
+      await check('Live 2/6',['3.000','2.000'],'1 OF 1 PAIR')
+      current=3
+      await check('Live 4/6',['3.000','2.500'],'1 OF 2 PAIRS')
+      prior=3
+      await check('Complete 6/6',['3.000','3.000'],'2 OF 3 PAIRS')
+      await live.selectOption('#dataset','live')
+      await check('Complete 6/6',['7.000','7.000'],'1 OF 3 PAIRS')
+      await live.close()
+      console.log('Verified complete pairs only on the live stream')
+    }
     for (const mode of ['engines','releases']){
       await page.selectOption('#comparison',mode)
       await page.waitForSelector('#workload:enabled')
