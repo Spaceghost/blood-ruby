@@ -11,11 +11,17 @@ Both builds execute the same register bytecode. No installed Ruby is needed to r
 [Replay the latest benchmarks](https://spacegho.st/blood-ruby/live.html) ·
 [Check RubySpec coverage](results/rubyspec.md)
 
-[**Release 0.13.0**](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.13.0)
-boots Redmine 6.1.7 on Linux with Rails 7.2.4, a local SQLite database and
-[four native adapters](#native-gems-on-linux). The [standalone interpreter](results/pages.md)
-serves six pages, including the issue list and issue detail. The response
-checks compare all HTML with CRuby after normalizing random form names.
+[**Release 0.14.0**](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.14.0)
+improves method dispatch, including `super`, aliases and forwarded arguments.
+It passes [25,897 RubySpec examples with the same checks as CRuby](#rubyspec),
+69 more than 0.13. Repeated Mandelbrot and Fibonacci used 18.9% and 16.4%
+less CPU time. The integer loop used 8.5% more. [Inspect every pair](#compare-the-runtimes).
+
+The [standalone interpreter](results/pages.md) boots Redmine 6.1.7 on Linux
+with Rails 7.2.4, SQLite and [four native adapters](#native-gems-on-linux).
+Across CRuby and two Blood Ruby releases, all 756 responses matched after
+normalizing random form names. [Six warm requests](#full-redmine-pages)
+used 4.0% less CPU than 0.13 but took 6.8% longer on the clock.
 
 Both runtimes ran the same [six upstream Redmine files](tools/rails/README.md#standalone-redmine-tests).
 They matched on [1,051 tests and 4,167 assertions](results/redmine-vm.json),
@@ -201,7 +207,7 @@ need explicit support.
 
 ### Native gems on Linux
 
-[Download the interpreter with the four adapters](https://github.com/Spaceghost/blood-ruby/releases/download/v0.13.0/blood-ruby-linux-x64-adapters.tar.gz)
+[Download the interpreter with the four adapters](https://github.com/Spaceghost/blood-ruby/releases/download/v0.14.0/blood-ruby-linux-x64-adapters.tar.gz)
 for Linux x86-64-v3 with glibc 2.34 or later. See the [quick start](docs/linux.md).
 
 For the same optional libraries as the [standalone Redmine test](tools/rails/README.md#standalone-redmine-tests),
@@ -467,8 +473,8 @@ through your Gemfile or enable individual methods in an initializer.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.13.0", require: false
-  gem "blood-ruby-activesupport", "0.13.0"
+  gem "blood-ruby-inflector", "0.14.0", require: false
+  gem "blood-ruby-activesupport", "0.14.0"
 end
 ```
 
@@ -493,28 +499,29 @@ name into a label, then call `camelize` and `titleize` on the model name.
 
 | Ruby engine | Rails alone | With the gem | Speedup | Pairs faster |
 | --- | ---: | ---: | ---: | ---: |
-| CRuby 4.1.0 | 31.22 µs | 2.57 µs | **12.12×** | 4 of 4 |
-| JRuby 10.1.3.1 | 18.82 µs | 8.74 µs | **2.15×** | 4 of 4 |
-| TruffleRuby 40.1.1 | 85.89 µs | 25.24 µs | **3.40×** | 4 of 4 |
+| CRuby 4.1.0 | 31.52 µs | 2.20 µs | **14.29×** | 4 of 4 |
+| JRuby 10.1.3.1 | 12.97 µs | 5.32 µs | **2.44×** | 4 of 4 |
+| TruffleRuby 40.1.1 | 48.47 µs | 17.80 µs | **2.72×** | 4 of 4 |
 
 Each time is the median for the five calls together. We ran four pairs of
-Ruby processes on the same host, alternating which configuration ran first.
-The speedup divides the two medians. These numbers describe the gem on the
-listed Ruby engines. [Whole Redmine requests](#rails-status) and the
+Ruby processes per engine, alternating which configuration ran first.
+The speedup divides the two medians. These numbers describe the gem on
+each host engine. [Whole Redmine requests](#rails-status) and the
 standalone interpreter have separate measurements.
 
-On CRuby, converting the keys in nested issue data ran **4.58×** as fast
-for string keys and **4.20×** for symbol keys. The other two engines use
-Rails for both operations. On TruffleRuby, encoding nested query parameters
-ran **2.18×** as fast. For long multilingual URL slugs we saw **7.13×**
-on CRuby, **1.95×** on JRuby and **1.19×** on TruffleRuby. Only two of
-four TruffleRuby pairs were faster for those slugs.
+On CRuby, converting the keys in nested issue data ran **5.04×** as fast
+for string keys and **4.17×** for symbol keys. JRuby and TruffleRuby
+leave those two operations to Rails. Creating long multilingual URL
+slugs measured **7.73×** on CRuby, **2.01×** on JRuby and **1.52×**
+on TruffleRuby. All four pairs were faster on each engine for those slugs.
 
-Input size and encoding matter. On JRuby, `tidy_bytes` repaired broken
-Windows-1252 quotes at **4.49×** the stock rate. Transliteration of ASCII
-titles measured **0.77×**, with two pairs faster and two slower.
-TruffleRuby's short multilingual transliteration measured **0.29×**
-and lost all four pairs. Its long input measured **1.42×**.
+Results depend on the input and the engine. Nested `to_query` on CRuby
+took 14.83 µs with Rails alone and 17.25 µs with the gem. It was faster
+in two pairs and slower in two. Transliteration of ASCII titles on JRuby
+measured 0.72×, with one pair faster and three slower. On TruffleRuby
+short multilingual transliteration measured 0.83× and long text measured 1.28×.
+These are wall times on a shared machine. Inspect the individual pairs
+before attributing small differences to the adapter.
 [See the individual timing pairs and controls](results/components.md).
 
 ```ruby
@@ -526,27 +533,29 @@ ActiveSupport::Inflector.transliterate("Cafe\u0301")  # => "Cafe"
 # => "更新 "
 ```
 
-On Redmine 6.1.7 with CRuby 3.4.13, the six pages took 360.73 ms
-with stock Rails and 314.15 ms with the adapter (**−12.9%**). The
-four separate comparisons were −25.3%, −16.3%, +15.3% and −5.0%.
+On Redmine 6.1.7 with CRuby 3.4.13, the six warm pages took **289.90 ms**
+with stock Rails and **250.65 ms** with the full adapter (−13.5%).
+The four separate comparisons were −9.0%, −15.0%, −17.5% and −8.4%.
+Boot took 2.96 s with stock Rails and 3.06 s with the adapter.
 The [request report](results/redmine.md) pools 112 rounds per configuration
 in 64 processes. Each group installed the two source gems against the
 static library used in the upstream Redmine tests. All six routes returned
 the expected page structure.
-All 51 YAML streams in the extra check matched in every process.
 
-The guarded Psych 5.2.2 change alone measured 300.68 ms (−16.6%).
-With YAML off, the other methods together took 352.06 ms (−2.4%).
-In a separate replay of Redmine calls, `pluralize` ran 4.63×
-as fast and `singularize` ran 6.57× as fast.
-[Compare page results with 0.12](https://spacegho.st/blood-ruby?rails=pages#rails).
+The [Psych 5.2.2 change alone](https://spacegho.st/blood-ruby?rails=pages&config=yaml#rails)
+took 249.36 ms (−14.0%). It avoids a redundant `require "stringio"` on
+each write. All 51 YAML streams in the extra check matched in every process.
+With YAML off, the other methods together took 292.83 ms (+1.0%).
+A separate replay of Redmine calls measured 6.96× for `pluralize` and
+7.73× for `singularize`. These method timings do not predict page speed.
+[Compare the CRuby adapter with 0.13](https://spacegho.st/blood-ruby?rails=pages#rails).
 
 [Compare the three hosts](results/components.md) · [Install just one method](docs/components.md#enable-one-method)
 
 ## Rails status
 
 [Run Redmine with the prebuilt release](tools/rails/README.md#run-the-release-without-compiling) or
-[inspect the raw samples](results/pages.json). Blood Ruby 0.13 boots
+[inspect the raw samples](results/pages.json). Blood Ruby 0.14 boots
 Redmine 6.1.7 on Rails 7.2.4 with the [four native libraries](docs/linux.md)
 and a local SQLite database. The smaller CLI loads Rails directly but stops
 at Nokogiri when booting Redmine. It now handles concurrent-ruby’s
@@ -554,60 +563,66 @@ synchronized map by default.
 
 ### Full Redmine pages
 
-We used four pairs of new processes, alternating which engine ran first.
-Each loaded the application, visited all six pages once and served six
-more rounds. All 336 responses matched in status, content type and HTML
-after replacing the random suffixes on form names. Neither interpreter
-used the ActiveSupport accelerator.
+We ran CRuby and two Blood Ruby releases in all six possible orders.
+Each process loaded the app with its own copy of the same database,
+visited all six pages once and served six more rounds. All 756 responses
+matched in status, content type and HTML after replacing random suffixes
+on form names. The ActiveSupport accelerator stayed off.
 
-| Stage | CRuby 3.4.13 | Blood Ruby 0.13 |
-|---|---:|---:|
-| Load the Rails environment | 2.52 s | 2.10 s |
-| First six requests | 1.91 s | 2.90 s |
-| Six warm requests, wall time | 314.93 ms | 669.56 ms |
-| Six warm requests, CPU time | 279.38 ms | 570.34 ms |
-| Peak memory | 184.0 MiB | 297.5 MiB |
+| Stage | CRuby 3.4.13 | Blood Ruby 0.13 | Blood Ruby 0.14 |
+|---|---:|---:|---:|
+| Load the Rails environment | 2.97 s | 2.44 s | 2.30 s |
+| First six requests | 2.38 s | 3.04 s | 3.02 s |
+| Six warm requests, wall time | 381.64 ms | 704.13 ms | 751.72 ms |
+| Six warm requests, CPU time | 288.76 ms | 565.89 ms | 543.42 ms |
+| Median peak RSS | 180.9 MiB | 294.4 MiB | 294.4 MiB |
 
-On this host the [issue list and detail pages](results/pages.md) used
-2.30× and 2.18× as much CPU time on Blood Ruby as on CRuby.
-The test uses anonymous reads
-against Redmine fixtures, a single process at a time and no network.
+[Warm CPU time](https://spacegho.st/blood-ruby?rails=app&timer=cpu&against=previous#rails)
+fell in five of six groups. The median was down 4.0% overall, with
+a 6.1% drop on the issue list and a 0.6% rise on the issue detail page.
+[Elapsed time](https://spacegho.st/blood-ruby?rails=app&timer=wall&against=previous#rails)
+rose 6.8%. On this host 0.14 still needed 1.88× the CPU time and
+1.97× the wall time of CRuby for a warm round.
+
+These [measurements](results/pages.md) cover anonymous reads against
+Redmine fixtures, one process at a time without network access.
 The sqlite3 gem used SQLite 3.47.2 on CRuby and 3.40.1 on Blood Ruby.
 The [separate upstream tests](results/redmine-vm.json) include writes
 and signed-in requests. These checks cover six test files.
 
 Two smaller [request tests](results/redmine.md) isolate parts of the stack.
 The [open issues endpoint](https://spacegho.st/blood-ruby?rails=issues#rails)
-queries the fixture database through Active Record. It took 2.20 ms on
-Blood Ruby and 0.96 ms on CRuby. The [JSON endpoint](https://spacegho.st/blood-ruby?rails=api#rails)
-uses ActionController without the database or views. It took 440.21 µs on
-0.12, 306.70 µs on 0.13 and 111.71 µs on CRuby. Only 0.12
-needed RubyGems, Monitor and the map adapter preloaded for that endpoint.
-All three returned the expected HTTP 200 response and body.
+queries the fixture database through Active Record. It took 2.70 ms on
+Blood Ruby and 1.25 ms on CRuby. The [JSON endpoint](https://spacegho.st/blood-ruby?rails=api#rails)
+uses ActionController without the database or views. It took 354.80 µs on
+0.13, 308.47 µs on 0.14 and 127.94 µs on CRuby. CPU time per request fell
+from 300.74 to 281.23 µs on Blood Ruby. Both releases loaded Rails directly.
+All three runtimes returned the expected HTTP 200 response and JSON body.
 
 ### Warm interpreter performance
 
-Each of four processes loaded the same original Ruby files, ran ten
-warmup calls and measured nine loops. The table gives [median wall
-microseconds per call](https://spacegho.st/blood-ruby?rails=warm&against=previous#rails)
-without the ActiveSupport accelerator. Both Blood Ruby releases ran on
-the same CPU alongside CRuby.
+Each of four processes per runtime loaded the same original Ruby files,
+ran ten warmup calls and measured nine loops. The table gives [median
+wall microseconds per call](https://spacegho.st/blood-ruby?rails=warm&against=previous#rails)
+without the ActiveSupport accelerator. Both Blood Ruby releases and CRuby
+ran on the same CPU.
 
-| Operation | CRuby 3.4.13 | Blood Ruby 0.12 | Blood Ruby 0.13 | Change from 0.12 |
+| Operation | CRuby 3.4.13 | Blood Ruby 0.13 | Blood Ruby 0.14 | Change from 0.13 |
 |---|---:|---:|---:|---:|
-| Redmine permission lookup | 4.382 | 8.731 | 5.321 | −39.1% |
-| Redmine diff and patch | 16.057 | 36.389 | 37.073 | +1.9% |
-| Text filters | 12.193 | 14.619 | 14.313 | −2.1% |
-| Nested keys | 16.587 | 29.712 | 28.263 | −4.9% |
-| Grouping | 4.544 | 5.977 | 3.978 | −33.4% |
-| Concern | 0.879 | 1.915 | 1.839 | −4.0% |
-| Rails inflector | 57.476 | 147.189 | 133.276 | −9.5% |
+| Redmine permission lookup | 3.904 | 4.813 | 4.989 | +3.6% |
+| Redmine diff and patch | 15.425 | 35.618 | 36.210 | +1.7% |
+| Text filters | 11.778 | 13.963 | 13.642 | −2.3% |
+| Nested keys | 17.875 | 28.653 | 29.675 | +3.6% |
+| Grouping | 6.444 | 5.544 | 5.293 | −4.5% |
+| Concern | 1.180 | 2.056 | 2.185 | +6.3% |
+| Rails inflector | 58.897 | 135.721 | 131.066 | −3.4% |
 
-The [CPU samples](https://spacegho.st/blood-ruby?rails=cpu&task=grouping&against=previous#rails) show −33.6% for grouping,
-−3.6% for nested keys and +0.8% for diff and patch compared with 0.12.
+The [CPU samples](https://spacegho.st/blood-ruby?rails=cpu&task=inflector&against=previous#rails)
+show 113.56 µs for the inflector, down from 119.96 µs. Diff and patch
+rose from 35.43 to 36.01 µs. CRuby used 53.93 and 15.50 µs respectively.
 On Blood Ruby the optional adapter sped up the four inflector calls by
-2.32×, text filtering by 9.72× and nested key conversion by 4.25×
-in warm processes. Enabling it took more time for all three when starting
+2.40×, text filtering by 9.51× and nested key conversion by 4.27×
+in warm processes. Loading it cost more time for all three when starting
 a fresh process.
 
 Blood Ruby compiled all 6,236 gem library files in the scan and matched
@@ -624,7 +639,7 @@ stream per method or block. The VM uses explicit frames, captures shared
 locals in closures and traces live objects with a mark-and-sweep collector.
 Blood's first-party regex package is pinned in `package.lock`.
 
-In 0.12 a method call site remembers the last receiver class and method.
+A method call site remembers the last receiver class and method.
 Redefining a method or changing a class hierarchy invalidates cached
 dispatch. Simple fixed-arity Ruby calls can start with a lighter frame.
 The compiler combines common adjacent bytecodes, and numeric operations
@@ -633,6 +648,15 @@ overflow or a redefined operator returns control to regular Ruby dispatch.
 The floating-point path preserves division by signed zero and NaN comparisons.
 Object identity for separately boxed floats with identical NaN bits or
 negative zero can still differ from CRuby.
+
+In 0.14, more Ruby calls stay on the VM's frame stack, including calls
+through `super`, `send` and `define_method`. An alias can report the original
+name with `__method__` and the invoked name with `__callee__`, including in
+a block that outlives the call. The VM also recognizes short guard clauses,
+memoized returns and integer counters inside floating-point loops.
+[Dispatch](tests/dispatch_frames.blood), [super](tests/dispatch_super.blood),
+[argument forwarding](tests/forwarded_calls.blood) and [guard clauses](tests/guarded_returns.blood)
+have dedicated regression tests.
 
 See `src/main.blood` for the CLI, `src/parser.blood` and `src/statements.blood`
 for syntax, `src/compiler.blood` for lowering, `src/vm.blood` for bytecode
@@ -675,7 +699,7 @@ python3 tools/rubyspec/examples.py --from-run /tmp/blood-ruby-spec
 The [file explorer](https://spacegho.st/blood-ruby#rubyspec) can filter for
 [newly complete files](https://spacegho.st/blood-ruby?change=finished#rubyspec)
 or [more matching passes](https://spacegho.st/blood-ruby?change=gain#rubyspec)
-since the 0.12.0 rerun. The [newly counted passes](https://spacegho.st/blood-ruby?change=new#rubyspec)
+since 0.13.0. The [newly counted passes](https://spacegho.st/blood-ruby?change=new#rubyspec)
 and [changed expectations](https://spacegho.st/blood-ruby?change=checks#rubyspec)
 views show the previous result for each affected example.
 Expand **Compare examples** to see each engine’s verdict
@@ -685,26 +709,19 @@ or download [all example rows](results/rubyspec-examples.json).
 For an example-by-example regression check, save both runs with `--out`
 and use [`tools/rubyspec/compare --strict`](tools/rubyspec/README.md#compare-local-builds).
 
-**25,828 examples** passed on both engines with equal positive expectation
-counts, up 843 from the [0.12 rerun](results/rubyspec-v0.12.0.md). Blood Ruby
-0.13 recorded **25,960 raw passes**, 1,617 failures, 4,037 errors and 329 skips.
+**25,897 examples** passed on both engines with equal positive expectation
+counts, up 69 from [0.13.0](results/rubyspec-v0.13.0.md). Blood Ruby
+0.14 recorded **26,029 raw passes**, 1,548 failures, 4,037 errors and 329 skips.
 It finished 3,662 of 3,798 files. The remaining 136 had load errors. Neither
-runtime crashed or timed out.
+runtime crashed or timed out. CRuby 3.4.13 recorded 33,155 raw passes,
+eight failures, four errors and 350 skips.
 
-The 0.12 rerun uses the same 60-second per-file limit and reporter as 0.13.
-It recorded 24,985 shared passes and 25,115 raw passes. The [original
-report](https://github.com/Spaceghost/blood-ruby/blob/v0.12.0/results/rubyspec.md)
-recorded 24,983 and 25,114. The reporter now waits until after the tests
-to load JSON. A condition-variable example was also timing-sensitive on 0.12.
-The [mutex regression tests](tests/mutex.blood) cover both cancellation and
-exceptions while reacquiring the lock.
+The two releases used the same harness and 60-second file limit. In completed
+files, 69 previously failing examples passed and none stopped passing.
+Of those, 66 cover [CGI HTML helpers](https://spacegho.st/blood-ruby?find=library/cgi/htmlextension/&change=new#rubyspec)
+and three cover [method names and aliases](https://spacegho.st/blood-ruby?find=core/kernel/&change=new#rubyspec).
+No passing example changed its expectation count.
 
-Counting passes in completed files, 844 examples started passing and none
-stopped. Of those gains, 532 were errors, 262 failed, 40 came from incomplete
-files, seven were previously absent and three skipped. Ten more files
-completed. Two passing examples increased their assertion counts as the
-lists of constants and symbols grew. The [Math specs](https://spacegho.st/blood-ruby?find=core/math/#rubyspec)
-went from 87 to 226 shared passes.
 The 21 reporter controls and three [shared context checks](tools/rubyspec/check-context)
 run separately on both interpreters and stay outside the upstream totals.
 
@@ -781,37 +798,32 @@ medians of 32 pairs per size, excluding startup and verification. We
 expanded the original five-pair check because scheduling delays exceeded
 the time spent appending. Each pair reverses the previous pair’s order.
 
-| Output bytes | 0.12.0 | 0.13.0 | Change |
+| Output bytes | 0.13.0 | 0.14.0 | Change |
 | ---: | ---: | ---: | ---: |
-| 5,000 | 0.2175 ms | 0.2430 ms | +11.7% |
-| 10,000 | 0.4187 ms | 0.4707 ms | +12.4% |
-| 20,000 | 2.6290 ms | 0.9795 ms | −62.7% |
+| 5,000 | 0.2431 ms | 0.2471 ms | +1.6% |
+| 10,000 | 0.4663 ms | 0.4653 ms | −0.2% |
+| 20,000 | 0.9280 ms | 0.9309 ms | +0.3% |
 
-The 20,000-byte result was sensitive to scheduling. Blood Ruby 0.13
-finished sooner in 19 of 32 pairs. Some 0.12 measurements took
-over 7 ms for a loop that often took less than 1 ms.
+We also built **32 fresh buffers per process** and measured child CPU
+time across 32 more pairs per size. Dividing that time by 32 includes
+a share of startup, verification and printing. Both versions ran the
+same code. Every buffer matched byte for byte.
 
-For a second check we built **32 fresh buffers per process** and measured
-the child’s CPU time across 32 more pairs per size. Dividing that time by
-32 includes a share of startup, verification and printing. Both versions
-ran the same code. Every buffer matched byte for byte.
-
-| Output bytes | CPU per buffer 0.12.0 | CPU per buffer 0.13.0 | Change | Pairs using less CPU |
+| Output bytes | CPU per buffer 0.13.0 | CPU per buffer 0.14.0 | Change | Pairs using less CPU |
 | ---: | ---: | ---: | ---: | ---: |
-| 5,000 | 0.3500 ms | 0.3890 ms | +11.1% | 0 of 32 |
-| 10,000 | 0.6152 ms | 0.6904 ms | +12.2% | 0 of 32 |
-| 20,000 | 1.1535 ms | 1.2963 ms | +12.4% | 0 of 32 |
+| 5,000 | 0.3752 ms | 0.3739 ms | −0.3% | 20 of 32 |
+| 10,000 | 0.6707 ms | 0.6682 ms | −0.4% | 24 of 32 |
+| 20,000 | 1.2599 ms | 1.2539 ms | −0.5% | 28 of 32 |
 
-Blood Ruby 0.13 used more CPU in every pair at all three sizes. The
-median wall time within each 20,000-byte batch also rose, from 0.8001
-to 0.9245 ms per buffer. Both versions append in place when they can
-preserve the encoding.
+Median CPU time changed by less than 0.5% at every size. The single
+20,000-byte append loop took less wall time in 16 of 32 pairs.
+Both versions append in place when they can preserve the encoding.
 The [0.6.0 to 0.7.0 comparison](results/append-v0.7.0.json)
 shows the original change to this loop. See the [Redmine report](results/redmine.md)
 for complete Rails requests.
 
 ```sh
-python3 tools/compare-append.py /path/to/v0.12.0/blood-ruby bin/blood-ruby
+python3 tools/compare-append.py /path/to/v0.13.0/blood-ruby bin/blood-ruby
 ```
 
 [Raw timings and executable hashes](results/append.json)
@@ -835,43 +847,40 @@ the same code ten times and printed ten verified answers. We divided the
 total process CPU time by ten, so the first row includes one tenth of
 startup. Lower is faster.
 
-| Program | Blood Ruby 0.13 | CRuby 4.1.0 | mruby 4.1.1 | ZRuby a1186b6 |
+| Program | Blood Ruby 0.14 | CRuby 4.1.0 | mruby 4.1.1 | ZRuby a1186b6 |
 | --- | ---: | ---: | ---: | ---: |
-| [Print 42](bench/startup.rb) | 0.178 | 3.342 | 0.152 | 1.676 |
-| [Integer arithmetic](bench/integers.rb) | 28.387 | 23.287 | 27.902 | 10.902 |
-| [Mandelbrot](bench/floats.rb) | 14.091 | 24.444 | 26.902 | 76.017 |
-| [Fibonacci](bench/fibonacci.rb) | 221.219 | 79.273 | 141.020 | 516.135 |
-| [Prime sieve](bench/sieve.rb) | 20.327 | 11.128 | 11.286 | 32.805 |
-| [Blocks](bench/blocks.rb) | 10.412 | 19.232 | 51.905 | 52.914 |
-| [Objects](bench/objects.rb) | 27.981 | 17.239 | 24.212 | 42.550 |
-| [Hashes](bench/hashes.rb) | 48.341 | 23.750 | 34.188 | 50.567 |
-| [Word count](bench/words.rb) | 54.227 | 28.442 | 39.834 | 50.403 |
-| [Array allocation](bench/allocations.rb) | 27.496 | 16.031 | 19.092 | 50.052 |
+| [Print 42](bench/startup.rb) | 0.178 | 3.406 | 0.146 | 1.700 |
+| [Integer arithmetic](bench/integers.rb) | 30.800 | 23.339 | 27.922 | 10.823 |
+| [Mandelbrot](bench/floats.rb) | 11.442 | 24.645 | 27.038 | 75.946 |
+| [Fibonacci](bench/fibonacci.rb) | 185.996 | 79.734 | 140.954 | 515.277 |
+| [Prime sieve](bench/sieve.rb) | 20.974 | 11.206 | 11.279 | 32.604 |
+| [Blocks](bench/blocks.rb) | 10.388 | 19.271 | 51.881 | 53.022 |
+| [Objects](bench/objects.rb) | 28.189 | 17.228 | 24.265 | 42.562 |
+| [Hashes](bench/hashes.rb) | 47.798 | 23.743 | 34.234 | 50.346 |
+| [Word count](bench/words.rb) | 55.318 | 28.507 | 40.043 | 50.924 |
+| [Array allocation](bench/allocations.rb) | 28.080 | 16.037 | 19.056 | 50.470 |
 
 [Watch the four-way comparison](https://spacegho.st/blood-ruby/live.html?metric=batch&clock=cpu) or
-[inspect all seven pairs against 0.12](https://spacegho.st/blood-ruby?metric=batch&program=blocks&clock=cpu#compare).
+[inspect all seven pairs against 0.13](https://spacegho.st/blood-ruby?metric=batch&program=floats&clock=cpu#compare).
 
-### Elapsed time and changes since 0.12
+### Elapsed time and changes since 0.13
 
-[Repeated blocks](https://spacegho.st/blood-ruby?metric=batch&program=blocks#compare)
-took 10.63 ms on Blood Ruby 0.13, 25.23 ms on 0.12 and 19.37 ms on CRuby.
-[Mandelbrot](https://spacegho.st/blood-ruby?metric=batch&program=floats#compare)
-took 14.21 ms on 0.13, 16.99 ms on 0.12 and 24.60 ms on CRuby. Each figure
-is the median per repetition across seven processes running ten copies each.
+[Repeated Mandelbrot](https://spacegho.st/blood-ruby?metric=batch&program=floats#compare)
+went from 14.26 to 11.57 ms of wall time per run. [Fibonacci](https://spacegho.st/blood-ruby?metric=batch&program=fibonacci#compare)
+went from 224.64 to 187.99 ms. Both used less CPU in all seven pairs.
+The integer loop regressed in every pair, from 28.38 to 30.80 ms of CPU
+time (+8.5%). The sieve used 3.4% more CPU. The other six programs were
+within 2% of their previous CPU times.
 
-[Repeated Fibonacci](https://spacegho.st/blood-ruby?metric=batch&program=fibonacci#compare)
-went from 225.79 ms to 227.99 ms on the clock (+1.0%). CPU time
-was 221.22 ms (−1.3%). CRuby took 79.62 ms on the clock and 79.27 ms of CPU.
-The sieve used 0.6% more wall time and 0.5% more CPU time.
-[Counting words](bench/words.rb) used 0.8% less wall time and
-0.7% less CPU time. It used less CPU in 6 of 7 pairs.
-Other processes share this host, so scheduling can widen the gap between
-the two measures. Median peak RSS rose on 9 of 10 programs.
-[See elapsed time, CPU time and memory for each](results/README.md).
+The host was shared. One CRuby process took 8.62 seconds on the clock
+for ten integer loops while using 0.23 seconds of CPU. All samples
+are included. Use the CPU and wall timers together when comparing engines.
+In the separate fresh-process measurements, median peak RSS rose on
+six of ten programs. [See both timers and memory for each program](results/README.md).
 
 ### Reproduce the comparison
 
-The 0.13 comparison uses [CRuby 4.1.0](https://github.com/ruby/ruby/tree/v4_1_0)
+The 0.14 comparison uses [CRuby 4.1.0](https://github.com/ruby/ruby/tree/v4_1_0)
 without YJIT or ZJIT, [mruby 4.1.1](https://github.com/mruby/mruby/tree/4.1.1)
 and [tenderlove's ZRuby from main at a1186b6](https://github.com/tenderlove/zruby/tree/a1186b676635c8019058bab804572c093ac5185d)
 in ReleaseFast mode. `make runtimes` builds the pinned versions in
@@ -893,12 +902,12 @@ bootstrap cases, measure ten Ruby programs and write a report in `results/`.
 These tools use Bash, Python 3, a C build toolchain, GNU time and the
 reference CRuby's Prism parser. The interpreter itself is written in Blood.
 
-To include the previous release, use its [published Linux binary](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.12.0)
+To include the previous release, use its [published Linux binary](https://github.com/Spaceghost/blood-ruby/releases/tag/v0.13.0)
 as an additional paired measurement. First build the runtimes and run
 `make bootstrap` using the same candidate as both timing runs.
 
 ```sh
-previous=/path/to/v0.12.0/blood-ruby
+previous=/path/to/v0.13.0/blood-ruby
 python3 tools/benchmark.py --previous "$previous" --runs 15 --output results/single.json
 python3 tools/benchmark.py --previous "$previous" --repeat 10 --runs 7 --warmup 1 --rss-runs 0 --output results/batch.json
 python3 tools/report.py
@@ -912,7 +921,7 @@ to see which version ran first and what each one measured in every pair.
 
 [Play the benchmark film](https://spacegho.st/blood-ruby/live.html) to
 scrub through all ten programs and save a WebM in supported browsers.
-Choose four runtimes or [compare 0.12 with 0.13](https://spacegho.st/blood-ruby/live.html?compare=releases&metric=batch&program=floats).
+Choose four runtimes or [compare 0.13 with 0.14](https://spacegho.st/blood-ruby/live.html?compare=releases&metric=batch&program=floats).
 The player reads the checked-in results for wall time, CPU time and peak
 memory. **Save WebM** renders 30 frames per second even when playback
 stutters, using the browser’s VP8 encoder. Where only live capture is
@@ -928,9 +937,9 @@ Each sample appears after its exit status and output match the reference.
 Pass `--repeat 10` for ten runs per process or, for example, select two engines
 with `--runtime blood-ruby --runtime cruby`. Add `--previous "$previous"`
 to alternate the two Blood Ruby binaries and enable their comparison in
-the player. Both bars use completed pairs only. For example, if 0.13 has
-finished its third run and 0.12 is still running, both bars show the
-median of the first two runs. The count tells you how often 0.13 used
+the player. Both bars use completed pairs only. For example, if 0.14 has
+finished its third run and 0.13 is still running, both bars show the
+median of the first two runs. The count tells you how often 0.14 used
 less time or memory. A tie counts as a pair without a win.
 
 The local server binds only to 127.0.0.1 and serves the player and this
