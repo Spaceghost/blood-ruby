@@ -2,7 +2,7 @@
 
 Gem::Specification.new do |s|
   s.name = "blood-ruby-inflector"
-  s.version = "0.13.0"
+  s.version = "0.14.0"
   s.summary = "In-process blood-ruby naming and string operations for CRuby, JRuby and TruffleRuby"
   s.description = "Share blood-ruby's naming and text kernels with CRuby, JRuby and TruffleRuby. The source gem builds a private Blood static library and a small Ruby extension."
   s.authors = ["Spaceghost"]

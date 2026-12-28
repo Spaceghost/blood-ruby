@@ -1,7 +1,7 @@
 namespace blood_ruby
 
-priv const ENGINE_VERSION: str = "0.13.0"
-priv const VERSION: str = "blood-ruby 0.13.0 (Blood Ruby interpreter)"
+priv const ENGINE_VERSION: str = "0.14.0"
+priv const VERSION: str = "blood-ruby 0.14.0 (Blood Ruby interpreter)"
 priv const USAGE: str = """
     Usage: blood-ruby [options] [file.rb | -] [arguments]
       -e CODE       evaluate Ruby code (repeatable)
