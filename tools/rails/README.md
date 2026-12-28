@@ -368,10 +368,10 @@ gives every selection a turn in each position and after each other selection.
 There are seven timed rounds per process. Each round includes all six pages.
 
 From 0.10 through 0.12 we used three full rotations of 16 processes.
-For 0.13 we used four. During the third rotation the host command exited
-early, but the container completed all 16 runs. We checked the completion
-marker and kept that rotation and the independent rerun. To pool complete
-rotations, save a copy of `results/redmine.json` after each `measure` and
+For 0.13 we ran four full rotations with the final packages. The runner
+clears the completion marker before each stage and writes the CPU number
+only after all of its samples succeed. To pool complete rotations, save
+a copy of `results/redmine.json` after each `measure` and
 `report` pair. Then run
 `python3 tools/rails/report.py --pool first.json second.json third.json fourth.json`.
 The report checks the executable, packages, machine, fixture set and each

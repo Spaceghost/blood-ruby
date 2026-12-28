@@ -1,7 +1,7 @@
 # Running Redmine with blood-ruby
 
-Measured on 2026-12-27 UTC on Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, logical CPU 3.
-The standalone interpreter was built from [`37b91e5`](https://github.com/Spaceghost/blood-ruby/commit/37b91e54d9980a7b096efa90520eedaa5580ee8d). The ActiveSupport adapter was installed separately.
+Measured on 2026-12-28 UTC on Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz, logical CPU 3.
+The standalone interpreter was built from [`74a432f`](https://github.com/Spaceghost/blood-ruby/commit/74a432f0bb1c2fb82be05328fbbb076071fd8ea2). The ActiveSupport adapter was installed separately.
 [Raw measurements](redmine.json) · [Reproduce the experiment](../tools/rails/README.md) · [Four-way comparison](README.md)
 
 The app is [Redmine 6.1.7.stable](https://www.redmine.org/projects/redmine/wiki/Download)
@@ -12,7 +12,7 @@ Tests use the app's own fixtures and run offline without a web server or externa
 <summary>Verify the interpreter, gems and Redmine bundle with SHA-256</summary>
 
 ```text
-cde651c6626c98e9ac0f9fa177046b92d711d52b775e26944dc2828a405139a5  bin/blood-ruby
+81b223ef1a5adffc2a0277ed8960620344dbe1572c9b0843e8f0544d381a2f9b  bin/blood-ruby
 691f6411c646d5fc5d0ab656935afae325aac90d95fa8bcb4120d514aa2e3296  blood-ruby-inflector-0.13.0.gem
 b1230019e32f15dc1cb359c38b0b28a7e3160d73af7abfa81f34ec9a6f215569  blood-ruby-activesupport-0.13.0.gem
 cdd57c88d0b3a1c05e733529de1ef4d9af0cb3e1e5dade434c8d5dd80878789e  tools/rails/Redmine.lock
@@ -81,13 +81,13 @@ timings. CRuby runs with RubyGems disabled and no JIT. These are individual libr
 
 | Workload | CRuby fresh ms | blood-ruby fresh ms | CRuby warm µs | blood-ruby warm µs |
 |---|---:|---:|---:|---:|
-| permissions | 14.853 | 5.160 | 4.096 | 5.278 |
-| diff | 12.584 | 4.698 | 16.223 | 37.575 |
-| text | 12.640 | 4.876 | 13.925 | 14.699 |
-| keys | 12.407 | 5.171 | 21.651 | 32.848 |
-| grouping | 12.349 | 4.233 | 5.420 | 4.090 |
-| concern | 12.080 | 4.683 | 1.060 | 1.796 |
-| inflector | 26.359 | 22.267 | 53.925 | 134.565 |
+| permissions | 15.129 | 5.377 | 4.382 | 5.321 |
+| diff | 14.844 | 5.883 | 16.057 | 37.073 |
+| text | 12.267 | 4.629 | 12.193 | 14.313 |
+| keys | 12.188 | 4.628 | 16.587 | 28.263 |
+| grouping | 12.227 | 4.349 | 4.544 | 3.978 |
+| concern | 16.367 | 7.373 | 0.879 | 1.839 |
+| inflector | 26.123 | 22.047 | 57.476 | 133.276 |
 
 Fresh times include startup, source parsing, loading, one result, output and exit.
 We discard the first run and report the median of nine subsequent runs in alternating order.
@@ -99,11 +99,11 @@ Each process warms up with ten calls. Only the loop runs inside the monotonic ti
 A fresh Rack environment goes through [ActionController::Metal](../tools/rails/controller.rb).
 The controller reads a nested query and returns HTTP 200 with `{"id":42,"status":"open"}`.
 Each timed call checks the status, content type and response body. CRuby took
-**104.38 µs** per request and Blood Ruby took **294.01 µs**.
-Main-thread CPU time was 109.86 µs per request on CRuby and 291.25 µs on Blood Ruby. Blood Ruby requires Rails directly. RubyGems loads on demand and the synchronized map fix activates with concurrent-ruby 1.3.8. The ActiveSupport accelerator stays off in every process.
+**111.71 µs** per request and Blood Ruby took **306.70 µs**.
+Main-thread CPU time was 112.08 µs per request on CRuby and 294.90 µs on Blood Ruby. Blood Ruby requires Rails directly. RubyGems loads on demand and the synchronized map fix activates with concurrent-ruby 1.3.8. The ActiveSupport accelerator stays off in every process.
 This endpoint has no templates, database or Redmine boot.
 
-The same request took **389.64 µs** in `blood-ruby 0.12.0 (Blood Ruby interpreter)` (-24.5% change in the current build). Its CPU time was 381.71 µs. The previous build preloaded RubyGems, Monitor and the map adapter before warmup.
+The same request took **440.21 µs** in `blood-ruby 0.12.0 (Blood Ruby interpreter)` (-30.3% change in the current build). Its CPU time was 388.49 µs. The previous build preloaded RubyGems, Monitor and the map adapter before warmup.
 
 Each runtime starts 6 times, using each possible process order once. Each process
 warms up for 16 requests, then times 9 groups of
@@ -119,8 +119,8 @@ the ActiveSupport accelerator.
 
 | Time per warm request | CRuby | Blood Ruby | Blood Ruby / CRuby |
 |---|---:|---:|---:|
-| Wall (µs) | 941.94 | 2288.12 | 2.43× |
-| CPU (µs) | 867.80 | 2183.97 | 2.52× |
+| Wall (µs) | 956.19 | 2201.11 | 2.30× |
+| CPU (µs) | 881.15 | 2074.00 | 2.35× |
 
 Each runtime ran in four processes. After 16 warmup requests,
 each process timed 9 groups of 32 requests.
@@ -137,13 +137,13 @@ Both standalone VMs returned the same answers as CRuby. Negative changes mean le
 
 | Task | Previous µs | Current µs | Time change |
 |---|---:|---:|---:|
-| permissions | 8.231 | 5.278 | -35.9% |
-| diff | 37.442 | 37.575 | +0.4% |
-| text | 16.896 | 14.699 | -13.0% |
-| keys | 31.256 | 32.848 | +5.1% |
-| grouping | 6.870 | 4.090 | -40.5% |
-| concern | 2.068 | 1.796 | -13.1% |
-| inflector | 137.674 | 134.565 | -2.3% |
+| permissions | 8.731 | 5.321 | -39.1% |
+| diff | 36.389 | 37.073 | +1.9% |
+| text | 14.619 | 14.313 | -2.1% |
+| keys | 29.712 | 28.263 | -4.9% |
+| grouping | 5.977 | 3.978 | -33.4% |
+| concern | 1.915 | 1.839 | -4.0% |
+| inflector | 147.189 | 133.276 | -9.5% |
 
 ### CPU time after warmup
 
@@ -156,13 +156,13 @@ above use the monotonic clock around each loop and include scheduling delays.
 
 | Task | CRuby | Previous VM | Blood Ruby | VM + adapter |
 |---|---:|---:|---:|---:|
-| permissions | 3.939 | 7.545 | 4.842 | — |
-| diff | 15.447 | 35.828 | 35.939 | — |
-| text | 12.253 | 14.575 | 13.808 | 1.480 |
-| keys | 16.703 | 29.170 | 28.368 | 6.600 |
-| grouping | 4.468 | 5.897 | 3.854 | — |
-| concern | 0.775 | 1.776 | 1.690 | — |
-| inflector | 52.547 | 129.810 | 116.895 | 47.140 |
+| permissions | 3.971 | 7.711 | 4.822 | — |
+| diff | 15.973 | 35.888 | 36.175 | — |
+| text | 12.059 | 14.385 | 14.133 | 1.451 |
+| keys | 16.523 | 29.095 | 28.036 | 6.537 |
+| grouping | 4.468 | 5.898 | 3.919 | — |
+| concern | 0.775 | 1.754 | 1.688 | — |
+| inflector | 53.413 | 133.571 | 120.725 | 48.443 |
 
 ### Installed gems on Blood Ruby
 
@@ -173,9 +173,9 @@ Blood Ruby VM.
 
 | Workload | Stock fresh ms | Adapter fresh ms | Stock warm µs | Adapter warm µs | Warm speedup |
 |---|---:|---:|---:|---:|---:|
-| text | 4.876 | 29.922 | 14.699 | 1.836 | 8.01× |
-| keys | 5.171 | 30.941 | 32.848 | 6.850 | 4.80× |
-| inflector | 22.267 | 35.740 | 134.565 | 47.595 | 2.83× |
+| text | 4.629 | 29.000 | 14.313 | 1.473 | 9.72× |
+| keys | 4.628 | 29.380 | 28.263 | 6.649 | 4.25× |
+| inflector | 22.047 | 32.078 | 133.276 | 57.373 | 2.32× |
 
 ## CRuby with an opt-in Blood component
 
@@ -200,18 +200,18 @@ The table shows medians of seven samples with at least 20,000 operations per sam
 
 | Method | Calls in trace | Stock ns/call | Adapter ns/call | Speedup | Objects/call |
 |---|---:|---:|---:|---:|---:|
-| `underscore` | 855 | 4148 | 1141 | 3.64× | 7.64 → 2.00 |
-| `camelize` | 139 | 2547 | 1083 | 2.35× | 6.60 → 2.00 |
-| `humanize` | 72 | 5815 | 1075 | 5.41× | 13.83 → 2.00 |
-| `pluralize` | 353 | 17764 | 2520 | 7.05× | 7.20 → 3.00 |
-| `singularize` | 326 | 20289 | 2654 | 7.64× | 7.12 → 3.00 |
-| `blank?` | 6822 | 212 | 102 | 2.08× | 0.00 → 0.00 |
-| `present?` | 2078 | 234 | 147 | 1.59× | 0.00 → 0.00 |
-| `presence` | 85 | 310 | 189 | 1.64× | 0.00 → 0.00 |
-| `tidy_bytes` | 2444 | 101 | 79 | 1.27× | 0.00 → 0.00 |
-| `xml_name_escape` | 1966 | 559 | 138 | 4.04× | 0.35 → 0.35 |
-| `html_escape` | 4 | 839 | 664 | 1.26× | 1.00 → 1.00 |
-| `unwrapped_html_escape` | 2776 | 328 | 150 | 2.18× | 0.02 → 0.02 |
+| `underscore` | 855 | 3971 | 1518 | 2.62× | 7.64 → 2.00 |
+| `camelize` | 139 | 2640 | 2330 | 1.13× | 6.60 → 2.00 |
+| `humanize` | 72 | 6308 | 2248 | 2.81× | 13.83 → 2.00 |
+| `pluralize` | 353 | 17400 | 3757 | 4.63× | 7.20 → 3.00 |
+| `singularize` | 326 | 19680 | 2997 | 6.57× | 7.12 → 3.00 |
+| `blank?` | 6822 | 211 | 105 | 2.01× | 0.00 → 0.00 |
+| `present?` | 2078 | 240 | 146 | 1.64× | 0.00 → 0.00 |
+| `presence` | 85 | 306 | 200 | 1.53× | 0.00 → 0.00 |
+| `tidy_bytes` | 2444 | 104 | 81 | 1.29× | 0.00 → 0.00 |
+| `xml_name_escape` | 1966 | 461 | 170 | 2.72× | 0.35 → 0.35 |
+| `html_escape` | 4 | 806 | 1068 | 0.75× | 1.00 → 1.00 |
+| `unwrapped_html_escape` | 2776 | 254 | 451 | 0.56× | 0.02 → 0.02 |
 
 ### Action View attribute rendering
 
@@ -221,9 +221,9 @@ The replay retains the original objects in memory. It checks output bytes, encod
 
 | Selection | ns/call | Objects/call | Speedup |
 |---|---:|---:|---:|
-| Rails | 5147 | 4.04 | 1.00× |
-| Only `tag_options` | 2516 | 2.15 | 2.05× |
-| Full adapter | 1993 | 2.15 | 2.58× |
+| Rails | 4921 | 4.04 | 1.00× |
+| Only `tag_options` | 2643 | 2.15 | 1.86× |
+| Full adapter | 2228 | 2.15 | 2.21× |
 
 ## End-to-end requests on CRuby
 
@@ -236,20 +236,20 @@ allows dynamic form tokens, cookies and timestamps to differ.
 
 | Configuration | Boot ms | Six pages ms | Individual process medians ms | StringIO requires |
 |---|---:|---:|---|---:|
-| Stock | 3227.10 | 331.58 | 418.79, 346.22, 327.96, 333.04, 320.84, 330.97, 335.67, 328.13, 320.49, 335.22, 331.46, 352.87, 329.35, 317.63, 315.92, 405.51 | 51 |
-| Adapter without YAML | 3286.84 | 318.82 | 285.98, 324.18, 344.55, 346.04, 317.09, 320.81, 311.24, 329.87, 325.96, 364.62, 285.31, 284.60, 331.58, 314.81, 284.70, 323.49 | 51 |
-| YAML only | 3380.19 | 269.44 | 296.57, 269.37, 291.95, 279.85, 289.17, 256.96, 268.34, 247.52, 292.99, 258.86, 262.49, 253.73, 248.08, 308.45, 268.85, 285.93 | 0 |
-| Full adapter | 3277.58 | 272.78 | 354.93, 262.04, 319.64, 305.41, 295.54, 247.86, 260.55, 325.48, 232.19, 266.34, 279.98, 280.23, 256.73, 279.87, 232.54, 277.77 | 0 |
+| Stock | 3991.24 | 360.73 | 428.99, 356.71, 404.79, 376.15, 323.71, 305.30, 358.67, 345.08, 355.28, 336.18, 602.47, 711.90, 349.99, 444.81, 301.30, 302.34 | 51 |
+| Adapter without YAML | 3834.52 | 352.06 | 328.39, 297.41, 364.07, 314.36, 308.65, 303.13, 417.11, 328.89, 339.61, 473.44, 380.02, 364.25, 389.50, 326.20, 402.46, 484.61 | 51 |
+| YAML only | 3936.88 | 300.68 | 307.53, 315.81, 257.85, 253.06, 256.64, 311.73, 466.86, 310.57, 296.66, 589.96, 537.74, 282.78, 254.90, 316.87, 332.18, 317.96 | 0 |
+| Full adapter | 3614.72 | 314.15 | 577.92, 273.83, 269.41, 285.41, 256.78, 314.94, 271.52, 350.41, 310.17, 418.06, 623.23, 600.46, 308.95, 418.11, 390.92, 249.47 | 0 |
 
 Six-page medians for each complete rotation, in milliseconds.
 All rotations contribute equally to the pooled timings above.
 
 | Run (UTC) | Stock | No YAML patch | YAML only | Full adapter | Change vs stock |
 |---|---:|---:|---:|---:|---:|
-| 2026-12-27T21:41:03+00:00 | 342.36 | 334.89 | 288.32 | 312.43 | -8.7% |
-| 2026-12-27T21:44:48+00:00 | 326.57 | 318.95 | 261.17 | 286.11 | -12.4% |
-| 2026-12-27T21:49:30+00:00 | 331.69 | 315.94 | 269.91 | 264.34 | -20.3% |
-| 2026-12-27T21:51:27+00:00 | 332.26 | 314.45 | 269.94 | 258.82 | -22.1% |
+| 2026-12-28T00:40:09+00:00 | 381.47 | 329.90 | 276.08 | 284.83 | -25.3% |
+| 2026-12-28T00:45:39+00:00 | 336.32 | 319.25 | 302.86 | 281.36 | -16.3% |
+| 2026-12-28T00:50:01+00:00 | 430.19 | 373.33 | 407.18 | 496.00 | +15.3% |
+| 2026-12-28T00:53:50+00:00 | 327.45 | 389.20 | 306.01 | 310.95 | -5.0% |
 
 The StringIO column comes from an extra untimed round per process. Active Record
 made **51 YAML writes** per round. All streams matched on
@@ -264,14 +264,14 @@ extra lookup depends on the host, bundle and filesystem.
 
 | Median elapsed ms | Stock | With adapter |
 |---|---:|---:|
-| Boot | 3227.10 | 3277.58 |
-| `/` | 20.78 | 14.47 |
-| `/login` | 15.66 | 9.53 |
-| `/projects` | 56.43 | 44.69 |
-| `/issues` | 77.83 | 66.12 |
-| `/issues/1` | 102.19 | 84.15 |
-| `/projects/ecookbook` | 45.60 | 37.06 |
-| **Six-page round** | **331.58** | **272.78** |
+| Boot | 3991.24 | 3614.72 |
+| `/` | 23.54 | 16.48 |
+| `/login` | 17.17 | 10.91 |
+| `/projects` | 62.67 | 54.32 |
+| `/issues` | 86.47 | 82.87 |
+| `/issues/1` | 114.40 | 101.04 |
+| `/projects/ecookbook` | 48.06 | 41.88 |
+| **Six-page round** | **360.73** | **314.15** |
 
 Each path has 112 timed observations per configuration. The final row takes the median of
 the 112 round totals. The adapter's median was lower in this run. Small differences can reflect run-to-run variation. A faster individual method may account for very little
