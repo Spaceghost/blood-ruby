@@ -1,0 +1,138 @@
+namespace blood_ruby
+
+test "CGI renders HTML tags with the names that reached super" {
+    check_ruby(r##"
+        require "cgi"
+        c = CGI.new("html4")
+        p c.img("logo.png", "A & B")
+        p c.a("/issues/1") { "Details" }
+        p c.base("https://example.org/")
+        p c.textarea("description", 40, 7) { "Sample" }
+        p c.form("post", "edit") { c.hidden("id", "42") }
+        p c.caption { "Heading" }
+        p c.blockquote { "Quote" }
+        "##, "\"<IMG SRC=\\\"logo.png\\\" ALT=\\\"A &amp; B\\\">\"\n\"<A HREF=\\\"/issues/1\\\">Details</A>\"\n\"<BASE HREF=\\\"https://example.org/\\\">\"\n\"<TEXTAREA NAME=\\\"description\\\" COLS=\\\"40\\\" ROWS=\\\"7\\\">Sample</TEXTAREA>\"\n\"<FORM METHOD=\\\"post\\\" ACTION=\\\"edit\\\" ENCTYPE=\\\"application/x-www-form-urlencoded\\\"><INPUT TYPE=\\\"hidden\\\" NAME=\\\"id\\\" VALUE=\\\"42\\\"></FORM>\"\n\"<CAPTION>Heading</CAPTION>\"\n\"<BLOCKQUOTE>Quote</BLOCKQUOTE>\"\n")?
+}
+
+test "super preserves alias names with positional, rest and keyword arguments" {
+    check_ruby(r##"
+        class Parent
+          def tag(*args, **kw)
+            [__method__, __callee__, args, kw]
+          end
+          alias a tag
+          alias img tag
+          alias form tag
+          alias p tag
+        end
+        class Child < Parent
+          def a(value); super; end
+          def img(src); super(src); end
+          def form(*args); super(*args); end
+          def p(option: 5); super; end
+        end
+        c = Child.new
+        16.times { c.a(1); c.img(2); c.form(3); c.p }
+        p c.a(11)
+        p c.img(12)
+        p c.form(13)
+        p c.p(option: 14)
+        "##, "[:tag, :a, [11], {}]\n[:tag, :img, [12], {}]\n[:tag, :form, [13], {}]\n[:tag, :p, [], {option: 14}]\n")?
+}
+
+test "splatted super crosses a fiber suspension with keyword arguments" {
+    check_ruby(r##"
+        class Layer
+          def visit(k, v: 1)
+            Fiber.yield(k + v)
+          end
+        end
+        class Row < Layer
+          def visit(*args, **options)
+            super(*args, **options)
+          end
+        end
+        f = Fiber.new { Row.new.visit(3, v: 4) }
+        p f.resume
+        p f.resume(:done)
+        "##, "7\n:done\n")?
+}
+
+test "expanded calls release temporary arguments on return, break and error" {
+    check_ruby(r##"
+        class Packet
+          def write(id, *parts, option:, **flags, &block)
+            value = [__callee__, id, parts, option, flags]
+            block ? block.call(value) : value
+          end
+          alias append write
+        end
+        class Buffer < Packet
+          def append(*args, **keys, &block)
+            super(*args, **keys, &block)
+          ensure
+            @done = true
+          end
+          attr_reader :done
+        end
+        buffer = Buffer.new
+        i = 0
+        while i < 3000
+          args = [i, "body"]
+          row = buffer.append(*args, option: 7, debug: true)
+          raise unless row == [:append, i, ["body"], 7, {debug: true}]
+          GC.start if i % 1000 == 0
+          i += 1
+        end
+        p buffer.append(*[12], option: 3) { |row| break row }
+        p buffer.done
+        begin
+          buffer.append(*[])
+        rescue ArgumentError => e
+          p e.class
+        end
+        p buffer.append(*[20], option: 2)
+        "##, "[:append, 12, [], 3, {}]\ntrue\nArgumentError\n[:append, 20, [], 2, {}]\n")?
+}
+
+test "an aliased define_method keeps captures across a splatted call and suspension" {
+    check_ruby(r##"
+        class Filter
+          scale = 5
+          define_method(:run) do |value, by: 2|
+            saved = proc { [__callee__, scale * value * by] }
+            Fiber.yield(saved.call)
+            saved
+          end
+          alias apply run
+        end
+        f = Fiber.new { Filter.new.apply(*[3], by: 4) }
+        p f.resume
+        GC.start
+        result = f.resume
+        GC.start
+        p result.call
+        "##, "[:apply, 60]\n[:apply, 60]\n")?
+}
+
+test "nested procs and lambdas preserve the alias of the enclosing method" {
+    check_ruby(r##"
+        p [__method__, __callee__]
+        p -> { [__method__, __callee__] }.call
+        class Tag
+          p proc { [__method__, __callee__] }.call
+          def item
+            [proc { [__method__, __callee__] }, -> { [__method__, __callee__] }, proc { proc { [__method__, __callee__] } }]
+          end
+          alias option item
+          define_method(:node) do
+            [proc { [__method__, __callee__] }, -> { [__method__, __callee__] }, proc { proc { [__method__, __callee__] } }]
+          end
+          alias link node
+        end
+        [Tag.new.item, Tag.new.option, Tag.new.node, Tag.new.link].each do |a, b, c|
+          GC.start
+          p [a.call, b.call, c.call.call]
+        end
+        "##, "[nil, nil]\n[nil, nil]\n[nil, nil]\n[[:item, :item], [:item, :item], [:item, :item]]\n[[:item, :option], [:item, :option], [:item, :option]]\n[[:node, :node], [:node, :node], [:node, :node]]\n[[:node, :link], [:node, :link], [:node, :link]]\n")?
+}

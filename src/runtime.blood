@@ -106,6 +106,7 @@ priv struct Vm {
     symbol_comparison_epoch: u64 = 0
     call_sites: Vec<CallSite> = []
     shared_calls: Vec<SharedCall> = []
+    super_sites: Vec<SuperSite> = []
     executable: str = "blood-ruby"
     pid: i64 = 0
     status_class: u64 = NO_SLOT

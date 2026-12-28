@@ -1,0 +1,189 @@
+namespace blood_ruby
+
+test "super cache follows redefinition, prepend, undef, closure replacement and GC" {
+    check_ruby(r##"
+        class Base
+          def convert(value, tag: :a)
+            [:base, tag, block_given? ? yield(value) : value]
+          end
+        end
+        module Wrap
+          def convert(value, tag: :a, &block)
+            [:wrap, super]
+          end
+        end
+        class Child < Base
+          include Wrap
+        end
+        record = Child.new
+        24.times { record.convert(1) }
+        p record.convert(3, tag: :b) { |x| x * 3 }
+        class Base
+          def convert(value, tag: :new)
+            [:edited, tag, value]
+          end
+        end
+        p record.convert(4)
+        module Logging
+          def convert(*args, **kw)
+            [:logged, super]
+          end
+        end
+        Base.prepend(Logging)
+        p record.convert(5, tag: :c)
+        class Base
+          undef_method :convert
+        end
+        begin
+          record.convert(1)
+        rescue NoMethodError => e
+          p e.class
+        end
+        text = "after"
+        Base.define_method(:convert) { |value, tag:| [text, value, tag] }
+        p record.convert(9, tag: :d)
+        Base.remove_method(:convert)
+        Base.define_method(:convert) { |value, tag:| [:last, value] }
+        GC.start
+        p record.convert(12)
+        "##, "[:wrap, [:base, :b, 9]]\n[:wrap, [:edited, :a, 4]]\n[:wrap, [:logged, [:edited, :c, 5]]]\nNoMethodError\n[:wrap, [:logged, [\"after\", 9, :d]]]\n[:wrap, [:logged, [:last, 12]]]\n")?
+}
+
+test "super lookup distinguishes names, extended receivers and inherited class methods" {
+    check_ruby(r##"
+        class Parent
+          def left; :a; end
+          def right; :b; end
+        end
+        class Row < Parent; end
+        layer = proc { [:wrapper, super()] }
+        Row.define_method(:left, &layer)
+        Row.define_method(:right, &layer)
+        row = Row.new
+        20.times { row.left }
+        p [row.left, row.right, row.left, row.right]
+        module Token
+          def token; [:token, super]; end
+        end
+        class A
+          def token; :abc; end
+        end
+        class B
+          def token; :xyz; end
+        end
+        a = A.new.extend(Token)
+        b = B.new.extend(Token)
+        20.times { a.token }
+        p [a.token, b.token, a.token]
+        module Extras
+          def token; [:extra, super]; end
+        end
+        A.prepend(Extras)
+        p [a.token, b.token, a.token]
+        class Store
+          def self.fetch; :store; end
+        end
+        class Item < Store
+          def self.fetch; [:item, super]; end
+        end
+        class Book < Item; end
+        12.times { Book.fetch }
+        p Book.fetch
+        class Store
+          def self.fetch; :revised; end
+        end
+        p [Book.fetch, Item.fetch]
+        "##, "[[:wrapper, :a], [:wrapper, :b], [:wrapper, :a], [:wrapper, :b]]\n[[:token, :abc], [:token, :xyz], [:token, :abc]]\n[[:token, [:extra, :abc]], [:token, :xyz], [:token, [:extra, :abc]]]\n[:item, :store]\n[[:item, :revised], [:item, :revised]]\n")?
+}
+
+test "super resumes in the same fiber with current locals and an open block" {
+    check_ruby(r##"
+        class Base
+          def visit(k)
+            Fiber.yield(k * 2)
+          ensure
+            $events << k
+          end
+        end
+        class Layer < Base
+          def around; yield; end
+          def visit(k)
+            k += 1
+            a = super
+            b = super(k + 1)
+            c = around { super }
+            [a, b, c]
+          end
+        end
+        $events = []
+        f = Fiber.new { Layer.new.visit(5) }
+        p f.resume
+        p f.resume(:first)
+        GC.start
+        p f.resume(:second)
+        p f.resume(:third)
+        p $events
+        "##, "12\n14\n12\n[:first, :second, :third]\n[6, 7, 6]\n")?
+}
+
+test "implicit super keeps forwarded keywords, changed arguments and blocks" {
+    check_ruby(r##"
+        class Parent
+          def run(*args)
+            block_given? ? yield(args) : args
+          end
+        end
+        class Trial < Parent
+          def run(a, b)
+            b = :after
+            super
+          end
+        end
+        x = Trial.new
+        20.times { x.run(2, 4) }
+        p x.run(0, 42) { |args| [:got, args] }
+        class Trial
+          def run(a, b = :b, flag: 1)
+            super
+          end
+        end
+        p x.run(5, flag: 2)
+        class Trial
+          def run(*arr, &block)
+            super(*arr, &block)
+          end
+        end
+        p x.run(2, 3) { |a| a.last }
+        class Trial
+          def run(a)
+            f = proc { super }
+            f.call
+          end
+        end
+        p x.run(3)
+        "##, "[:got, [0, :after]]\n[5, :b, {flag: 2}]\n3\n[3]\n")?
+}
+
+test "an escaped super keeps its closed arguments after method replacement" {
+    check_ruby(r##"
+        class Parent
+          def value(n)
+            n * 10
+          end
+        end
+        class Child < Parent
+          def value(n)
+            proc { super }
+          end
+        end
+        cb = Child.new.value(3)
+        GC.start
+        p cb.call
+        class Parent
+          def value(n)
+            n * 20
+          end
+        end
+        p cb.call
+        "##, "30\n60\n")?
+}

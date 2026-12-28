@@ -1,0 +1,123 @@
+namespace blood_ruby
+
+test "short returns respect non-integer operands and redefined comparisons" {
+    check_ruby(r##"
+        def clamp(n)
+          return n if n < 10
+          n - 1
+        end
+        def choose(x, y)
+          return y if x >= y
+          x + 3
+        end
+        def truthy(x)
+          return :empty unless x
+          x.to_s
+        end
+        32.times { clamp(2); choose(12, 9); truthy(false) }
+        p [clamp(2), clamp(15), clamp(2.5), clamp(12.0)]
+        p [choose(14, 3), choose(1, 10), choose(2.5, 7.0)]
+        p [truthy(false), truthy(nil), truthy(42), truthy({a: 1})]
+        class Compare
+          def <(v); $checks += 1; true; end
+        end
+        $checks = 0
+        p clamp(Compare.new).class
+        p $checks
+        class Integer
+          alias original_less <
+          def <(n)
+            $checks += 1
+            false
+          end
+        end
+        p clamp(6)
+        p $checks
+        class Integer
+          alias < original_less
+        end
+        p clamp(6)
+        "##, "[2, 14, 2.5, 11.0]\n[3, 4, 5.5]\n[:empty, :empty, \"42\", \"{a: 1}\"]\nCompare\n1\n5\n2\n6\n")?
+}
+
+test "memoized reads still run missing writes, frozen checks and overrides" {
+    check_ruby(r##"
+        class Lookup
+          attr_reader :calls
+          attr_writer :cached
+          def initialize
+            @calls = 0
+          end
+          def load
+            @calls += 1
+            @calls <= 2 ? false : "ready"
+          end
+          def cached
+            @cached ||= load
+          end
+          def ready?
+            return @cached if @cached
+            :pending
+          end
+        end
+        def get(o)
+          [o.cached, o.ready?, o.calls]
+        end
+        r = Lookup.new
+        p get(r)
+        p get(r)
+        24.times { get(r) }
+        p get(r)
+        r.cached = nil
+        p r.ready?
+        p get(r)
+        r.cached = false
+        r.freeze
+        begin
+          get(r)
+        rescue FrozenError => e
+          p e.class
+        end
+        r = Lookup.new
+        def r.cached; :overridden; end
+        p get(r)
+        class Lookup
+          def cached; :new; end
+        end
+        p get(Lookup.new)
+        "##, "[false, :pending, 1]\n[false, :pending, 2]\n[\"ready\", \"ready\", 3]\n:pending\n[\"ready\", \"ready\", 4]\nFrozenError\n[:overridden, :pending, 0]\n[:new, :pending, 0]\n")?
+}
+
+test "float chains preserve overflow, type transitions, non-finite values and overrides" {
+    check_ruby(r##"
+        def grow(n, x, limit)
+          while n < limit
+            x = x * 1.5 + 0.25
+            n += 1
+          end
+          [x > 0, n, n > 9223372036854775807]
+        end
+        40.times { grow(0, 0.5, 99) }
+        p grow(0, 0.5, 64)
+        p grow(9223372036854775750, -0.5, 9223372036854775809)
+        p grow(0, -0.0, 19)
+        p grow(0, Float::NAN, 52)
+        p grow(0, 4, 54)
+        def adaptive(n)
+          value = 1.0
+          until n <= 0
+            value = value * 0.99
+            value = value + 0.25
+            n -= 1
+          end
+          (value * 1000).round
+        end
+        20.times { adaptive(250) }
+        p [adaptive(0), adaptive(20), adaptive(2000)]
+        class Float
+          alias previous_mul *
+          def *(v); previous_mul(v) + 0.1; end
+        end
+        p adaptive(20)
+        "##, "[true, 64, false]\n[false, 9223372036854775809, true]\n[true, 19, false]\n[false, 52, false]\n[true, 54, false]\n[1000, 5370, 25000]\n7191\n")?
+}

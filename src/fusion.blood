@@ -46,7 +46,7 @@ priv fn fuse_code(mut fun: Function) {
 // streak of matching primitive pairs. A type change returns to the exact
 // instruction, with its original operands, before executing any Ruby code.
 @derive(Copy, Eq, Show)
-priv enum Shape { Unknown, Integers, Floats, Direct, Leaf, Read, Write, Length, Empty, Append, IsNil, ClassOf, CurrentFiber, Identity,
+priv enum Shape { Unknown, Integers, Floats, Direct, GuardedReturn, Leaf, Read, Write, Length, Empty, Append, IsNil, ClassOf, CurrentFiber, Identity,
                   HasKey, SymbolName, Intern, AsSelf, StringEmpty, BlockGiven, MatchPredicate, Substitute, GlobalSubstitute }
 
 priv const HOT: u8 = 4
@@ -64,14 +64,23 @@ priv fn train_number(mut vm: Vm, fun: u64, at: u64, ins: Instruction, left: Valu
 }
 
 // A hot Float chain can operate on the register file alone. No
-// allocation or Ruby dispatch is allowed here. Stop at the next guard
-// miss or back edge so the VM retains the exact PC and can poll.
-priv fn float_run(code: [Instruction], mut regs: [Value], start: u64) -> u64 {
+// allocation or Ruby dispatch is allowed here. A loop may also have
+// a small Integer counter. Never skip a scheduler checkpoint, and even
+// without threads return to the main loop at least every 16 back edges.
+priv fn float_run(code: [Instruction], mut regs: [Value], start: u64, threads: bool) -> u64 {
     // A site with an immediate Integer operand can never train as Float.
     let pc = start
+    let budget: u64 = if threads { 0 } else { 15 }
     loop {
         let ins = code[pc]
-        if ins.fusion == .None { break }
+        if ins.fusion == .None {
+            if budget > 0 && ins.op == .Jump && ins.y < pc {
+                budget -= 1
+                pc = ins.y
+                continue
+            }
+            break
+        }
         let dst = ins.x
         if ins.heat == HOT && ins.shape == .Floats {
             if regs[ins.y] is .Float(a) && regs[ins.z] is .Float(b) {
@@ -84,6 +93,18 @@ priv fn float_run(code: [Instruction], mut regs: [Value], start: u64) -> u64 {
                 }
                 regs[dst] = result
             } else { break }
+        } else if ins.heat == HOT && ins.shape == .Integers && ins.immediate {
+            let .Int(a) = regs[ins.y] else { break }
+            let b = ins.z.to_i64()
+            let result: Value = match ins.op {
+                .Add => .Int(a.checked_add(b) catch { std.Overflow { .. } => { break } }),
+                .Sub => .Int(a.checked_sub(b) catch { std.Overflow { .. } => { break } }),
+                .Lt => boolean(a < b), .Le => boolean(a <= b),
+                .Gt => boolean(a > b), .Ge => boolean(a >= b),
+                .Eq => boolean(a == b), .Ne => boolean(a != b),
+                _ => { break },
+            }
+            regs[dst] = result
         } else if ins.op == .Float { regs[dst] = .Float(std.f64.from_bits(ins.y)) }
         else if ins.op == .Int { regs[dst] = .Int(ins.y.to_i64()) }
         else if ins.op == .Move { regs[dst] = regs[ins.y] }

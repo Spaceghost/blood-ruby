@@ -184,7 +184,7 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 if ins.heat == HOT && ins.shape == .Floats {
                     let start = pc-1
                     let limit = vm.regs.len()
-                    let next = float_run(vm.code.functions[function].code, mut vm.regs[base..limit], start)
+                    let next = float_run(vm.code.functions[function].code, mut vm.regs[base..limit], start, vm.threads)
                     if next == start {
                         let left = vm.regs[base+ins.y]
                         let right = vm.regs[base+ins.z]
@@ -550,7 +550,10 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 let key = vm.regs[base + z]
                 let value = if recv is .Object(_) | .Proc(_) | .Class(_) ||
                                 (vm.custom_index && custom_index(mut vm, recv, ins.w, false)) {
-                    send(mut vm, recv, ins.w, [key], .Nil)
+                    let target = indirect_target(mut vm, recv, ins.w)
+                    if enter_operand(mut vm, target, recv, ins.w, x, key, pc) { return .Enter }
+                    if vm.signal.kind != .Normal { continue }
+                    invoke_target(mut vm, target, recv, ins.w, [key], .Nil)
                 } else if recv is .Symbol(sym) {
                     let s = symbol_name_value(mut vm, sym)
                     string_slice(mut vm, cell_id(s), [key])
@@ -570,7 +573,8 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                 let key = vm.regs[base + y]
                 let value = vm.regs[base + z]
                 if recv is .Object(_) | .Class(_) | .String(_) || (vm.custom_index && custom_index(mut vm, recv, ins.w, true)) {
-                    let _ = send(mut vm, recv, ins.w, [key, value], .Nil)
+                    let target = indirect_target(mut vm, recv, ins.w)
+                    let _ = invoke_target(mut vm, target, recv, ins.w, [key, value], .Nil)
                 } else {
                     let _ = index_write(mut vm, recv, key, value)
                 }
@@ -644,9 +648,15 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                     }
                 } else if ins.w != 0 && (a is .String(_) | .Array(_) | .Hash(_)) && container_override(mut vm, a, ins, scope) {
                     operator_send(mut vm, ins, a, b)
-                } else if ins.w != 0 && (a is .Object(_) | .Class(_)) && (find_method(vm, a, ins.w).is_some() ||
-                          (a is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0))) {
-                    send(mut vm, a, ins.w, [b], .Nil)
+                } else if ins.w != 0 && (a is .Object(_) | .Class(_)) {
+                    let target = indirect_target(mut vm, a, ins.w)
+                    if target is .Resolved(_) ||
+                       (a is .Object(o) && vm.heap.cells[o].klass != 0 && !inherits(vm, vm.heap.cells[o].klass, 0)) {
+                        if enter_operand(mut vm, target, a, ins.w, x, b, pc) { return .Enter }
+                        if vm.signal.kind != .Normal { continue }
+                        invoke_target(mut vm, target, a, ins.w, [b], .Nil)
+                    } else if ins.op is .Match | .NotMatch { regexp_op(mut vm, ins.op, a, b) }
+                    else { operator_value(mut vm, ins.op, a, b) }
                 } else if ins.op == .CaseEq && a is .Proc(_) {
                     call_block(mut vm, a, [b])
                 } else if ins.op is .Match | .NotMatch {
@@ -726,8 +736,9 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                     let slot = (ins.w >> SITE_SHIFT) - 1
                     if vm.call_sites[slot].epoch == vm.method_epoch && vm.call_sites[slot].receiver == call_key(vm, recv) {
                         vm.frames[fi].pc = pc
-                        if ins.shape == .Direct && vm.call_sites[slot].target is .Resolved(m) {
-                            if enter_method(mut vm, m, recv, .Nil, x, z, y) {
+                        if (ins.shape is .Direct | .GuardedReturn) && vm.call_sites[slot].target is .Resolved(m) {
+                            if ins.shape == .GuardedReturn && early_return(mut vm, m, recv, x) { continue }
+                            if enter_method(mut vm, m, recv, .Nil, x, x+1, z, y) {
                                 fi += 1
                                 function = m.id
                                 base = vm.frames[fi].base
@@ -758,15 +769,15 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                         let callee = proc_frame(vm, id, given, x)
                         if push_frame(mut vm, callee, x + 1, z) { return .Enter }
                     } else if target is .Builtin && z > 0 && (vm.code.names[y] is "send" | "__send__" | "public_send") &&
-                              sent_frame(vm, recv, ins, x) is .Some(callee) {
+                              sent_frame(mut vm, recv, ins, x) is .Some(callee) {
                         if push_frame(mut vm, callee, x + 2, z - 1) { return .Enter }
                     } else if vm.fiber_level > 0 && z == 0 && given is .Proc(_) && producer_loop(vm, recv, y) is .Some(fun) {
                         let callee = Frame { fun, owner: class_of(vm, recv), receiver: recv, given, dest: x, callee: y }
                         if push_frame(mut vm, callee, x+1, 0) { return .Enter }
                     } else if explicit && target is .Resolved(m) && !visible(vm, m, vm.frames[fi].receiver) {
                         let _ = no_method(mut vm, recv, vm.code.names[y])
-                    } else if target is .Resolved(m) && m.kind == .Ruby {
-                        if enter_method(mut vm, m, recv, given, x, z, y) {
+                    } else if target is .Resolved(m) && (m.kind is .Ruby | .Closure) {
+                        if enter_ruby_target(mut vm, m, recv, given, x, x+1, z, y) {
                             fi += 1
                             function = m.id
                             base = vm.frames[fi].base
@@ -786,7 +797,16 @@ priv fn dispatch(mut vm: Vm, depth: u64) -> Step needs { RubyRuntime } {
                     vm.regs[x] = recv
                     vm.frames[fi].pc = pc
                     let f = vm.frames[fi]
-                    let result = slow_call(mut vm, f, ins, x)
+                    if fast_block && (ins.w & (SUPER_CALL | SELF_CALL | SPLAT_ARGS)) == (SUPER_CALL | SELF_CALL) {
+                        if enter_super(mut vm, f, ins, x) { return .Enter }
+                        if vm.signal.kind != .Normal {
+                            if (ins.w & BLOCK_LITERAL) != 0 { finish_block_call(mut vm, fi) }
+                            continue
+                        }
+                    }
+                    let entered = false
+                    let result = slow_call(mut vm, f, ins, x, mut entered)
+                    if entered { return .Enter }
                     if vm.signal.kind == .Suspend {
                         vm.signal.dest = x
                         return .Paused

@@ -75,13 +75,13 @@ priv fn push_frame(mut vm: Vm, frame: Frame, args: u64, arity: u64) -> bool {
 // Fixed-arity methods need no binder. Record all observable state directly
 // in the live frame, so binding, caller, super, fibers and GC can still see it.
 // The caller owns the argument registers until the callee returns.
-priv fn enter_method(mut vm: Vm, method: Method, recv: Value, block: Value, dest: u64, argc: u64, callee: u64) -> bool {
+priv fn enter_method(mut vm: Vm, method: Method, recv: Value, block: Value, dest: u64, args: u64, argc: u64, callee: u64) -> bool {
     let fun = vm.code.functions[method.id]
     if fun.simple_arity != argc ||
-       (argc != 0 && vm.regs[dest + argc] is .Hash(h) && vm.heap.cells[h].keywords) {
+       (argc != 0 && vm.regs[args + argc - 1] is .Hash(h) && vm.heap.cells[h].keywords) {
         let frame = Frame { fun: method.id, owner: method.owner, lexical: method.lexical,
             refinements: method.refinements, receiver: recv, given: block, dest, callee }
-        return push_frame(mut vm, frame, dest+1, argc)
+        return push_frame(mut vm, frame, args, argc)
     }
     let base = vm.regs.len()
     if vm.frames.len() >= 8192 || base + fun.slots > 4194304 || vm.nested >= 128 {
@@ -90,7 +90,7 @@ priv fn enter_method(mut vm: Vm, method: Method, recv: Value, block: Value, dest
     }
     vm.regs.reserve(fun.slots)
     for i in 0..argc {
-        let arg = vm.regs[dest+1+i]
+        let arg = vm.regs[args+i]
         vm.regs.push(arg)
     }
     for _ in argc..fun.slots { vm.regs.push(.Nil) }
@@ -105,6 +105,58 @@ priv fn enter_method(mut vm: Vm, method: Method, recv: Value, block: Value, dest
     true
 }
 
+// define_method carries the lexical environment of a Proc. Ordinary
+// Ruby calls, methods defined from Procs and aliases all use the live
+// frame stack, so suspension does not cross a native callback.
+priv fn enter_ruby_target(mut vm: Vm, m: Method, recv: Value, given: Value, dest: u64, args: u64, argc: u64, callee: u64) -> bool {
+    if m.kind == .Ruby { return enter_method(mut vm, m, recv, given, dest, args, argc, callee) }
+    let frame = closure_frame(vm, m, recv, given, dest, callee)
+    push_frame(mut vm, frame, args, argc)
+}
+
+// A binary operand can be a literal or a local that must survive the
+// call. Stage it in the result register only while binding. Both binders
+// finish synchronously before the callee can observe the caller's locals.
+priv fn enter_operand(mut vm: Vm, target: CallTarget, recv: Value, sym: u64, dest: u64, arg: Value, pc: u64) -> bool {
+    let .Resolved(m) = target else { return false }
+    if !(m.kind is .Ruby | .Closure) { return false }
+    vm.frames[vm.frames.len()-1].pc = pc
+    let saved = vm.regs[dest]
+    vm.regs[dest] = arg
+    let entered = enter_ruby_target(mut vm, m, recv, .Nil, dest, dest, 1, sym)
+    vm.regs[dest] = saved
+    entered
+}
+
+// A bare super forwards the current argument locals, even inside a
+// block. Only borrow an open, fixed-arity frame. Closed captures, keyword
+// conversion and rest arguments still go through forwarded_args.
+priv fn enter_super(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> bool {
+    let args = x+1
+    let argc = ins.z
+    if (ins.w & IMPLICIT_ARGS) != 0 {
+        if f.lambda && f.block == .Nil && vm.code.functions[f.fun].is_block { return false }
+        let fun = f.fun
+        let outer = f.outer
+        args = f.base
+        while vm.code.functions[fun].is_block {
+            let .Env(id) = outer else { return false }
+            if vm.heap.cells[id].meta == 0 { return false }
+            fun = vm.heap.cells[id].home
+            args = vm.heap.cells[id].meta-1
+            outer = vm.heap.cells[id].extra
+        }
+        argc = vm.code.functions[fun].simple_arity
+        if argc == NO_SLOT { return false }
+        if argc != 0 && vm.regs[args+argc-1] is .Hash(h) &&
+           (vm.heap.cells[h].keywords || vm.heap.cells[h].forward_keywords) { return false }
+    }
+    let .Some(m) = super_target(mut vm, f, f.receiver) else { return false }
+    if !(m.kind is .Ruby | .Closure) { return false }
+    let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x+ins.z+1] } else { f.given }
+    enter_ruby_target(mut vm, m, f.receiver, given, x, args, argc, f.called)
+}
+
 // A new closure captures an open environment by its register offset. All
 // sibling closures share the same handle. On return it closes over a copy
 // of just the locals, so an escaped proc can outlive its defining frame.
@@ -112,7 +164,10 @@ priv fn capture_frame(mut vm: Vm, fi: u64) -> Value {
     let frame = vm.frames[fi]
     let env = frame.env
     if env == .Nil {
-        env = .Env(alloc(mut vm.heap, Cell { meta: frame.base + 1, home: frame.fun, extra: frame.outer }))
+        // A define_method body is a block in the bytecode but introduces
+        // its own method name for any nested closures.
+        let defines = frame.lambda && frame.block == .Nil
+        env = .Env(alloc(mut vm.heap, Cell { meta: frame.base + 1, home: frame.fun, extra: frame.outer, flag: defines }))
         vm.frames[fi].env = env
     }
     env
@@ -123,7 +178,7 @@ priv fn make_proc(mut vm: Vm, fi: u64, fun: u64) -> Value {
     let env = capture_frame(mut vm, fi)
     let cell = Cell {
         klass: frame.owner, instance_block: frame.instance_block, meta: fun, home: frame.home, refinements: frame.refinements,
-        visibility: frame.visibility,
+        visibility: frame.visibility, extra: .Symbol(frame.callee),
         items: [env, frame.receiver, frame.given, .Symbol(frame.called)],
     }
     if frame.lexical != NO_SLOT && frame.lexical != frame.owner { cell.items.push(.Class(frame.lexical)) }
@@ -309,7 +364,15 @@ priv fn proc_frame(vm: Vm, id: u64, given: Value, dest: u64) -> Frame {
         lexical: proc_scope(vm, id), home: vm.heap.cells[id].home,
         lambda: vm.heap.cells[id].flag, block: .Proc(id), visibility: vm.heap.cells[id].visibility,
         called: if vm.heap.cells[id].items[3] is .Symbol(sym) { sym } else { 0 },
+        callee: if vm.heap.cells[id].extra is .Symbol(key) { key } else { 0 },
     }
+}
+
+priv fn closure_frame(vm: Vm, m: Method, recv: Value, block: Value, dest: u64, callee: u64) -> Frame {
+    let id = cell_id(m.closure)
+    Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, refinements: m.refinements,
+        given: block, outer: vm.heap.cells[id].items[0], lambda: true, called: m.called,
+        block_given: vm.heap.cells[id].items[2] != .Nil, dest, callee }
 }
 
 priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: Value) -> Value needs { RubyRuntime } {
@@ -362,10 +425,8 @@ priv fn invoke_method(mut vm: Vm, m: Method, recv: Value, args: [Value], block: 
     }
     if m.kind == .Callback { return invoke_proc(mut vm, m.closure, args, block) }
     if m.kind == .Closure {
-        let outer = vm.heap.cells[cell_id(m.closure)].items[0]
-        let block_given = vm.heap.cells[cell_id(m.closure)].items[2] != .Nil
-        let f = Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, refinements: m.refinements, given: block, outer, lambda: true, called: m.called, block_given }
-        return call_frame(mut vm, f, args)
+        let frame = closure_frame(vm, m, recv, block, 0, 0)
+        return call_frame(mut vm, frame, args)
     }
     let f = Frame { fun: m.id, receiver: recv, owner: m.owner, lexical: m.lexical, refinements: m.refinements, given: block }
     call_frame(mut vm, f, args)
@@ -412,7 +473,32 @@ priv fn call_builtin(mut vm: Vm, recv: Value, sym: u64, args: [Value], block: Va
     out
 }
 
-priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs { RubyRuntime } {
+// Splats and keyword forwarding need an argument vector, but a Ruby
+// target can still suspend. Bind it on the current interpreter stack.
+// Discard the temporary registers before the new frame can capture its
+// locals. Its outer environment always belongs to an earlier frame.
+priv fn enter_expanded(mut vm: Vm, method: Method, recv: Value, block: Value, dest: u64, args: [Value], callee: u64) -> bool {
+    let start = vm.regs.len()
+    for arg in args { vm.regs.push(arg) }
+    if !enter_ruby_target(mut vm, method, recv, block, dest, start, args.len(), callee) {
+        vm.regs.truncate(start)
+        return false
+    }
+    if !args.is_empty() {
+        let index = vm.frames.len() - 1
+        let base = vm.frames[index].base
+        let slots = vm.regs.len() - base
+        for i in 0..slots {
+            let value = vm.regs[base+i]
+            vm.regs[start+i] = value
+        }
+        vm.regs.truncate(start+slots)
+        vm.frames[index].base = start
+    }
+    true
+}
+
+priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64, mut entered: bool) -> Value needs { RubyRuntime } {
     let recv = vm.regs[x]
     let block = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x + ins.z + 1] } else { Value.Nil }
     if !(block is .Nil | .Proc(_)) {
@@ -444,7 +530,11 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
             return problem(mut vm, "RuntimeError", "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly.")
         }
         if (ins.w & PASS_BLOCK) == 0 { block = f.given }
-        if super_method(vm, recv, f.owner, name) is .Some(m) {
+        if super_target(mut vm, f, recv) is .Some(m) {
+            if m.kind is .Ruby | .Closure {
+                entered = enter_expanded(mut vm, m, recv, block, x, args, name)
+                return .Nil
+            }
             return invoke_method(mut vm, m, recv, args, block)
         }
         // BasicObject#method_missing reports the original name, including
@@ -492,9 +582,13 @@ priv fn slow_call(mut vm: Vm, f: Frame, ins: Instruction, x: u64) -> Value needs
         }
         return no_method(mut vm, recv, "super")
     }
-    let target = resolve_target(vm, recv, ins.y)
+    let target = indirect_target(mut vm, recv, ins.y)
     if (ins.w & EXPLICIT_CALL) != 0 && target is .Resolved(m) && !visible(vm, m, f.receiver) {
         return no_method(mut vm, recv, vm.code.names[ins.y])
+    }
+    if target is .Resolved(m) && (m.kind is .Ruby | .Closure) {
+        entered = enter_expanded(mut vm, m, recv, block, x, args, ins.y)
+        return .Nil
     }
     invoke_target(mut vm, target, recv, ins.y, args, block)
 }
@@ -687,17 +781,17 @@ priv fn finish_block_call(mut vm: Vm, fi: u64) {
 }
 // Dispatch send(:ruby_method, ...) without nesting the interpreter. This
 // keeps Fiber.yield, rescue and ensure on the same resumable Ruby stack.
-priv fn sent_frame(vm: Vm, recv: Value, ins: Instruction, x: u64) -> Option<Frame> {
+priv fn sent_frame(mut vm: Vm, recv: Value, ins: Instruction, x: u64) -> Option<Frame> {
     let name = vm.regs[x+1]
     let sym = if name is .Symbol(id) { id } else if name is .String(id) {
         vm.code.symbols.lookup(vm.heap.cells[id].text) ?? NO_SLOT
     } else { NO_SLOT }
     if sym == NO_SLOT { return .None }
-    let .Some(method) = find_method(vm, recv, sym) else { return .None }
-    if method.kind != .Ruby || (vm.code.names[ins.y] == "public_send" && method.visibility != .Public) {
-        return .None
-    }
+    let .Resolved(method) = indirect_target(mut vm, recv, sym) else { return .None }
+    if vm.code.names[ins.y] == "public_send" && method.visibility != .Public { return .None }
     let given = if (ins.w & PASS_BLOCK) != 0 { vm.regs[x+ins.z+1] } else { Value.Nil }
+    if method.kind == .Closure { return .Some(closure_frame(vm, method, recv, given, x, sym)) }
+    if method.kind != .Ruby { return .None }
     .Some(Frame { fun: method.id, owner: method.owner, lexical: method.lexical, refinements: method.refinements, receiver: recv,
                   given, dest: x, callee: sym })
 }

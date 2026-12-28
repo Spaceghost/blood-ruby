@@ -1,0 +1,210 @@
+namespace blood_ruby
+
+test "define_method suspends across GC and retains its captured local and ensure" {
+    check_ruby(r##"
+        class Channel; end
+        arg = :old
+        Channel.define_method(:step) do |n|
+          begin
+            token = Fiber.yield([n, arg])
+            [token, arg]
+          ensure
+            $calls += 1
+          end
+        end
+        $calls = 0
+        channel = Channel.new
+        def drive(channel)
+          a = channel.step(2)
+          b = channel.step(4)
+          [a,b]
+        end
+        fiber = Fiber.new { drive(channel) }
+        p fiber.resume
+        GC.start
+        arg = :new
+        p fiber.resume(:alpha)
+        p fiber.resume(:beta)
+        p $calls
+        "##, "[2, :old]\n[4, :new]\n[[:alpha, :new], [:beta, :new]]\n2\n")?
+}
+
+test "index and binary operator calls resume with literals and register arguments" {
+    check_ruby(r##"
+        class Table
+          def [](key)
+            Fiber.yield([:index, key])
+          end
+          def <<(v)
+            Fiber.yield([:append, v])
+            self
+          end
+          def +(other)
+            Fiber.yield([:sum, other])
+            other + 1
+          end
+        end
+        obj = Table.new
+        def drive(table)
+          f = Fiber.new do
+            begin
+              a = table[:key]
+              b = table << a
+              c = table + 4
+              [a, b.equal?(table), c]
+            ensure
+              $calls += 1
+            end
+          end
+          first = f.resume
+          GC.start
+          [first, f.resume(7), f.resume, f.resume]
+        end
+        $calls = 0
+        p drive(obj)
+        prefix = :closure
+        Table.define_method(:[]) { |key| Fiber.yield([prefix, key]) }
+        p drive(obj)
+        p $calls
+        "##, "[[:index, :key], [:append, 7], [:sum, 4], [7, true, 5]]\n[[:closure, :key], [:append, 7], [:sum, 4], [7, true, 5]]\n2\n")?
+}
+
+test "operator aliases report the called name and preserve argument errors" {
+    check_ruby(r##"
+        class Ops
+          def via(key); [key, __method__, __callee__]; end
+          alias [] via
+          alias + via
+          alias << via
+        end
+        a = Ops.new
+        p [a[3], a + 4, a << 5]
+        class Ops
+          def [](x); raise "caught"; end
+          def <<(a, b); end
+        end
+        begin
+          a[1]
+        rescue RuntimeError => e
+          p e.message
+        end
+        begin
+          a << 1
+        rescue ArgumentError => e
+          p e.class
+        end
+        "##, "[[3, :via, :[]], [4, :via, :+], [5, :via, :<<]]\n\"caught\"\nArgumentError\n")?
+}
+
+test "aliases of methods defined from procs respect visibility and callee names" {
+    check_ruby(r##"
+        class Ops
+          define_method(:via) do |n|
+            [__method__, __callee__, n]
+          end
+          alias named via
+          alias + via
+          alias [] via
+        end
+        o = Ops.new
+        p [o.via(1), o.named(2), o.send(:named, 3), o.public_send("named", 4)]
+        p [o[5], o + 6]
+        class Ops
+          private :named
+        end
+        p o.send(:named, 7)
+        begin
+          o.public_send(:named, 8)
+        rescue NoMethodError => e
+          p e.class
+        end
+        "##, "[[:via, :via, 1], [:via, :named, 2], [:via, :named, 3], [:via, :named, 4]]\n[[:via, :[], 5], [:via, :+, 6]]\n[:via, :named, 7]\nNoMethodError\n")?
+}
+
+test "dynamic sends keep the passed block and suspend on the Ruby stack" {
+    check_ruby(r##"
+        class Result
+          define_method(:step) do |n, &block|
+            Fiber.yield([n, block.call(n)])
+          end
+        end
+        item = Result.new
+        fiber = Fiber.new do
+          x = item.send(:step, 1) { |n| n + 3 }
+          y = item.public_send("step", 2) { |n| n * 3 }
+          [x, y]
+        end
+        p fiber.resume
+        GC.start
+        p fiber.resume(:one)
+        p fiber.resume(:two)
+        "##, "[1, 4]\n[2, 6]\n[:one, :two]\n")?
+}
+
+test "changing a send target, visibility or block conversion invalidates lookup" {
+    check_ruby(r##"
+        class Test
+          def left(x, **); [:left, x]; end
+          def right(x); [:right, x]; end
+          def step(x); yield(x); end
+        end
+        def choose(obj, op, x)
+          [obj.send(op, x), obj.public_send(op, x)]
+        end
+        def variadic(obj, args, &block)
+          obj.step(*args, &block)
+        end
+        item = Test.new
+        20.times { |i| choose(item, :left, i); variadic(item, [i]) { |x| x } }
+        p [choose(item, :right, 4), choose(item, "left", 5)]
+        Test.send(:private, :right)
+        begin
+          choose(item, :right, 6)
+        rescue NoMethodError => e
+          p e.class
+        end
+        class Test
+          public :right
+          def left(x); [:second, x]; end
+          def step(x); yield(x + 1); end
+        end
+        p [choose(item, :right, 1), choose(item, :left, 2)]
+        p variadic(item, [7]) { |n| n * n }
+        class Converter
+          def to_proc
+            Test.define_method(:step) { |x, &b| b.call(x + 10) }
+            proc { |x| x }
+          end
+        end
+        p variadic(item, [3], &Converter.new)
+        GC.start
+        p variadic(item, [5]) { |x| x }
+        "##, "[[[:right, 4], [:right, 4]], [[:left, 5], [:left, 5]]]\nNoMethodError\n[[[:right, 1], [:right, 1]], [[:second, 2], [:second, 2]]]\n64\n13\n15\n")?
+}
+
+test "operator caches cannot escape or shadow a lexical refinement" {
+    check_ruby(r##"
+        class Store
+          def [](k); [:base, k]; end
+          def <<(value); [:add, value]; end
+        end
+        module Change
+          refine Store do
+            def [](k); [:refined, k]; end
+            def <<(v); [:changed, v]; end
+          end
+        end
+        def plain(o)
+          [o[:name], o << 2]
+        end
+        module Scope
+          using Change
+          def self.read(o)
+            [o[:name], o << 2]
+          end
+        end
+        obj = Store.new
+        16.times { plain(obj) }
+        p [plain(obj), Scope.read(obj), plain(obj)]
+        "##, "[[[:base, :name], [:add, 2]], [[:refined, :name], [:changed, 2]], [[:base, :name], [:add, 2]]]\n")?
+}

@@ -600,7 +600,7 @@ priv fn stock_symbol_comparisons(mut vm: Vm, receiver: Value) -> bool {
 }
 
 priv fn operator_send(mut vm: Vm, ins: Instruction, a: Value, b: Value) -> Value needs { RubyRuntime } {
-    let target = resolve_target(vm, a, ins.w)
+    let target = indirect_target(mut vm, a, ins.w)
     if target is .Resolved(m) {
         if !visible(vm, m, vm.frames[vm.frames.len()-1].receiver) { return no_method(mut vm, a, vm.code.names[ins.w]) }
         return invoke_method(mut vm, m, a, [b], .Nil)

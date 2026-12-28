@@ -41,6 +41,37 @@ priv fn shared_target(mut vm: Vm, recv: Value, key: u64, name: u64) -> CallTarge
     target
 }
 
+// A super instruction may be shared by multiple owners and names through
+// define_method, aliases and blocks. Its lookup starts after the live
+// owner, and its arguments and block still come from the calling frame.
+priv struct SuperSite {
+    epoch: u64
+    receiver: u64
+    owner: u64
+    name: u64
+    method: Option<Method>
+}
+
+priv fn super_target(mut vm: Vm, f: Frame, recv: Value) -> Option<Method> {
+    let key = call_key(vm, recv)
+    if key == NO_SLOT || f.refinements != 0 { return super_method(vm, recv, f.owner, f.called) }
+    // Read the live instruction after any reentrant to_proc conversion.
+    let index = vm.code.functions[f.fun].code[f.pc-1].w >> SITE_SHIFT
+    if index != 0 && vm.super_sites[index-1].epoch == vm.method_epoch &&
+       vm.super_sites[index-1].receiver == key && vm.super_sites[index-1].owner == f.owner &&
+       vm.super_sites[index-1].name == f.called {
+        return vm.super_sites[index-1].method
+    }
+    let method = super_method(vm, recv, f.owner, f.called)
+    if method is .Some(m) && m.closure != .Nil { return method }
+    let site = SuperSite { epoch: vm.method_epoch, receiver: key, owner: f.owner, name: f.called, method }
+    if index == 0 {
+        vm.super_sites.push(site)
+        vm.code.functions[f.fun].code[f.pc-1].w |= vm.super_sites.len() << SITE_SHIFT
+    } else { vm.super_sites[index-1] = site }
+    method
+}
+
 // All changes to method tables, visibility or ancestor order invalidate both
 // successful and unsuccessful lookups before a Ruby hook can call back in.
 priv fn invalidate_calls(mut vm: Vm) {
@@ -48,6 +79,7 @@ priv fn invalidate_calls(mut vm: Vm) {
         for i in 0..vm.call_sites.len() { vm.call_sites[i].epoch = 0 }
         for i in 0..vm.classes.len() { vm.classes[i].case_epoch = 0 }
         vm.shared_calls.clear()
+        for i in 0..vm.super_sites.len() { vm.super_sites[i].epoch = 0 }
         vm.symbol_comparison_epoch = 0
         vm.method_epoch = 0
     }
@@ -81,7 +113,11 @@ priv fn call_shape(vm: Vm, recv: Value, target: CallTarget, ins: Instruction) ->
     if target is .Resolved(m) {
         if (ins.w & EXPLICIT_CALL) != 0 && m.visibility != .Public { return .Unknown }
         if m.kind == .Ruby && vm.code.functions[m.id].simple_arity == ins.z {
-            if m.refinements == 0 && vm.code.functions[m.id].leaf { return .Leaf }
+            if m.refinements == 0 {
+                let fun = vm.code.functions[m.id]
+                if fun.leaf { return .Leaf }
+                if has_early_return(fun) { return .GuardedReturn }
+            }
             return .Direct
         }
         if m.kind == .Native && ins.z == 0 && recv == .Class(vm.fiber_class) &&
@@ -216,6 +252,17 @@ priv fn quick_send(mut vm: Vm, shape: Shape, recv: Value, x: u64, slot: u64) -> 
     }
     vm.regs[x] = result
     true
+}
+
+// Operators use their operand word for a symbol and send/public_send
+// can change names between invocations. Reuse the bounded receiver/name
+// cache for those lookups without training a monomorphic call site.
+priv fn indirect_target(mut vm: Vm, recv: Value, sym: u64) -> CallTarget {
+    if vm.refinement_scopes.is_empty() || current_refinements(vm) == 0 {
+        let key = call_key(vm, recv)
+        if key != NO_SLOT { return shared_target(mut vm, recv, key, sym) }
+    }
+    resolve_target(vm, recv, sym)
 }
 
 priv fn call_target(mut vm: Vm, recv: Value, ins: Instruction, fun: u64, pc: u64) -> CallTarget {
@@ -534,7 +581,7 @@ priv fn container_override(mut vm: Vm, recv: Value, ins: Instruction, scope: u64
         bit = 1 << (shift + slot)
         if (vm.builtin_operators & bit) != 0 { return false }
     }
-    if !(resolve_target(vm, recv, ins.w) is .Builtin) { return true }
+    if !(indirect_target(mut vm, recv, ins.w) is .Builtin) { return true }
     if ins.op == .Ne || (ins.op == .CaseEq && !(recv is .String(_))) {
         if vm.code.symbols.lookup("==") is .Some(eq) && !(resolve_target(vm, recv, eq) is .Builtin) { return true }
     }

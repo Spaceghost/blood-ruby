@@ -199,11 +199,15 @@ priv fn builtin(mut vm: Vm, recv: Value, name: str, supplied: [Value], block: Va
     if name == "__method__" || name == "__callee__" {
         let f = vm.frames[vm.frames.len()-1]
         let fun = f.fun
-        let called = if name == "__callee__" && f.callee != 0 { f.callee } else { f.called }
+        // Ordinary blocks and lambdas keep the lexical method and its
+        // alias even after the declaring frame has returned.
+        let alias_name = name == "__callee__" && f.callee != 0
+        let called = if alias_name { f.callee } else { f.called }
         let link = f.outer
-        while vm.code.functions[fun].is_block && link is .Env(env) && !f.lambda {
+        while vm.code.functions[fun].is_block && link is .Env(env) && !(f.lambda && f.block == .Nil) {
+            if vm.heap.cells[env].flag { break }
             fun = vm.heap.cells[env].home
-            called = vm.code.functions[fun].name
+            if !alias_name && !vm.code.functions[fun].is_block { called = vm.code.functions[fun].name }
             link = vm.heap.cells[env].extra
         }
         if fun == vm.code.entry || vm.code.functions[fun].is_class || called == 0 { return .Nil }

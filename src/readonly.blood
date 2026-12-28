@@ -101,6 +101,76 @@ priv fn eval_readonly(vm: Vm, fun: Function, receiver: Value, outer: Value, args
     .None
 }
 
+// A memoized reader or a method with a guard clause can finish before
+// running any code that needs a frame. Recognize only a single condition on
+// entry. The other arm can contain arbitrary Ruby.
+priv fn has_early_return(fun: Function) -> bool {
+    if fun.block != NO_SLOT || fun.code.len() < 3 { return false }
+    let a = fun.code[0]
+    let branch = fun.code[1]
+    if !(branch.op is .If | .Unless | .IfNil) || branch.x != a.x || branch.y >= fun.code.len() { return false }
+    if a.op != .Ivar {
+        if a.y >= fun.simple_arity { return false }
+        if a.op != .Move && (!(a.op is .Lt | .Le | .Gt | .Ge | .Eq | .Ne) ||
+           (!a.immediate && a.z >= fun.simple_arity)) { return false }
+    }
+    for pc in [2u64, branch.y] {
+        if fun.code[pc].op is .Return | .Finish { return true }
+        if pc+1 < fun.code.len() && (fun.code[pc+1].op is .Return | .Finish) &&
+           (fun.code[pc].op is .Nil | .True | .False | .Int | .Symbol | .Receiver | .Ivar) { return true }
+    }
+    false
+}
+
+// Run the guard without writing to the VM. On any miss, including an
+// override, a keyword, or the non-returning arm, enter the method at PC 0.
+priv fn early_return(mut vm: Vm, m: Method, recv: Value, x: u64) -> bool {
+    let fun = vm.code.functions[m.id]
+    let argc = fun.simple_arity
+    if vm.stress || vm.frames.len() >= 8192 || vm.regs.len() + fun.slots > 4194304 || vm.nested >= 128 ||
+       (argc != 0 && vm.regs[x+argc] is .Hash(h) && vm.heap.cells[h].keywords) { return false }
+    let a = fun.code[0]
+    let condition = if a.op == .Ivar {
+        if vm.code.names[a.y].starts_with("@@") { return false }
+        get_field(vm, recv, a.y)
+    } else if a.op == .Move {
+        vm.regs[x+1+a.y]
+    } else {
+        if vm.integer_overrides { return false }
+        let .Int(left) = vm.regs[x+1+a.y] else { return false }
+        let right = if a.immediate { a.z.to_i64() }
+                    else if vm.regs[x+1+a.z] is .Int(v) { v } else { return false }
+        boolean(match a.op {
+            .Lt => left < right, .Le => left <= right, .Ge => left >= right,
+            .Gt => left > right, .Eq => left == right, .Ne => left != right,
+            _ => { return false },
+        })
+    }
+    let branch = fun.code[1]
+    let take = if branch.op == .IfNil { condition == .Nil } else { truth(condition) == (branch.op == .If) }
+    let pc: u64 = if take { branch.y } else { 2 }
+    let out = fun.code[pc]
+    let value = if out.op is .Return | .Finish {
+        if out.x == a.x { condition }
+        else if out.x < argc { vm.regs[x+1+out.x] }
+        else { return false }
+    } else {
+        if pc+1 >= fun.code.len() || !(fun.code[pc+1].op is .Return | .Finish) ||
+           fun.code[pc+1].x != out.x { return false }
+        match out.op {
+            .Nil => Value.Nil, .False => Value.False, .True => Value.True, .Receiver => recv,
+            .Int => Value.Int(out.y.to_i64()), .Symbol => Value.Symbol(out.y),
+            .Ivar => {
+                if vm.code.names[out.y].starts_with("@@") { return false }
+                get_field(vm, recv, out.y)
+            },
+            _ => { return false },
+        }
+    }
+    vm.regs[x] = value
+    true
+}
+
 // Evaluate a call without installing a frame. Preserve the normal binder
 // for keyword hashes and the interpreter's regular stack limit checks.
 priv fn leaf_call(mut vm: Vm, m: Method, recv: Value, x: u64) -> bool {

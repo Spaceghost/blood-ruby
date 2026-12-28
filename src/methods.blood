@@ -181,6 +181,7 @@ priv fn eval_block(mut vm: Vm, obj: Value, owner: u64, block: Value, args: [Valu
         fun: vm.heap.cells[id].meta, outer: vm.heap.cells[id].items[0], refinements,
         receiver: obj, owner: if instance_block { vm.heap.cells[id].klass } else { owner }, instance_block,
         called: if instance_block && vm.heap.cells[id].items[3] is .Symbol(sym) { sym } else { 0 },
+        callee: if vm.heap.cells[id].extra is .Symbol(key) { key } else { 0 },
         lexical: proc_scope(vm, id), home: vm.heap.cells[id].home, block,
         given: vm.heap.cells[id].items[2],
     }
