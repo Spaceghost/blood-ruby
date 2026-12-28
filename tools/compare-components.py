@@ -219,7 +219,20 @@ def report(args):
     lines = [f"# ActiveSupport {first['active_support']} component benchmarks", "",
              "These measurements isolate individual methods using Redmine 6.1.7 fixtures. "
              "See the [separate Redmine test](redmine.md) for full Rails requests.", "",
-             f"Each number is stock time divided by adapter time on the same runtime. **Higher is faster.** "
+             "## Formatting one issue card", "",
+             f"We used {first['summary']['issue_card']['inputs']} Redmine issue titles. Each time covers five string "
+             "calls together. They make a URL slug, a three-word preview, a field label and a model title. "
+             "These timings exclude HTML rendering and database queries.", "",
+             "```ruby", "[title.parameterize, title.truncate_words(3), field.humanize, model.camelize.titleize]", "```", "",
+             "| Engine | Rails (µs) | Rails + gem (µs) | Speedup | Pairs faster |",
+             "| --- | ---: | ---: | ---: | ---: |"]
+    for engine, data in measurements.items():
+        card = data["summary"]["issue_card"]
+        wins = sum(ratio > 1 for ratio in card["paired_speedups"])
+        lines.append(f"| {LABELS[engine]} | {card['stock_ns']/1000:.2f} | {card['adapter_ns']/1000:.2f} | "
+                     f"{card['speedup']:.2f}× | {wins} of {data['pairs']} |")
+    lines += ["", "## Speedup by operation", "",
+             "Each number is stock time divided by adapter time on the same runtime. **Higher is faster.** "
              "An em dash means the default adapter leaves the method with Rails on that runtime.", "",
              "| Operation | " + " | ".join(LABELS[k] for k in measurements) + " |",
              "| --- |" + " ---: |" * len(measurements)]
@@ -228,9 +241,7 @@ def report(args):
         ratios = [f"{row['speedup']:.2f}×" if row["enabled"] else "—" for row in values]
         lines.append(f"| `{name}` | " + " | ".join(ratios) + " |")
     lines.extend(["", "Rails still implements `tableize`, `classify`, `present?`, `presence` and `html_escape`. "
-                  "They benefit indirectly when the adapter accelerates methods they call. The `issue_card` row combines "
-                  "five calls to make a slug, a three-word summary, a field label and a model title. "
-                  "That synthetic workload excludes HTML rendering and database queries.",
+                  "They can benefit indirectly when the adapter accelerates methods they call.",
                   "", "## Inputs and timing", "",
                   "Model paths, class names, issue subjects, attribute names and multiline fixture records "
                   "come from Redmine's `app/models` and `test/fixtures/issues.yml`. We read the fixture as text. "
@@ -256,7 +267,7 @@ def report(args):
     for key, data in measurements.items():
         lines += [f"## {LABELS[key]}", "", f"`{data['ruby']}`", "",
                   f"CPU affinity `{data['cpus']}` with at least {data['warmup']:,} warmup calls per workload.", "",
-                  "| Workload | Stock ns | Adapter ns | Paired ratios |", "| --- | ---: | ---: | --- |"]
+                  "| Operation | Stock ns | Adapter ns | Paired ratios |", "| --- | ---: | ---: | --- |"]
         for name in METHODS:
             row = data["summary"][name]
             ratios = ", ".join(f"{v:.2f}×" for v in row["paired_speedups"])
@@ -268,7 +279,7 @@ def report(args):
                       "We divide the change in `GC.stat(:total_allocated_objects)` by the number of calls. "
                       "This includes the common benchmark loop. Ruby's counter excludes memory directly "
                       "allocated outside the Ruby heap.", "",
-                      "| Workload | Stock | Adapter |", "| --- | ---: | ---: |"]
+                      "| Operation | Stock | Adapter |", "| --- | ---: | ---: |"]
             for name in METHODS:
                 row = data["summary"][name]
                 if row["enabled"]:

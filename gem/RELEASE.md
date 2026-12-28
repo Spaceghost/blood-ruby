@@ -30,5 +30,6 @@ recorded upstream checkout. Run `./scripts/bloodshot verify contact` there
 and review the rendered example. Commit reviewed changes before publishing.
 
 The Cloudflare index is a separate mirror. `site/build-gem.sh` adds the
-current gem and regenerates both indexes. See the [site guide](../site/README.md)
+current gem and regenerates both indexes. Use a full checkout and the
+[site guide](https://github.com/Spaceghost/blood-ruby/tree/main/site)
 for deployment and testing.

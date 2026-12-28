@@ -15,8 +15,8 @@ Keep the default source for Rails and the rest of your dependencies.
 
 ```ruby
 source "https://spacegho.st/blood-ruby/" do
-  gem "blood-ruby-inflector", "0.12.0", require: false
-  gem "blood-ruby-activesupport", "0.12.0"
+  gem "blood-ruby-inflector", "0.13.0", require: false
+  gem "blood-ruby-activesupport", "0.13.0"
 end
 ```
 
@@ -32,12 +32,55 @@ require "blood-ruby-activesupport"
 BloodRuby::ActiveSupport.enabled?(:titleize)    # => true
 ```
 
+## Try it in Blood Ruby
+
+Download the [standalone 0.13 Linux CLI](https://spacegho.st/blood-ruby/files/blood-ruby-linux-x64.tar.gz)
+and open the extracted directory. This example uses a temporary gem home.
+The first install fetches ActiveSupport and its dependencies from RubyGems.
+The second fetches both preview gems from the project index.
+
+```sh
+(
+  set -e
+  home=$(mktemp -d)
+  export GEM_HOME="$home"
+  export GEM_PATH="$home"
+  ./blood-ruby gem install \
+    activesupport -v 8.1.4.1
+  ./blood-ruby gem install \
+    blood-ruby-activesupport -v 0.13.0 \
+    --source https://spacegho.st/blood-ruby/
+  ./blood-ruby -rblood-ruby-activesupport -e '
+    title = "Closed issue on a closed version"
+    puts title.parameterize
+    puts title.truncate_words(3)
+    puts "assigned_to_id".humanize
+    puts "custom_field_enumeration".camelize.titleize
+  '
+)
+```
+
+The output matches [example 11](https://spacegho.st/blood-ruby?engine=ruby&workload=issue_card&card=11#activesupport).
+
+```text
+closed-issue-on-a-closed-version
+Closed issue on...
+Assigned to
+Custom Field Enumeration
+```
+
+The same steps work with ActiveSupport 7.2.4 and 8.0.5.2. With 8.1.4.1,
+the installer also resolves `json` 3.3.2. Blood parses the input and the
+gem supplies its Ruby generator. Concurrent Ruby warns that it uses a
+synchronized map on this engine.
+
+## Which methods run in Blood?
 | Tested runtime on x86-64 Linux | How it loads | Recommended selection |
 | --- | --- | --- |
 | CRuby 3.1 through 3.4, 4.0 and 4.1 | The GNU/Linux gem selects a bundled extension for the local Ruby ABI. | 33 methods on 3.2+, 32 on 3.1, plus the guarded Psych 5.2.2 optimization |
 | JRuby 10.1 | The Java gem uses JRuby's bundled FFI and a private Linux library. | 19 methods covering interpolation, transliteration, naming, whitespace, indentation, truncation, XML and byte repair |
 | TruffleRuby Community 40.1 | The source gem builds a Blood shared library and uses TruffleRuby's FFI. | `pluralize`, `singularize`, `underscore`, `humanize`, `titleize`, `transliterate`, `interpolate_hash`, `squish`, `squish!`, `indent`, `indent!`, `strip_heredoc`, `truncate_words`, `truncate_bytes`, `tidy_bytes`, `xml_name_escape` and `to_query` |
-| Blood Ruby 0.12.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 28 methods, with the three ERB helpers available on request |
+| Blood Ruby 0.13.0 | The CLI loads its built-in inflector and the Ruby adapter from the gems. | 28 methods, with the three ERB helpers available on request |
 
 The prebuilt packages target x86-64 Linux with glibc 2.31 or newer.
 On that target CRuby and JRuby can use the prebuilt gems without installing
@@ -54,7 +97,8 @@ truncation helpers in Blood Ruby 0.8. Use 0.8.0 with Blood Ruby 0.9 for
 Unicode XML names. The 0.9.0 gems use the nested key helpers in Blood Ruby
 0.10.0. For the 0.10.0 and 0.11.0 adapters use Blood Ruby 0.11.0. Its
 built-in extension supports shallow keys, deep copies, queries and transliteration.
-Use 0.12.0 with Blood Ruby 0.12 for I18n interpolation. The HTML attribute
+Use 0.12.0 with Blood Ruby 0.12 for I18n interpolation. The 0.13.0 pair
+adds faster transliteration of ASCII and Latin text. The HTML attribute
 renderer needs the CRuby extension and loads when Action View is available.
 
 On JRuby, the default selection adds `blank?`, `camelize` and
@@ -71,6 +115,14 @@ boundary. Test with your own data before changing them. The
 Unicode, malformed bytes and forced conversion. Both JVMs handle ordinary
 ASCII before crossing the FFI boundary. Nested key conversion remains
 opt-in on the JVMs.
+
+[Follow one issue through the five calls](https://spacegho.st/blood-ruby?engine=ruby&workload=issue_card&card=11#activesupport).
+The examples pair titles and fields from Redmine's `test/fixtures/issues.yml`
+with model names from `app/models` in the same order as the benchmark.
+To regenerate [the examples](../results/issue-cards.json), run
+`ruby tools/issue-cards.rb "$HOME/.cache/blood-ruby/redmine-6.1.7"`
+with the measured ActiveSupport version. The command checks the input
+and output hashes for each engine before printing the JSON.
 
 ## Enable one method
 
@@ -178,8 +230,8 @@ tools/build-components.sh
 export GEM_HOME="$(mktemp -d)"
 export GEM_PATH="$GEM_HOME"
 gem install activesupport -v 7.2.4 --no-document
-gem install --local --no-document pkg/components/blood-ruby-inflector-0.12.0.gem
-gem install --local --no-document pkg/components/blood-ruby-activesupport-0.12.0.gem
+gem install --local --no-document pkg/components/blood-ruby-inflector-0.13.0.gem
+gem install --local --no-document pkg/components/blood-ruby-activesupport-0.13.0.gem
 ruby tools/check-components.rb
 ruby tools/test-inflector.rb
 ruby tools/test-deep-keys.rb
@@ -198,7 +250,7 @@ errors, and TruffleRuby had five failures. Stock and adapted runs reported
 the same affected tests on each engine.
 
 The direct API check runs on all four interpreters. In the isolated
-Redmine bundle the 0.12.0 packages passed 404,634 inflector comparisons,
+Redmine bundle the 0.13.0 packages passed 404,634 inflector comparisons,
 2,132 key conversions, 1,040 query comparisons and 813 YAML comparisons.
 The [interpolation check](../tools/test-interpolation.rb) matched 1,269
 I18n examples in four activation states. The [Action View check](../tools/test-action-view.rb)
