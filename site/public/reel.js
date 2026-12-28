@@ -111,6 +111,21 @@ function draw() {
     ctx.save()
     ctx.globalAlpha=ease((t-.38)*1.7)
     label(title,95,690,105,paper,true,1370)
+    if(row.pairLabel){
+      label(row.pairLabel,887,794,26,paper,false,609)
+      const n=row.comparisons.length
+      if(n<=32){
+        const gap=6, pitch=609/n
+        row.comparisons.forEach((sign,i)=>{
+          const x=887+i*pitch
+          const rise=ease((t-.47-.32*i/n)*3)
+          if(sign>0){
+            box(x,729,(pitch-gap)*rise,5,red)
+            box(x,739,(pitch-gap)*rise,5,red)
+          }else box(x,sign<0?729:735,(pitch-gap)*rise,sign<0?15:3,sign<0?paper:faded)
+        })
+      }
+    }
     ctx.restore()
   }
   const unit=timing.repeat===1?'FRESH PROCESS':timing.repeat+' RUNS PER PROCESS'
@@ -140,6 +155,8 @@ function draw() {
       $('run-frame').textContent='Run '+key+'.rb in the playground ↗'
       $('run-frame').hidden=false
     }
+    $('pair-label').hidden=!row.pairLabel
+    $('pair-label').textContent=row.pairLabel
     $('numbers').replaceChildren()
     for(const entry of row.series){
       const tr=document.createElement('tr')
@@ -201,7 +218,16 @@ function update(data) {
       return {engine,value:value===null?null:value/scale,count:samples.length}
     })
     if(!series.length || (!local && series.length!==Object.keys(labels).length))throw Error('Missing runtimes')
-    return {key,series}
+    // Compare matching process pairs before aggregation. A loopback
+    // snapshot can contain one half of a pair while the other is running.
+    let comparisons=[], pairLabel=''
+    if(paired && series.length===2 && series.every(s=>s.count===runs)){
+      const before=data.previous.samples[key][field]
+      comparisons=data.samples[key]['blood-ruby'][field].map((v,i)=>Math.sign(v-before[i]))
+      const lower=comparisons.filter(n=>n<0).length
+      pairLabel=labels['blood-ruby']+' LOWER IN '+lower+' OF '+runs+(runs===1?' PAIR':' PAIRS')
+    }
+    return {key,series,comparisons,pairLabel}
   })
   const all=next.flatMap(r=>r.series)
   const count=all.reduce((n,s)=>n+s.count,0), target=all.length*runs
@@ -242,7 +268,7 @@ function update(data) {
   $('detail').textContent=(pending?
     count+' of '+target+' samples checked. Medians update as programs finish.':
     'Each bar shows '+basis+', with '+runsPerProcess+'. '+scope)+
-    (paired?' Change from '+labels.previous+' to '+labels['blood-ruby']+'. The releases alternated which ran first. Small differences may be noise.':'')
+    (paired?' Change from '+labels.previous+' to '+labels['blood-ruby']+'. The releases alternated which ran first. The percentage compares medians. The count compares individual pairs. Small differences may be noise.':'')
   $('machine').textContent=`${data.cpu_model} · CPU ${data.cpu} · ${data.os} · ${data.utc}`
   $('export').hidden=pending || !(precise || realtime)
   $('export').textContent=precise?'Save WebM':'Record WebM'
@@ -263,7 +289,8 @@ async function load() {
     $('state').textContent='Loading'
     $('toggle').disabled=$('scrub').disabled=$('workload').disabled=true
     $('export').hidden=true
-    $('detail').textContent=$('machine').textContent=''
+    $('pair-label').hidden=true
+    $('detail').textContent=$('machine').textContent=$('pair-label').textContent=''
     $('numbers').replaceChildren()
     $('versions').replaceChildren()
     ctx.clearRect(0,0,canvas.width,canvas.height)

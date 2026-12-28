@@ -126,7 +126,12 @@ try {
             const text=Math.abs(change)<.05?'CHANGE UNDER 0.05%':
               Math.abs(change).toFixed(1)+'% '+(change<0?'LESS ':'MORE ')+suffix
             assert(frame.includes(text),[program,text,frame].join(' '))
-          }
+            const earlier=data.previous.samples[program][key]
+            const lower=engines['blood-ruby'][key].filter((v,i)=>v<earlier[i]).length
+            const caption=expected['blood-ruby']+' LOWER IN '+lower+' OF '+count+' PAIRS'
+            assert(frame.includes(caption),[program,caption,frame].join(' '))
+            assert.equal(await page.textContent('#pair-label'),caption)
+          }else assert.equal(await page.textContent('#pair-label'),'')
         }
       }
       console.log('All wall, CPU and memory frames verified for',mode)
