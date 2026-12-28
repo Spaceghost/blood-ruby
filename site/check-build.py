@@ -159,6 +159,15 @@ for run in append["engines"].values():
     for point in run["bytes"].values():
         check(len(point["seconds"]) == append["runs"] == 32 and min(point["seconds"]) > 0 and
               round(median(point["seconds"]) * 1000, 4) == point["median_ms"], "append samples")
+        append_batch = point["batch"]
+        append_cpu = append_batch["process_cpu_seconds"]
+        append_wall = append_batch["buffer_seconds"]
+        append_count = append["buffers_per_process"]
+        check(append_count == 32 and len(append_cpu) == len(append_wall) == append["runs"] and min(append_cpu) > 0 and
+              all(len(group) == append_count and min(group) > 0 for group in append_wall), "append batch samples")
+        check(append_batch["cpu_ms_per_buffer"] == round(median(append_cpu) * 1000 / append_count, 4) and
+              append_batch["wall_ms_per_buffer"] == round(median(map(median, append_wall)) * 1000, 4),
+              "append batch medians")
 check(old["binary_sha256"] != spec["binary_sha256"] and old["harness"] == spec["harness"],
       "RubySpec rerun identity")
 check([row["shared"] if row["blood-ruby"][0] == "complete" else None for row in old["files"].values()]

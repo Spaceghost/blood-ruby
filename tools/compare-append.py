@@ -3,16 +3,62 @@
 
 import argparse
 import json
+from math import isfinite
 import os
 from pathlib import Path
 from statistics import median
 import subprocess
 
-from benchmark import cpu_name, sha256
+from benchmark import child_cpu, cpu_name, sha256
 
 WORKLOAD = Path(__file__).with_name("benchmark-append.rb")
 SIZES = (1000, 2000, 4000)
 ROUNDS = 32
+BUFFERS = 32
+
+
+def pairs(binaries):
+    for n in SIZES:
+        for turn in range(ROUNDS):
+            for binary in (binaries[::-1] if turn % 2 else binaries):
+                yield n, binary
+
+
+def add_batch(results, binaries):
+    """Keep the short elapsed samples and cross-check them with child CPU time."""
+    # 0.12 lacks CLOCK_PROCESS_CPUTIME_ID. Time the whole child on both versions.
+    # Each iteration still measures and verifies a fresh buffer in Ruby.
+    if results["sha256"] != sha256(WORKLOAD) or os.sched_getaffinity(0) != {results["cpu"]}:
+        raise ValueError("Append workload or CPU changed")
+    script = f"# frozen_string_literal: true\n{BUFFERS}.times do\n{WORKLOAD.read_text()}\nend\n"
+    rows = dict(zip(binaries, results["engines"].values(), strict=True))
+    for binary, row in rows.items():
+        if sha256(binary) != row["sha256"]:
+            raise ValueError("Append interpreter changed")
+        for size in row["bytes"].values():
+            size["batch"] = {"process_cpu_seconds": [], "buffer_seconds": []}
+    for n, binary in pairs(binaries):
+        start = child_cpu()
+        raw = subprocess.check_output([binary, "-e", script, str(n)], text=True, timeout=30)
+        cpu = child_cpu() - start
+        group = []
+        for line in raw.splitlines():
+            length, seconds = line.split()
+            elapsed = float(seconds)
+            if int(length) != n * 5 or not isfinite(elapsed) or elapsed <= 0:
+                raise ValueError("Invalid batch result")
+            group.append(elapsed)
+        if len(group) != BUFFERS or cpu <= 0:
+            raise ValueError("Incomplete append batch")
+        batch = rows[binary]["bytes"][n * 5]["batch"]
+        batch["process_cpu_seconds"].append(cpu)
+        batch["buffer_seconds"].append(group)
+    results["buffers_per_process"] = BUFFERS
+    for row in rows.values():
+        for size in row["bytes"].values():
+            batch = size["batch"]
+            batch["cpu_ms_per_buffer"] = round(median(batch["process_cpu_seconds"]) * 1000 / BUFFERS, 4)
+            batch["wall_ms_per_buffer"] = round(median(map(median, batch["buffer_seconds"])) * 1000, 4)
 
 
 def report(binaries, cpu, samples):
@@ -41,15 +87,15 @@ def main():
     os.sched_setaffinity(0, {args.cpu})
     binaries = (args.before.resolve(), args.after.resolve())
     samples = {}
-    for n in SIZES:
-        for turn in range(ROUNDS):
-            for binary in (binaries[::-1] if turn % 2 else binaries):
-                raw = subprocess.check_output([binary, WORKLOAD, str(n)], text=True, timeout=30)
-                length, seconds = raw.split()
-                if int(length) != n * 5:
-                    raise ValueError("Wrong string length")
-                samples.setdefault((binary, int(length)), []).append(float(seconds))
-    print(json.dumps(report(binaries, args.cpu, samples), indent=2))
+    for n, binary in pairs(binaries):
+        raw = subprocess.check_output([binary, WORKLOAD, str(n)], text=True, timeout=30)
+        length, seconds = raw.split()
+        if int(length) != n * 5:
+            raise ValueError("Wrong string length")
+        samples.setdefault((binary, int(length)), []).append(float(seconds))
+    results = report(binaries, args.cpu, samples)
+    add_batch(results, binaries)
+    print(json.dumps(results, indent=2))
 
 
 if __name__ == "__main__":
